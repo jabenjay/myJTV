@@ -474,7 +474,7 @@ fun TvSearchPane(
                         TvSingleLineText(
                             text = if (searchQuery.isBlank()) "热搜推荐与首字母联想" else "“$searchQuery” 智能联想结果",
                             color = Color.White,
-                            fontSize = 15.sp,
+                            fontSize = 17.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -600,8 +600,9 @@ fun TvSearchPane(
                         .sortedByDescending { it.third }
                 }
                 val filteredResults = remember(searchResultItems, selectedSiteKey) {
-                    if (selectedSiteKey.isBlank()) searchResultItems
+                    val base = if (selectedSiteKey.isBlank()) searchResultItems
                     else searchResultItems.filter { it.siteKey == selectedSiteKey }
+                    base.distinctBy { "${it.siteKey}_${it.vodId}" }
                 }
 
                 Row(
@@ -618,17 +619,17 @@ fun TvSearchPane(
                         TvSingleLineText(
                             text = "“$activeSearchKeyword” 搜到 ${searchResultItems.size} 条结果",
                             color = Color.White,
-                            fontSize = 15.sp,
+                            fontSize = 17.sp,
                             fontWeight = FontWeight.Bold
                         )
                         TvSingleLineText(
                             text = when {
                                 isSearching -> "正在并发搜索全网片源..."
-                                isProbingMetrics -> "正在实时测速并按速率重排..."
-                                else -> "已按相关度与播放速率智能排序"
+                                isProbingMetrics -> "正在检测各片源速度与延迟..."
+                                else -> "测速完成（顺序已固定，请自行选源播放）"
                             },
                             color = TvFocusBorderColor,
-                            fontSize = 12.sp
+                            fontSize = 13.5.sp
                         )
                     }
                     if (isSearching || isProbingMetrics) {
@@ -641,24 +642,37 @@ fun TvSearchPane(
 
                 }
 
-                if (siteBuckets.size > 1) {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        item {
-                            TvActionButton(
-                                text = "全部 (${searchResultItems.size})",
-                                selected = selectedSiteKey.isBlank(),
-                                onClick = { onSelectSiteKey("") }
-                            )
+                val allSiteBtnFocus = remember { FocusRequester() }
+                var autoFocusedAllKey by remember { mutableStateOf("") }
+                LaunchedEffect(isShowingResults, activeSearchKeyword) {
+                    if (isShowingResults && autoFocusedAllKey != activeSearchKeyword) {
+                        autoFocusedAllKey = activeSearchKeyword
+                        kotlinx.coroutines.delay(50L)
+                        if (lastFocusedVodKey == null) {
+                            runCatching { allSiteBtnFocus.requestFocus() }
                         }
-                        itemsIndexed(siteBuckets, key = { idx, b -> "${idx}_${b.first}" }) { _, (sKey, sName, count) ->
-                            TvActionButton(
-                                text = "$sName ($count)",
-                                selected = selectedSiteKey == sKey,
-                                onClick = { onSelectSiteKey(sKey) }
-                            )
-                        }
+                    }
+                }
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item {
+                        TvActionButton(
+                            text = "全部 (${searchResultItems.size})",
+                            selected = selectedSiteKey.isBlank(),
+                            accent = selectedSiteKey.isBlank(),
+                            focusRequester = allSiteBtnFocus,
+                            onClick = { onSelectSiteKey("") }
+                        )
+                    }
+                    itemsIndexed(siteBuckets, key = { idx, b -> "${idx}_${b.first}" }) { _, (sKey, sName, count) ->
+                        TvActionButton(
+                            text = "$sName ($count)",
+                            selected = selectedSiteKey == sKey,
+                            accent = selectedSiteKey == sKey,
+                            onClick = { onSelectSiteKey(sKey) }
+                        )
                     }
                 }
 
@@ -674,29 +688,19 @@ fun TvSearchPane(
                         )
                     }
                 } else {
-                    var autoFocusedKeyword by remember { mutableStateOf("") }
                     val spScope = rememberCoroutineScope()
                     val spFocusRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
-                    LaunchedEffect(isShowingResults, activeSearchKeyword, filteredResults.size) {
-                        if (isShowingResults && filteredResults.isNotEmpty() && autoFocusedKeyword != activeSearchKeyword) {
-                            autoFocusedKeyword = activeSearchKeyword
-                            val first = filteredResults.first()
-                            onVodFocused("${first.siteKey}_${first.vodId}")
-                            kotlinx.coroutines.delay(60L)
-                            runCatching { spFocusRequesters[0]?.requestFocus() }
-                        }
-                    }
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(6),
                         state = searchGridState,
                         contentPadding = PaddingValues(vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         itemsIndexed(
                             items = filteredResults,
-                            key = { idx, it -> "${idx}_${it.siteKey}_${it.vodId}" }
+                            key = { _, it -> "${it.siteKey}_${it.vodId}" }
                         ) { idx, item ->
                             val itemKey = "${item.siteKey}_${item.vodId}"
                             val itemFocusReq = remember(itemKey) { FocusRequester() }
@@ -717,7 +721,18 @@ fun TvSearchPane(
                                 modifier = Modifier.onPreviewKeyEvent { ev ->
                                     if (ev.type == KeyEventType.KeyDown) {
                                         val code = ev.nativeKeyEvent.keyCode
-                                        if (code == android.view.KeyEvent.KEYCODE_DPAD_DOWN && idx + 6 < filteredResults.size) {
+                                        val col = idx % 6
+                                        if (code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) {
+                                            if (col < 5 && idx + 1 < filteredResults.size) {
+                                                runCatching { spFocusRequesters[idx + 1]?.requestFocus() }
+                                            }
+                                            return@onPreviewKeyEvent true
+                                        } else if (code == android.view.KeyEvent.KEYCODE_DPAD_LEFT) {
+                                            if (col > 0) {
+                                                runCatching { spFocusRequesters[idx - 1]?.requestFocus() }
+                                            }
+                                            return@onPreviewKeyEvent true
+                                        } else if (code == android.view.KeyEvent.KEYCODE_DPAD_DOWN && idx + 6 < filteredResults.size) {
                                             val targetIdx = idx + 6
                                             val isVis = searchGridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
                                             if (isVis) {
@@ -840,6 +855,7 @@ private fun TvSearchResultCard(
 ) {
     TvFocusCard(
         onClick = onClick,
+        focusScale = 1.0f,
         focusRequester = focusRequester,
         onFocused = onFocused,
         shape = RoundedCornerShape(12.dp),
@@ -849,7 +865,7 @@ private fun TvSearchResultCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(0.72f)
+                    .aspectRatio(0.78f)
                     .background(TvSurfaceElevated)
             ) {
                 posterContent(item, Modifier.fillMaxSize())

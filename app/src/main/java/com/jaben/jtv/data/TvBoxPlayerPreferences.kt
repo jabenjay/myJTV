@@ -1,6 +1,7 @@
 package com.jaben.jtv.data
 
 import android.content.Context
+import java.util.Locale
 
 data class TvPlayerPrefsState(
     val skipIntroSec: Int = 0,
@@ -12,31 +13,47 @@ data class TvPlayerPrefsState(
 
 object TvBoxPlayerPreferences {
     private const val PREFS_NAME = "jtv_player_prefs"
-    private const val KEY_SKIP_INTRO = "skip_intro_sec"
-    private const val KEY_SKIP_OUTRO = "skip_outro_sec"
     private const val KEY_AUTO_NEXT = "auto_play_next"
     private const val KEY_ASPECT_MODE = "aspect_mode_index"
     private const val KEY_PREFER_SW = "prefer_sw_decoder"
 
-    fun load(context: Context): TvPlayerPrefsState {
+    private fun showKeySuffix(vodName: String): String {
+        val clean = vodName.trim()
+            .replace(Regex("[\\[【(（][^\\]】)）]*[\\]】)）]"), "")
+            .trim()
+            .lowercase(Locale.ROOT)
+        return if (clean.isEmpty()) "default" else clean.hashCode().toString()
+    }
+
+    fun load(context: Context): TvPlayerPrefsState = loadForShow(context, "")
+
+    fun loadForShow(context: Context, vodName: String): TvPlayerPrefsState {
         val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val suffix = showKeySuffix(vodName)
+        val intro = if (vodName.isBlank()) 0 else p.getInt("skip_intro_$suffix", 0).coerceIn(0, 300)
+        val outro = if (vodName.isBlank()) 0 else p.getInt("skip_outro_$suffix", 0).coerceIn(0, 300)
         return TvPlayerPrefsState(
-            skipIntroSec = p.getInt(KEY_SKIP_INTRO, 0).coerceIn(0, 300),
-            skipOutroSec = p.getInt(KEY_SKIP_OUTRO, 0).coerceIn(0, 300),
+            skipIntroSec = intro,
+            skipOutroSec = outro,
             autoPlayNext = p.getBoolean(KEY_AUTO_NEXT, true),
             aspectModeIndex = p.getInt(KEY_ASPECT_MODE, 0).coerceIn(0, 4),
             preferSoftwareDecoder = p.getBoolean(KEY_PREFER_SW, false)
         )
     }
 
-    fun save(context: Context, state: TvPlayerPrefsState) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun save(context: Context, state: TvPlayerPrefsState) = saveForShow(context, "", state)
+
+    fun saveForShow(context: Context, vodName: String, state: TvPlayerPrefsState) {
+        val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putInt(KEY_SKIP_INTRO, state.skipIntroSec.coerceIn(0, 300))
-            .putInt(KEY_SKIP_OUTRO, state.skipOutroSec.coerceIn(0, 300))
             .putBoolean(KEY_AUTO_NEXT, state.autoPlayNext)
             .putInt(KEY_ASPECT_MODE, state.aspectModeIndex.coerceIn(0, 4))
             .putBoolean(KEY_PREFER_SW, state.preferSoftwareDecoder)
-            .apply()
+        if (vodName.isNotBlank()) {
+            val suffix = showKeySuffix(vodName)
+            editor.putInt("skip_intro_$suffix", state.skipIntroSec.coerceIn(0, 300))
+            editor.putInt("skip_outro_$suffix", state.skipOutroSec.coerceIn(0, 300))
+        }
+        editor.apply()
     }
 }

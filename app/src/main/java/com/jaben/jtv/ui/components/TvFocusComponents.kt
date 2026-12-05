@@ -87,29 +87,17 @@ fun TvFocusCard(
     content: @Composable BoxScope.(isFocused: Boolean) -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused && enabled) focusScale else 1f,
-        animationSpec = tween(durationMillis = 75),
-        label = "tv_focus_scale"
-    )
-    val bg by animateColorAsState(
-        targetValue = when {
-            isFocused -> focusedContainerColor
-            selected -> selectedContainerColor
-            else -> containerColor
-        },
-        animationSpec = tween(durationMillis = 75),
-        label = "tv_focus_bg"
-    )
-    val strokeColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> focusedBorderColor
-            selected -> TvFocusBorderColor.copy(alpha = 0.55f)
-            else -> borderColor
-        },
-        animationSpec = tween(durationMillis = 75),
-        label = "tv_focus_border"
-    )
+    val scale = if (isFocused && enabled) focusScale else 1f
+    val bg = when {
+        isFocused -> focusedContainerColor
+        selected -> selectedContainerColor
+        else -> containerColor
+    }
+    val strokeColor = when {
+        isFocused -> focusedBorderColor
+        selected -> TvFocusBorderColor.copy(alpha = 0.55f)
+        else -> borderColor
+    }
 
     val reqModifier = if (focusRequester != null) {
         Modifier.focusRequester(focusRequester)
@@ -171,7 +159,7 @@ fun TvActionButton(
     selected: Boolean = false,
     enabled: Boolean = true,
     accent: Boolean = false,
-    fontSize: TextUnit = 14.5.sp,
+    fontSize: TextUnit = 16.sp,
     contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
     focusRequester: FocusRequester? = null,
     onFocused: (() -> Unit)? = null
@@ -213,7 +201,7 @@ fun TvActionButton(
                     imageVector = icon,
                     contentDescription = null,
                     tint = if (isFocused && !accent) TvFocusBorderColor else fgColor,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(6.dp))
             }

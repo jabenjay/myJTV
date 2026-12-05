@@ -70,13 +70,31 @@ fun TvFullscreenControlBar(
     onCycleAspect: () -> Unit,
     onOpenSkipSettings: () -> Unit,
     onOpenDownloadDialog: () -> Unit,
+    lastFocusedControlKey: String = "play_pause",
+    onControlFocusedKey: (String) -> Unit = {},
     onExitFullscreen: () -> Unit,
     onAnyControlFocused: () -> Unit,
     formatTime: (Long) -> String
 ) {
-    val playBtnFocus = remember { FocusRequester() }
+    val focusMap = remember {
+        mapOf(
+            "dm_search" to FocusRequester(),
+            "dm_toggle" to FocusRequester(),
+            "dm_style" to FocusRequester(),
+            "speed" to FocusRequester(),
+            "aspect" to FocusRequester(),
+            "skip" to FocusRequester(),
+            "play_pause" to FocusRequester(),
+            "next_ep" to FocusRequester(),
+            "source" to FocusRequester(),
+            "episode" to FocusRequester(),
+            "exit_fs" to FocusRequester()
+        )
+    }
     LaunchedEffect(Unit) {
-        runCatching { playBtnFocus.requestFocus() }
+        kotlinx.coroutines.delay(30L)
+        val target = focusMap[lastFocusedControlKey] ?: focusMap["play_pause"]
+        runCatching { target?.requestFocus() }
     }
 
     Box(
@@ -132,32 +150,37 @@ fun TvFullscreenControlBar(
                 TvActionButton(
                     text = "搜弹幕",
                     icon = Icons.Rounded.Search,
-                    onFocused = onAnyControlFocused,
+                    focusRequester = focusMap["dm_search"],
+                    onFocused = { onControlFocusedKey("dm_search"); onAnyControlFocused() },
                     onClick = onOpenDanmakuSearch
                 )
                 TvActionButton(
                     text = if (danmakuEnabled) "弹幕开" else "弹幕关",
                     icon = Icons.Rounded.Subtitles,
                     selected = danmakuEnabled,
-                    onFocused = onAnyControlFocused,
+                    focusRequester = focusMap["dm_toggle"],
+                    onFocused = { onControlFocusedKey("dm_toggle"); onAnyControlFocused() },
                     onClick = onToggleDanmaku
                 )
                 TvActionButton(
                     text = "弹幕样式",
                     icon = Icons.Rounded.Settings,
-                    onFocused = onAnyControlFocused,
+                    focusRequester = focusMap["dm_style"],
+                    onFocused = { onControlFocusedKey("dm_style"); onAnyControlFocused() },
                     onClick = onOpenDanmakuStyle
                 )
                 TvActionButton(
                     text = "${playbackSpeed}x",
                     icon = Icons.Rounded.Speed,
-                    onFocused = onAnyControlFocused,
+                    focusRequester = focusMap["speed"],
+                    onFocused = { onControlFocusedKey("speed"); onAnyControlFocused() },
                     onClick = onCycleSpeed
                 )
                 TvActionButton(
                     text = aspectLabel,
                     icon = Icons.Rounded.AspectRatio,
-                    onFocused = onAnyControlFocused,
+                    focusRequester = focusMap["aspect"],
+                    onFocused = { onControlFocusedKey("aspect"); onAnyControlFocused() },
                     onClick = onCycleAspect
                 )
                 val skipSummary = if (playerPrefs.skipIntroSec > 0 || playerPrefs.skipOutroSec > 0) {
@@ -169,7 +192,8 @@ fun TvFullscreenControlBar(
                     text = skipSummary,
                     icon = Icons.Rounded.FastForward,
                     selected = playerPrefs.skipIntroSec > 0 || playerPrefs.skipOutroSec > 0,
-                    onFocused = onAnyControlFocused,
+                    focusRequester = focusMap["skip"],
+                    onFocused = { onControlFocusedKey("skip"); onAnyControlFocused() },
                     onClick = onOpenSkipSettings
                 )
             }
@@ -188,21 +212,23 @@ fun TvFullscreenControlBar(
                     text = if (isPlaying) "暂停" else "播放",
                     icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     accent = true,
-                    focusRequester = playBtnFocus,
-                    onFocused = onAnyControlFocused,
+                    focusRequester = focusMap["play_pause"],
+                    onFocused = { onControlFocusedKey("play_pause"); onAnyControlFocused() },
                     onClick = onTogglePlayPause
                 )
                 TvActionButton(
                     text = "下一集",
                     icon = Icons.Rounded.SkipNext,
-                    onFocused = onAnyControlFocused,
+                    focusRequester = focusMap["next_ep"],
+                    onFocused = { onControlFocusedKey("next_ep"); onAnyControlFocused() },
                     onClick = onNextEpisode
                 )
                 if (!isLocalMedia) {
                     TvActionButton(
                         text = "换源",
                         icon = Icons.Rounded.SwapHoriz,
-                        onFocused = onAnyControlFocused,
+                        focusRequester = focusMap["source"],
+                        onFocused = { onControlFocusedKey("source"); onAnyControlFocused() },
                         onClick = onOpenSourcePicker
                     )
                 }
@@ -210,14 +236,16 @@ fun TvFullscreenControlBar(
                     TvActionButton(
                         text = "选集",
                         icon = Icons.Rounded.List,
-                        onFocused = onAnyControlFocused,
+                        focusRequester = focusMap["episode"],
+                        onFocused = { onControlFocusedKey("episode"); onAnyControlFocused() },
                         onClick = onOpenEpisodePicker
                     )
                 }
                 TvActionButton(
                     text = "退出全屏",
                     icon = Icons.Rounded.FullscreenExit,
-                    onFocused = onAnyControlFocused,
+                    focusRequester = focusMap["exit_fs"],
+                    onFocused = { onControlFocusedKey("exit_fs"); onAnyControlFocused() },
                     onClick = onExitFullscreen
                 )
             }
@@ -227,6 +255,7 @@ fun TvFullscreenControlBar(
 
 @Composable
 fun TvSkipSettingsDialog(
+    showTitle: String = "",
     prefs: TvPlayerPrefsState,
     onUpdate: (TvPlayerPrefsState) -> Unit,
     onDismiss: () -> Unit
@@ -255,7 +284,7 @@ fun TvSkipSettingsDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TvSingleLineText(
-                    text = "大屏播放增强设置（自动记忆）",
+                    text = if (showTitle.isNotBlank()) "《$showTitle》片头片尾设置（本剧专属）" else "片头片尾与解码设置",
                     color = Color.White,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold

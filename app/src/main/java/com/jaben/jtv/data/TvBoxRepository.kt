@@ -1287,7 +1287,7 @@ class TvBoxRepository(context: Context) {
                     item.copy(speedKbps = kbps, resolutionLabel = res, episodeCount = epCount)
                 } else item
             }
-            return rankSearchResults(enriched, normKw)
+            return enriched
         }
 
         suspend fun maybeEmitIncremental() {

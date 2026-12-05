@@ -917,6 +917,9 @@ fun TvBoxScreen(
     var isFullscreen by remember { mutableStateOf(false) }
     var isSearchPage by remember { mutableStateOf(false) }
     var playerPrefs by remember { mutableStateOf(TvBoxPlayerPreferences.load(context)) }
+    LaunchedEffect(selectedDetail?.item?.vodName) {
+        playerPrefs = TvBoxPlayerPreferences.loadForShow(context, selectedDetail?.item?.vodName.orEmpty())
+    }
     var showSkipSettingsDialog by remember { mutableStateOf(false) }
     var showAppSettingsDialog by remember { mutableStateOf(false) }
     var pendingUpdateInfo by remember { mutableStateOf<UpdateCheckResult.UpdateAvailable?>(null) }
@@ -934,8 +937,8 @@ fun TvBoxScreen(
             pendingUpdateInfo = res
         }
     }
-    var lastFocusedHomeVodKey by remember { mutableStateOf<String?>(null) }
-    var lastFocusedSearchVodKey by remember { mutableStateOf<String?>(null) }
+    val lastFocusedHomeVodKeyRef = remember { arrayOfNulls<String>(1) }
+    val lastFocusedSearchVodKeyRef = remember { arrayOfNulls<String>(1) }
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
     val lanUrl by LanPushServer.serverUrl.collectAsState()
 
@@ -1757,6 +1760,7 @@ fun TvBoxScreen(
         selectedDetail = null
         homeTab = 0
         isShowingSearchResults = true
+        lastFocusedSearchVodKeyRef[0] = null
         searchResultItems = emptyList()
         scope.launch {
             isSearching = true
@@ -2476,7 +2480,7 @@ fun TvBoxScreen(
                         preferSoftwareDecoder = ev.preferSoftwareDecoder
                     )
                     playerPrefs = updated
-                    TvBoxPlayerPreferences.save(context, updated)
+                    TvBoxPlayerPreferences.saveForShow(context, selectedDetail?.item?.vodName.orEmpty(), updated)
                     Toast.makeText(context, "已同步手机端播放设置", Toast.LENGTH_SHORT).show()
                 }
             }
@@ -2958,7 +2962,7 @@ fun TvBoxScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color(0xFF0B101B))
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -2979,7 +2983,7 @@ fun TvBoxScreen(
                                 TvSingleLineText(
                                     text = "JTV",
                                     color = TvFocusBorderColor,
-                                    fontSize = 20.sp,
+                                    fontSize = 22.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                                 TvSingleLineText(
@@ -2989,9 +2993,9 @@ fun TvBoxScreen(
                                         activeRepoEntry?.let { "${activeSub.name}·${it.name}" } ?: activeSub.name
                                     },
                                     color = Color.White,
-                                    fontSize = 14.5.sp,
+                                    fontSize = 16.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.widthIn(max = if (selectedDetail != null) 180.dp else 64.dp)
+                                    modifier = Modifier.widthIn(max = if (selectedDetail != null) 200.dp else 72.dp)
                                 )
                                 if (selectedDetail == null) {
                                     Icon(
@@ -3074,11 +3078,7 @@ fun TvBoxScreen(
                             }
                         )
 
-                        TvActionButton(
-                            text = "刷新",
-                            icon = Icons.Rounded.Refresh,
-                            onClick = { loadSubscription(activeSub, activeRepoEntry) }
-                        )
+
                     }
 
                     TvActionButton(
@@ -3142,35 +3142,16 @@ fun TvBoxScreen(
                             focusRequester = topQrCardFocus,
                             shape = RoundedCornerShape(10.dp)
                         ) { _ ->
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                topQrBmp?.let { bmp ->
-                                    Image(
-                                        bitmap = bmp.asImageBitmap(),
-                                        contentDescription = "手机扫码遥控推送",
-                                        modifier = Modifier
-                                            .size(66.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(Color.White)
-                                            .padding(3.dp)
-                                    )
-                                }
-                                Column {
-                                    TvSingleLineText(
-                                        text = "扫码遥控",
-                                        color = Color.White,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    TvSingleLineText(
-                                        text = lanUrl.removePrefix("http://"),
-                                        color = TvFocusBorderColor,
-                                        fontSize = 11.5.sp
-                                    )
-                                }
+                            topQrBmp?.let { bmp ->
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "手机扫码遥控推送",
+                                    modifier = Modifier
+                                        .size(68.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.White)
+                                        .padding(4.dp)
+                                )
                             }
                         }
                     }
@@ -3326,9 +3307,8 @@ fun TvBoxScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 24.dp, vertical = 12.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                            .padding(horizontal = 24.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         // 上半区：左侧播放画面（遥控器选中按确认直接全屏），右侧影片介绍与快捷按钮
                         Row(
@@ -3339,7 +3319,7 @@ fun TvBoxScreen(
                             var isPlayerFocused by remember { mutableStateOf(false) }
                             Box(
                                 modifier = Modifier
-                                    .weight(1.32f)
+                                    .height(215.dp)
                                     .aspectRatio(16f / 9f)
                                     .clip(RoundedCornerShape(16.dp))
                                     .border(
@@ -3449,7 +3429,9 @@ fun TvBoxScreen(
                             onSelectEpisode = { eIdx ->
                                 playEpisode(detail, currentLineIndex, eIdx, 0L)
                             },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
                         )
                     }
                 } else {
@@ -3483,8 +3465,8 @@ fun TvBoxScreen(
                                 selectedSiteKey = searchSelectedSiteKey,
                                 onSelectSiteKey = { searchSelectedSiteKey = it },
                                 searchGridState = searchGridState,
-                                lastFocusedVodKey = lastFocusedSearchVodKey,
-                                onVodFocused = { lastFocusedSearchVodKey = it },
+                                lastFocusedVodKey = lastFocusedSearchVodKeyRef[0],
+                                onVodFocused = { lastFocusedSearchVodKeyRef[0] = it },
                                 onOpenVodDetail = { openVodItem(it) },
                                 posterContent = { vItem, mod ->
                                     TvBoxPosterImage(
@@ -3524,7 +3506,7 @@ fun TvBoxScreen(
                             Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                 // 顶部横向豆瓣热榜分类：连续剧 / 电影 / 综艺 / 美剧 / 日剧 / 韩剧 / 泰剧
                                 LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -3559,12 +3541,13 @@ fun TvBoxScreen(
                                 val displayWallItems = doubanWallItems.ifEmpty { vodItems }
                                 val homeGridState = rememberLazyGridState()
                                 val homeFocusRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
+                                val homeCols = 7
                                 LazyVerticalGrid(
                                     state = homeGridState,
-                                    columns = GridCells.Fixed(6),
-                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                    columns = GridCells.Fixed(homeCols),
+                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     itemsIndexed(displayWallItems, key = { idx, it -> "${idx}_${doubanCategoryId}_${it.vodId}" }) { idx, item ->
@@ -3579,7 +3562,7 @@ fun TvBoxScreen(
                                             }
                                         }
                                         LaunchedEffect(selectedDetail, isSearchPage) {
-                                            if (selectedDetail == null && !isSearchPage && lastFocusedHomeVodKey == homeKey) {
+                                            if (selectedDetail == null && !isSearchPage && lastFocusedHomeVodKeyRef[0] == homeKey) {
                                                 kotlinx.coroutines.delay(50L)
                                                 runCatching { cardFocusReq.requestFocus() }
                                             }
@@ -3590,33 +3573,47 @@ fun TvBoxScreen(
                                                 searchQuery = item.vodName
                                                 performSearch(item.vodName)
                                             },
+                                            focusScale = 1.0f,
                                             focusRequester = cardFocusReq,
-                                            onFocused = { lastFocusedHomeVodKey = homeKey },
+                                            onFocused = { lastFocusedHomeVodKeyRef[0] = homeKey },
                                             shape = RoundedCornerShape(12.dp),
                                             modifier = Modifier.onPreviewKeyEvent { ev ->
                                                 if (ev.type == KeyEventType.KeyDown) {
                                                     val code = ev.nativeKeyEvent.keyCode
-                                                    if (code == android.view.KeyEvent.KEYCODE_DPAD_DOWN && idx + 6 < displayWallItems.size) {
-                                                        val targetIdx = idx + 6
+                                                    val col = idx % homeCols
+                                                    if (code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) {
+                                                        if (col < homeCols - 1 && idx + 1 < displayWallItems.size) {
+                                                            runCatching { homeFocusRequesters[idx + 1]?.requestFocus() }
+                                                        }
+                                                        return@onPreviewKeyEvent true
+                                                    } else if (code == android.view.KeyEvent.KEYCODE_DPAD_LEFT) {
+                                                        if (col > 0) {
+                                                            runCatching { homeFocusRequesters[idx - 1]?.requestFocus() }
+                                                        }
+                                                        return@onPreviewKeyEvent true
+                                                    } else if (code == android.view.KeyEvent.KEYCODE_DPAD_DOWN && idx + homeCols < displayWallItems.size) {
+                                                        val targetIdx = idx + homeCols
+                                                        val rowStart = (targetIdx / homeCols) * homeCols
                                                         val isVis = homeGridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
                                                         if (isVis) {
                                                             runCatching { homeFocusRequesters[targetIdx]?.requestFocus() }
                                                         } else {
                                                             scope.launch {
-                                                                homeGridState.scrollToItem(targetIdx)
+                                                                homeGridState.scrollToItem(rowStart)
                                                                 kotlinx.coroutines.delay(25L)
                                                                 runCatching { homeFocusRequesters[targetIdx]?.requestFocus() }
                                                             }
                                                         }
                                                         return@onPreviewKeyEvent true
-                                                    } else if (code == android.view.KeyEvent.KEYCODE_DPAD_UP && idx >= 6) {
-                                                        val targetIdx = idx - 6
+                                                    } else if (code == android.view.KeyEvent.KEYCODE_DPAD_UP && idx >= homeCols) {
+                                                        val targetIdx = idx - homeCols
+                                                        val rowStart = (targetIdx / homeCols) * homeCols
                                                         val isVis = homeGridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
                                                         if (isVis) {
                                                             runCatching { homeFocusRequesters[targetIdx]?.requestFocus() }
                                                         } else {
                                                             scope.launch {
-                                                                homeGridState.scrollToItem(targetIdx)
+                                                                homeGridState.scrollToItem(rowStart)
                                                                 kotlinx.coroutines.delay(25L)
                                                                 runCatching { homeFocusRequesters[targetIdx]?.requestFocus() }
                                                             }
@@ -3631,7 +3628,7 @@ fun TvBoxScreen(
                                                 Box(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .aspectRatio(0.72f)
+                                                        .aspectRatio(0.80f)
                                                 ) {
                                                     TvBoxPosterImage(
                                                         url = item.vodPic,
@@ -3647,7 +3644,7 @@ fun TvBoxScreen(
                                                             TvSingleLineText(
                                                                 text = item.vodRemarks,
                                                                 color = Color.White,
-                                                                fontSize = 11.sp,
+                                                                fontSize = 12.sp,
                                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                             )
                                                         }
@@ -3656,7 +3653,7 @@ fun TvBoxScreen(
                                                 TvSingleLineText(
                                                     text = item.vodName,
                                                     color = if (isFocused) Color.White else Color(0xFFE2E8F0),
-                                                    fontSize = 14.5.sp,
+                                                    fontSize = 15.5.sp,
                                                     fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
                                                 )
@@ -3841,10 +3838,11 @@ fun TvBoxScreen(
 
     if (showSkipSettingsDialog) {
         TvSkipSettingsDialog(
+            showTitle = selectedDetail?.item?.vodName.orEmpty(),
             prefs = playerPrefs,
             onUpdate = { updated ->
                 playerPrefs = updated
-                TvBoxPlayerPreferences.save(context, updated)
+                TvBoxPlayerPreferences.saveForShow(context, selectedDetail?.item?.vodName.orEmpty(), updated)
             },
             onDismiss = { showSkipSettingsDialog = false }
         )
@@ -4119,6 +4117,7 @@ private fun TvBoxPlayerSection(
     var fillZoomMode by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
     var controlTick by remember { mutableIntStateOf(0) }
+    var lastControlFocusKey by remember { mutableStateOf("play_pause") }
 
     var longPressSeekMode by remember { mutableIntStateOf(0) }
     var wasPlayingBeforeLongPress by remember { mutableStateOf(true) }
@@ -5048,6 +5047,8 @@ private fun TvBoxPlayerSection(
                     onOpenSkipSettings()
                 },
                 onOpenDownloadDialog = { showControls = false; onOpenDownloadDialog() },
+                lastFocusedControlKey = lastControlFocusKey,
+                onControlFocusedKey = { lastControlFocusKey = it },
                 onExitFullscreen = { onToggleFullscreen() },
                 onAnyControlFocused = { controlTick++ },
                 formatTime = ::formatMs
@@ -5679,10 +5680,13 @@ private fun TvBoxEpisodeSelectorPane(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
         modifier = modifier
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (detail.item.siteKey != "__local__") {
                 Text("播放线路", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     itemsIndexed(detail.playLines) { idx, line ->
                         TvActionButton(
                             text = line.flag,
@@ -5695,12 +5699,19 @@ private fun TvBoxEpisodeSelectorPane(
             }
             val episodes = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
             Text("选集（共 ${episodes.size} 集）", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            TvBoxCollapsibleEpisodeGrid(
-                episodes = episodes,
-                currentEpisodeIndex = currentEpisodeIndex,
-                darkOverlay = false,
-                onSelectEpisode = onSelectEpisode
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                TvBoxCollapsibleEpisodeGrid(
+                    episodes = episodes,
+                    currentEpisodeIndex = currentEpisodeIndex,
+                    darkOverlay = false,
+                    onSelectEpisode = onSelectEpisode
+                )
+            }
         }
     }
 }
@@ -5813,7 +5824,7 @@ private fun TvBoxEpisodeRows(
                         text = ep.name,
                         selected = selected,
                         accent = selected,
-                        fontSize = if (darkOverlay) 12.5.sp else 13.sp,
+                        fontSize = if (darkOverlay) 13.5.sp else 14.5.sp,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         focusRequester = epFocusReq,
                         onClick = { onSelectEpisode(eIdx) },
@@ -7044,80 +7055,225 @@ fun TvBoxDanmakuSearchDialog(
 }
 
 @Composable
+private fun TvDanmakuSliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    step: Float,
+    onValueChange: (Float) -> Unit
+) {
+    val focusManager = LocalFocusManager.current
+    var isFocused by remember { mutableStateOf(false) }
+    val fraction = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isFocused) Color(0xFF1B2640) else Color(0xFF131B2E))
+            .border(
+                width = if (isFocused) 2.5.dp else 1.dp,
+                color = if (isFocused) TvFocusBorderColor else Color.White.copy(alpha = 0.08f),
+                shape = RoundedCornerShape(10.dp)
+            )
+            .onFocusChanged { isFocused = it.isFocused }
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown) {
+                    when (ev.nativeKeyEvent.keyCode) {
+                        android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            onValueChange((value - step).coerceIn(valueRange.start, valueRange.endInclusive))
+                            return@onPreviewKeyEvent true
+                        }
+                        android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            onValueChange((value + step).coerceIn(valueRange.start, valueRange.endInclusive))
+                            return@onPreviewKeyEvent true
+                        }
+                        android.view.KeyEvent.KEYCODE_DPAD_UP -> {
+                            focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Up)
+                            return@onPreviewKeyEvent true
+                        }
+                        android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Down)
+                            return@onPreviewKeyEvent true
+                        }
+                    }
+                }
+                false
+            }
+            .focusable()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TvSingleLineText(
+                text = label,
+                color = if (isFocused) Color.White else Color(0xFFE2E8F0),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            TvSingleLineText(
+                text = if (isFocused) "◀  $valueText  ▶" else valueText,
+                color = if (isFocused) TvFocusBorderColor else Color(0xFF94A3B8),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(Color.White.copy(alpha = 0.16f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction)
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (isFocused) TvFocusBorderColor else Color(0xFF38BDF8).copy(alpha = 0.7f))
+            )
+        }
+    }
+}
+
+@Composable
 private fun TvBoxDanmakuStyleDialog(
     settings: DanmakuSettings,
     onChange: (DanmakuSettings) -> Unit,
     onDismiss: () -> Unit
 ) {
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(40L)
+        runCatching { firstFocus.requestFocus() }
+    }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 440.dp)
+                .width(560.dp)
+                .heightIn(max = 520.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(TvSurfaceDark)
+                .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    TvSingleLineText("弹幕显示设置", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    TvSingleLineText("上下键切换选项 · 左右键调节数值", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                }
+                TvActionButton(
+                    text = "完成",
+                    accent = true,
+                    fontSize = 14.sp,
+                    onClick = onDismiss
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("弹幕显示设置", fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                    TextButton(onClick = onDismiss) { Text("完成") }
-                }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .isolatedVerticalBounce()
-                                .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("开启弹幕", fontSize = 13.5.sp)
-                        Switch(checked = settings.enabled, onCheckedChange = { onChange(settings.copy(enabled = it)) })
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("弹幕防遮挡", fontSize = 13.5.sp)
-                        Switch(checked = settings.preventOverlap, onCheckedChange = { onChange(settings.copy(preventOverlap = it)) })
-                    }
-                    Text("同屏弹幕数量：${if (settings.maxCount <= 0) "自动优化" else "${settings.maxCount} 条"}", fontSize = 12.sp)
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        listOf(0 to "自动", 15 to "15条", 30 to "30条", 50 to "50条", 80 to "80条").forEach { (cnt, lbl) ->
-                            FilterChip(
-                                selected = settings.maxCount == cnt,
-                                onClick = { onChange(settings.copy(maxCount = cnt)) },
-                                label = { Text(lbl, fontSize = 11.5.sp, maxLines = 1) }
-                            )
-                        }
-                    }
-                    Text("透明度：${(settings.opacity * 100).roundToInt()}%", fontSize = 12.sp)
-                    Slider(value = settings.opacity, onValueChange = { onChange(settings.copy(opacity = it)) }, valueRange = 0.2f..1.0f)
-
-                    Text("字号：${settings.fontSizeSp.roundToInt()}sp", fontSize = 12.sp)
-                    Slider(value = settings.fontSizeSp, onValueChange = { onChange(settings.copy(fontSizeSp = it)) }, valueRange = 12f..24f)
-
-                    Text("显示区域：${(settings.areaFraction * 100).roundToInt()}%", fontSize = 12.sp)
-                    Slider(value = settings.areaFraction, onValueChange = { onChange(settings.copy(areaFraction = it)) }, valueRange = 0.25f..1.0f)
-
-                    Text("弹幕速度：${String.format(Locale.US, "%.1fx", settings.speedFactor)}", fontSize = 12.sp)
-                    Slider(
-                        value = settings.speedFactor,
-                        onValueChange = {
-                            val stepped = ((it * 10f).roundToInt() / 10f).coerceIn(0.1f, 2.0f)
-                            onChange(settings.copy(speedFactor = stepped))
-                        },
-                        valueRange = 0.1f..2.0f,
-                        steps = 18
+                    TvActionButton(
+                        text = if (settings.enabled) "弹幕开关：开启" else "弹幕开关：关闭",
+                        selected = settings.enabled,
+                        fontSize = 14.sp,
+                        focusRequester = firstFocus,
+                        onClick = { onChange(settings.copy(enabled = !settings.enabled)) },
+                        modifier = Modifier.weight(1f)
                     )
-
-                    Text("时间偏移：${String.format(Locale.US, "%+.1fs", settings.offsetSec)}", fontSize = 12.sp)
-                    Slider(value = settings.offsetSec, onValueChange = { onChange(settings.copy(offsetSec = it)) }, valueRange = -15f..15f)
+                    TvActionButton(
+                        text = if (settings.preventOverlap) "防遮挡：开启" else "防遮挡：关闭",
+                        selected = settings.preventOverlap,
+                        fontSize = 14.sp,
+                        onClick = { onChange(settings.copy(preventOverlap = !settings.preventOverlap)) },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
+                TvSingleLineText(
+                    text = "同屏弹幕数量：${if (settings.maxCount <= 0) "自动优化" else "${settings.maxCount} 条"}",
+                    color = Color(0xFFE2E8F0),
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(0 to "自动", 15 to "15条", 30 to "30条", 50 to "50条", 80 to "80条").forEach { (cnt, lbl) ->
+                        TvActionButton(
+                            text = lbl,
+                            selected = settings.maxCount == cnt,
+                            accent = settings.maxCount == cnt,
+                            fontSize = 13.sp,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 7.dp),
+                            onClick = { onChange(settings.copy(maxCount = cnt)) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                TvDanmakuSliderRow(
+                    label = "透明度",
+                    valueText = "${(settings.opacity * 100).roundToInt()}%",
+                    value = settings.opacity,
+                    valueRange = 0.2f..1.0f,
+                    step = 0.05f,
+                    onValueChange = { onChange(settings.copy(opacity = it)) }
+                )
+                TvDanmakuSliderRow(
+                    label = "字号大小",
+                    valueText = "${settings.fontSizeSp.roundToInt()}sp",
+                    value = settings.fontSizeSp,
+                    valueRange = 12f..24f,
+                    step = 1f,
+                    onValueChange = { onChange(settings.copy(fontSizeSp = it)) }
+                )
+                TvDanmakuSliderRow(
+                    label = "显示区域",
+                    valueText = "${(settings.areaFraction * 100).roundToInt()}%",
+                    value = settings.areaFraction,
+                    valueRange = 0.25f..1.0f,
+                    step = 0.05f,
+                    onValueChange = { onChange(settings.copy(areaFraction = it)) }
+                )
+                TvDanmakuSliderRow(
+                    label = "弹幕速度",
+                    valueText = String.format(Locale.US, "%.1fx", settings.speedFactor),
+                    value = settings.speedFactor,
+                    valueRange = 0.1f..2.0f,
+                    step = 0.1f,
+                    onValueChange = {
+                        val stepped = ((it * 10f).roundToInt() / 10f).coerceIn(0.1f, 2.0f)
+                        onChange(settings.copy(speedFactor = stepped))
+                    }
+                )
+                TvDanmakuSliderRow(
+                    label = "时间偏移",
+                    valueText = String.format(Locale.US, "%+.1fs", settings.offsetSec),
+                    value = settings.offsetSec,
+                    valueRange = -15f..15f,
+                    step = 0.5f,
+                    onValueChange = { onChange(settings.copy(offsetSec = (it * 2f).roundToInt() / 2f)) }
+                )
             }
         }
     }
