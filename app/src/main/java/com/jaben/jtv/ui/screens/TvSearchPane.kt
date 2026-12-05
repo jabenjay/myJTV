@@ -1,0 +1,781 @@
+package com.jaben.jtv.ui.screens
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Backspace
+import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.jaben.jtv.data.PinyinSearchHelper
+import com.jaben.jtv.data.VodItem
+import com.jaben.jtv.tools.qr.QrCodeHelper
+import com.jaben.jtv.ui.components.TvActionButton
+import com.jaben.jtv.ui.components.TvFocusBorderColor
+import com.jaben.jtv.ui.components.TvFocusCard
+import com.jaben.jtv.ui.components.TvSingleLineText
+import com.jaben.jtv.ui.components.TvSurfaceDark
+import com.jaben.jtv.ui.components.TvSurfaceElevated
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+@Composable
+fun TvSearchPane(
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    onTriggerSearch: (String) -> Unit,
+    onBackHome: () -> Unit,
+    searchHistory: List<String>,
+    onClearHistory: () -> Unit,
+    extraHintTitles: List<String>,
+    lanUrl: String,
+    isShowingResults: Boolean,
+    onSetShowingResults: (Boolean) -> Unit,
+    isSearching: Boolean,
+    isProbingMetrics: Boolean,
+    activeSearchKeyword: String,
+    searchResultItems: List<VodItem>,
+    selectedSiteKey: String,
+    onSelectSiteKey: (String) -> Unit,
+    searchGridState: LazyGridState,
+    lastFocusedVodKey: String?,
+    onVodFocused: (String) -> Unit,
+    onOpenVodDetail: (VodItem) -> Unit,
+    onShowSearchLog: () -> Unit,
+    posterContent: @Composable (VodItem, Modifier) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var useT9Mode by remember { mutableStateOf(false) }
+    val firstKeyFocusRequester = remember { FocusRequester() }
+
+    val qrBitmap by remember(lanUrl) {
+        mutableStateOf<Bitmap?>(null)
+    }.let { state ->
+        LaunchedEffect(lanUrl) {
+            if (lanUrl.isNotBlank()) {
+                state.value = withContext(Dispatchers.Default) {
+                    QrCodeHelper.generateStyledQrBitmap(
+                        content = lanUrl,
+                        sizePx = 320,
+                        fgColor = android.graphics.Color.BLACK,
+                        bgColor = android.graphics.Color.WHITE
+                    )
+                }
+            }
+        }
+        state
+    }
+
+    val suggestions = remember(searchQuery, searchHistory, extraHintTitles) {
+        PinyinSearchHelper.suggest(
+            query = searchQuery,
+            history = searchHistory,
+            extraTitles = extraHintTitles,
+            limit = 20
+        )
+    }
+
+    val fullKeys = remember {
+        listOf(
+            "A", "B", "C", "D", "E", "F",
+            "G", "H", "I", "J", "K", "L",
+            "M", "N", "O", "P", "Q", "R",
+            "S", "T", "U", "V", "W", "X",
+            "Y", "Z", "1", "2", "3", "4",
+            "5", "6", "7", "8", "9", "0"
+        )
+    }
+
+    val t9Keys = remember {
+        listOf(
+            "1" to "",
+            "2" to "ABC",
+            "3" to "DEF",
+            "4" to "GHI",
+            "5" to "JKL",
+            "6" to "MNO",
+            "7" to "PQRS",
+            "8" to "TUV",
+            "9" to "WXYZ",
+            "0" to "SPACE"
+        )
+    }
+
+    LaunchedEffect(Unit) {
+        if (!isShowingResults) {
+            runCatching { firstKeyFocusRequester.requestFocus() }
+        }
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color(0xFF090C14))
+            .padding(horizontal = 24.dp, vertical = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(20.dp)
+    ) {
+        // 左侧：搜索框 + T9/全字母键盘 + 局域网扫码推送卡片
+        Column(
+            modifier = Modifier
+                .weight(0.36f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TvActionButton(
+                    text = "返回",
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    onClick = onBackHome
+                )
+                TvActionButton(
+                    text = if (useT9Mode) "全字母键盘" else "T9九宫格",
+                    icon = Icons.Rounded.Keyboard,
+                    onClick = { useT9Mode = !useT9Mode },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // 输入预览框
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(TvSurfaceDark)
+                    .border(1.dp, TvFocusBorderColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = TvFocusBorderColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (searchQuery.isEmpty()) "输入片名或拼音首字母（如 MZTK）" else searchQuery,
+                        color = if (searchQuery.isEmpty()) Color(0xFF64748B) else Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // 操作按键行：退格 / 清空 / 搜片
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TvActionButton(
+                    text = "退格",
+                    icon = Icons.AutoMirrored.Rounded.Backspace,
+                    onClick = {
+                        if (searchQuery.isNotEmpty()) {
+                            onSearchQueryChange(searchQuery.dropLast(1))
+                            onSetShowingResults(false)
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                TvActionButton(
+                    text = "清空",
+                    icon = Icons.Rounded.Clear,
+                    onClick = {
+                        onSearchQueryChange("")
+                        onSetShowingResults(false)
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                TvActionButton(
+                    text = "搜片",
+                    icon = Icons.Rounded.Search,
+                    accent = true,
+                    onClick = {
+                        if (searchQuery.isNotBlank()) {
+                            onTriggerSearch(searchQuery)
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // 键盘区
+            if (!useT9Mode) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    fullKeys.chunked(6).forEachIndexed { rowIdx, rowKeys ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            rowKeys.forEachIndexed { colIdx, keyLabel ->
+                                val req = if (rowIdx == 0 && colIdx == 0) firstKeyFocusRequester else null
+                                TvFocusCard(
+                                    onClick = {
+                                        onSearchQueryChange(searchQuery + keyLabel)
+                                        onSetShowingResults(false)
+                                    },
+                                    focusRequester = req,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(36.dp)
+                                ) { isFocused ->
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        TvSingleLineText(
+                                            text = keyLabel,
+                                            color = if (isFocused) Color.White else Color(0xFFE2E8F0),
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    t9Keys.chunked(3).forEachIndexed { rowIdx, rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowItems.forEachIndexed { colIdx, (digit, letters) ->
+                                val req = if (rowIdx == 0 && colIdx == 0) firstKeyFocusRequester else null
+                                TvFocusCard(
+                                    onClick = {
+                                        val append = if (digit == "0" && letters == "SPACE") " " else digit
+                                        onSearchQueryChange(searchQuery + append)
+                                        onSetShowingResults(false)
+                                    },
+                                    focusRequester = req,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                ) { isFocused ->
+                                    Column(
+                                        modifier = Modifier.fillMaxSize(),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        TvSingleLineText(
+                                            text = digit,
+                                            color = if (isFocused) Color.White else Color(0xFFF8FAFC),
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        if (letters.isNotEmpty()) {
+                                            TvSingleLineText(
+                                                text = letters,
+                                                color = if (isFocused) TvFocusBorderColor else Color(0xFF94A3B8),
+                                                fontSize = 9.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (rowItems.size < 3) {
+                                repeat(3 - rowItems.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            // 手机扫码推送卡片
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(TvSurfaceDark)
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(76.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.White),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val bmp = qrBitmap
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "局域网扫码推送二维码",
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(4.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.QrCode2,
+                            contentDescription = null,
+                            tint = Color.Black,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    TvSingleLineText(
+                        text = "手机扫码推送搜片",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    TvSingleLineText(
+                        text = lanUrl.ifBlank { "局域网服务启动中..." },
+                        color = TvFocusBorderColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    TvSingleLineText(
+                        text = "同一 Wi-Fi 下扫码即可输入片名或源链接",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+
+        // 右侧：首字母联想 / 热搜历史 OR 搜片测速结果网格
+        Column(
+            modifier = Modifier
+                .weight(0.64f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (!isShowingResults) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // 首字母联想区
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.TrendingUp,
+                            contentDescription = null,
+                            tint = TvFocusBorderColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        TvSingleLineText(
+                            text = if (searchQuery.isBlank()) "热搜推荐与首字母联想" else "“$searchQuery” 智能联想结果",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    if (suggestions.isEmpty()) {
+                        TvActionButton(
+                            text = "直接全网聚合搜索「$searchQuery」",
+                            icon = Icons.Rounded.Search,
+                            accent = true,
+                            onClick = { onTriggerSearch(searchQuery) }
+                        )
+                    } else {
+                        suggestions.chunked(3).forEach { rowSuggestions ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                rowSuggestions.forEach { word ->
+                                    val ini = remember(word) { PinyinSearchHelper.toInitials(word) }
+                                    TvFocusCard(
+                                        onClick = {
+                                            onSearchQueryChange(word)
+                                            onTriggerSearch(word)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) { isFocused ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            TvSingleLineText(
+                                                text = word,
+                                                color = if (isFocused) Color.White else Color(0xFFE2E8F0),
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (ini.isNotEmpty()) {
+                                                Spacer(Modifier.width(6.dp))
+                                                TvSingleLineText(
+                                                    text = ini.take(6),
+                                                    color = if (isFocused) TvFocusBorderColor else Color(0xFF64748B),
+                                                    fontSize = 11.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (rowSuggestions.size < 3) {
+                                    repeat(3 - rowSuggestions.size) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (searchHistory.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = null,
+                                    tint = Color(0xFF94A3B8),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                TvSingleLineText(
+                                    text = "历史搜索",
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            TvActionButton(
+                                text = "清空历史",
+                                icon = Icons.Rounded.DeleteOutline,
+                                onClick = onClearHistory
+                            )
+                        }
+
+                        searchHistory.take(12).chunked(4).forEach { rowHist ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowHist.forEach { h ->
+                                    TvActionButton(
+                                        text = h,
+                                        onClick = {
+                                            onSearchQueryChange(h)
+                                            onTriggerSearch(h)
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (rowHist.size < 4) {
+                                    repeat(4 - rowHist.size) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // 搜索结果区（含聚合搜源状态、增量测速重排、站点过滤）
+                val siteBuckets = remember(searchResultItems) {
+                    searchResultItems
+                        .groupBy { it.siteKey to it.siteName.ifBlank { it.siteKey } }
+                        .map { (pair, list) -> Triple(pair.first, pair.second, list.size) }
+                        .sortedByDescending { it.third }
+                }
+                val filteredResults = remember(searchResultItems, selectedSiteKey) {
+                    if (selectedSiteKey.isBlank()) searchResultItems
+                    else searchResultItems.filter { it.siteKey == selectedSiteKey }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    TvActionButton(
+                        text = "联想词",
+                        onClick = { onSetShowingResults(false) }
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        TvSingleLineText(
+                            text = "“$activeSearchKeyword” 搜到 ${searchResultItems.size} 条结果",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        TvSingleLineText(
+                            text = when {
+                                isSearching -> "正在并发搜索全网片源..."
+                                isProbingMetrics -> "正在实时测速并按速率重排..."
+                                else -> "已按相关度与播放速率智能排序"
+                            },
+                            color = TvFocusBorderColor,
+                            fontSize = 12.sp
+                        )
+                    }
+                    if (isSearching || isProbingMetrics) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = TvFocusBorderColor
+                        )
+                    }
+                    TvActionButton(
+                        text = "搜源日志",
+                        onClick = onShowSearchLog
+                    )
+                }
+
+                if (siteBuckets.size > 1) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        item {
+                            TvActionButton(
+                                text = "全部 (${searchResultItems.size})",
+                                selected = selectedSiteKey.isBlank(),
+                                onClick = { onSelectSiteKey("") }
+                            )
+                        }
+                        items(siteBuckets, key = { it.first }) { (sKey, sName, count) ->
+                            TvActionButton(
+                                text = "$sName ($count)",
+                                selected = selectedSiteKey == sKey,
+                                onClick = { onSelectSiteKey(sKey) }
+                            )
+                        }
+                    }
+                }
+
+                if (filteredResults.isEmpty() && !isSearching) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        TvSingleLineText(
+                            text = "暂未找到相关影片，请换个关键词或检查数据源",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 14.sp
+                        )
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        state = searchGridState,
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(
+                            items = filteredResults,
+                            key = { "${it.siteKey}_${it.vodId}_${it.vodName}" }
+                        ) { item ->
+                            val itemKey = "${item.siteKey}_${item.vodId}"
+                            val itemFocusReq = remember(itemKey) { FocusRequester() }
+                            LaunchedEffect(lastFocusedVodKey, itemKey) {
+                                if (lastFocusedVodKey == itemKey) {
+                                    runCatching { itemFocusReq.requestFocus() }
+                                }
+                            }
+                            TvSearchResultCard(
+                                item = item,
+                                focusRequester = itemFocusReq,
+                                onFocused = { onVodFocused(itemKey) },
+                                onClick = { onOpenVodDetail(item) },
+                                posterContent = posterContent
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvSearchResultCard(
+    item: VodItem,
+    focusRequester: FocusRequester,
+    onFocused: () -> Unit,
+    onClick: () -> Unit,
+    posterContent: @Composable (VodItem, Modifier) -> Unit
+) {
+    TvFocusCard(
+        onClick = onClick,
+        focusRequester = focusRequester,
+        onFocused = onFocused,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) { isFocused ->
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(0.72f)
+                    .background(TvSurfaceElevated)
+            ) {
+                posterContent(item, Modifier.fillMaxSize())
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.45f), Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                            )
+                        )
+                )
+                // 左上角站点名
+                if (item.siteName.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.65f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        TvSingleLineText(
+                            text = item.siteName,
+                            color = Color(0xFF7DD3FC),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                // 右上角分辨率/速率
+                val speedText = when {
+                    item.speedKbps >= 1024.0 -> String.format("%.1fMB/s", item.speedKbps / 1024.0)
+                    item.speedKbps > 0.0 -> "${item.speedKbps.toInt()}KB/s"
+                    item.latencyMs > 0 -> "${item.latencyMs}ms"
+                    else -> ""
+                }
+                val topRight = listOf(item.resolutionLabel, speedText).filter { it.isNotBlank() }.joinToString(" · ")
+                if (topRight.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFF0284C7).copy(alpha = 0.85f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        TvSingleLineText(
+                            text = topRight,
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                // 底部更新备注
+                if (item.vodRemarks.isNotBlank()) {
+                    TvSingleLineText(
+                        text = item.vodRemarks,
+                        color = Color(0xFFE2E8F0),
+                        fontSize = 11.sp,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
+                }
+            }
+            TvSingleLineText(
+                text = item.vodName,
+                color = if (isFocused) Color.White else Color(0xFFE2E8F0),
+                fontSize = 13.sp,
+                fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+            )
+        }
+    }
+}

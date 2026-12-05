@@ -1,0 +1,37 @@
+package com.jaben.jtv
+
+import android.app.Application
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import com.jaben.jtv.data.AppCacheCleaner
+import com.jaben.jtv.data.AppLogManager
+import com.jaben.jtv.data.LanPushServer
+
+class JtvApplication : Application(), ImageLoaderFactory {
+    override fun onCreate() {
+        super.onCreate()
+        AppLogManager.init(this)
+        AppCacheCleaner.scheduleAutoCleanup(this)
+        LanPushServer.start(this)
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        // 电视盒子内存普遍有限（1GB~2GB），严格限制图片内存缓存比例避免 OOM
+        return ImageLoader.Builder(this)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.14)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("coil_poster_cache"))
+                    .maxSizeBytes(64L * 1024L * 1024L)
+                    .build()
+            }
+            .crossfade(false)
+            .build()
+    }
+}

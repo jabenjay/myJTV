@@ -1,0 +1,55 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+
+    <!-- Dark Cinematic Background -->
+    <path android:pathData="M0,0h320v180h-320z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="320"
+                android:endY="180"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear">
+                <item android:color="#0B1221" android:offset="0.0" />
+                <item android:color="#111C33" android:offset="0.5" />
+                <item android:color="#090D18" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle Accent Glow -->
+    <path
+        android:fillAlpha="0.16"
+        android:fillColor="#38BDF8"
+        android:pathData="M240,0 L320,0 L320,180 L170,180 Z" />
+
+    <!-- Play Badge Circle -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M96,90 m-26,0 a26,26 0 1,0 52,0 a26,26 0 1,0 -52,0" />
+
+    <!-- Play Triangle -->
+    <path
+        android:fillColor="#090D18"
+        android:pathData="M90,77 L111,90 L90,103 Z" />
+
+    <!-- J -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M148,68 H160 V100 C160,111 153,116 143,116 C137,116 132,114 129,110 L136,102 C138,104 140,105 143,105 C146,105 148,103 148,99 Z" />
+
+    <!-- T -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M168,68 H206 V79 H193 V115 H181 V79 H168 Z" />
+
+    <!-- V -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M212,68 H225 L235,98 L245,68 H258 L241,115 H229 Z" />
+
+</vector>
