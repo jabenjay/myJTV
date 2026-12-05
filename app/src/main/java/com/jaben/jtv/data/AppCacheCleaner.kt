@@ -59,7 +59,7 @@ object AppCacheCleaner {
     suspend fun clearAllCache(context: Context): Long = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         val before = calculateCacheSizeBytes(appCtx)
-        val activePaths = IncomingShareManager.activeTempPaths()
+        val activePaths = emptySet<String>()
 
         deleteChildrenExcept(appCtx.cacheDir, activePaths)
         appCtx.externalCacheDir?.let { deleteChildrenExcept(it, activePaths) }
@@ -83,7 +83,7 @@ object AppCacheCleaner {
     }
 
     private fun cleanupExpiredTemp(context: Context, now: Long) {
-        val activePaths = IncomingShareManager.activeTempPaths()
+        val activePaths = emptySet<String>()
 
         // 1. 分享导入临时目录 (>2h 且非当前待处理文件)
         val incomingDir = File(context.cacheDir, "incoming_share")
@@ -134,7 +134,7 @@ object AppCacheCleaner {
 
     private fun pruneOldestCacheFiles(context: Context, bytesToFree: Long) {
         if (bytesToFree <= 0L) return
-        val activePaths = IncomingShareManager.activeTempPaths()
+        val activePaths = emptySet<String>()
         val files = mutableListOf<File>()
         listOfNotNull(context.cacheDir, context.externalCacheDir).forEach { root ->
             collectFiles(root, files)

@@ -2305,8 +2305,8 @@ fun TvBoxScreen(
                         url = ev.url,
                         isPreset = false
                     )
-                    subscriptions = repo.addSubscription(sub.name, sub.url)
-                    val added = subscriptions.lastOrNull { it.url == ev.url } ?: sub
+                    val added = repo.addSubscription(sub.name, sub.url)
+                    subscriptions = repo.getSubscriptions()
                     repo.setActiveSubscriptionId(added.id)
                     activeSubId = added.id
                     activeRepoEntry = null
@@ -5607,7 +5607,7 @@ private fun TvBoxPlayerSection(
                                             },
                                             onLongClick = {
                                                 controlTick++
-                                                showDownloadsDialog = true
+                                                onOpenDownloader()
                                             }
                                         )
                                 ) {

@@ -59,8 +59,8 @@ class MainActivity : ComponentActivity() {
 
             PocketToolboxTheme(
                 themeMode = ThemeMode.DARK,
-                uiStyle = UiStyle.CLASSIC,
-                m3ColorSource = M3ColorSource.BLUE,
+                uiStyle = UiStyle.MATERIAL,
+                m3ColorSource = M3ColorSource.DEFAULT,
                 glassOpacity = 0.85f,
                 wallpaperSeedColor = null,
                 hasCustomBackground = false

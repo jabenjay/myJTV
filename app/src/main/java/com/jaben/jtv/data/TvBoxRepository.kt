@@ -392,6 +392,10 @@ class TvBoxRepository(context: Context) {
         return updated
     }
 
+    fun clearSearchHistory() {
+        prefs.edit().remove(KEY_SEARCH_HISTORY).apply()
+    }
+
     suspend fun collectHttpDirectSites(currentSites: List<TvBoxSite>): List<TvBoxSite> = withContext(Dispatchers.IO) {
         val result = mutableListOf<TvBoxSite>()
         val seenKeys = mutableSetOf<String>()

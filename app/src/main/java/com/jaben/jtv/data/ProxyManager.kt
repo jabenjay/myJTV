@@ -2,9 +2,6 @@ package com.jaben.jtv.data
 
 import android.content.Context
 import android.os.SystemClock
-import androidx.webkit.ProxyConfig
-import androidx.webkit.ProxyController
-import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -354,20 +351,11 @@ class ProxyManager(
 
     private fun applyProxyOverride(state: ProxyState) {
         val activeNode = state.nodes.find { it.id == state.selectedId }
-        val supportsOverride = WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
 
         if (!state.enabled || activeNode == null) {
             activeRelayPort = null
             relay.stop()
-            if (supportsOverride) {
-                runCatching { ProxyController.getInstance().clearProxyOverride(Runnable::run) {} }
-            }
             _state.value = state.copy(statusMessage = "未启用（直连）")
-            return
-        }
-
-        if (!supportsOverride) {
-            _state.value = state.copy(statusMessage = "当前系统 WebView 不支持应用内代理")
             return
         }
 
@@ -379,22 +367,7 @@ class ProxyManager(
             password = activeNode.password
         )
         activeRelayPort = localPort
-        val config = ProxyConfig.Builder()
-            .addProxyRule("socks5://127.0.0.1:$localPort")
-            .build()
-
-        val applied = runCatching {
-            ProxyController.getInstance().setProxyOverride(config, Runnable::run) {}
-            true
-        }.getOrDefault(false)
-
-        _state.value = state.copy(
-            statusMessage = if (applied) {
-                "已启用：${activeNode.name}"
-            } else {
-                "代理配置失败"
-            }
-        )
+        _state.value = state.copy(statusMessage = "已启用：${activeNode.name}")
     }
 
     private companion object {
