@@ -1403,8 +1403,11 @@ class TvBoxRepository(context: Context) {
     /**
      * 豆瓣热门影视推荐（当默认站为 csp_ 插件源时用于展示热门片单，点击可直接跨站聚合搜索播放）
      */
-    suspend fun fetchDoubanHot(type: String = "movie"): List<VodItem> = withContext(Dispatchers.IO) {
-        val url = "https://movie.douban.com/j/search_subjects?type=$type&tag=%E7%83%AD%E9%97%A8&page_limit=24&page_start=0"
+    private val doubanHotCache = java.util.concurrent.ConcurrentHashMap<String, List<VodItem>>()
+
+    private fun fetchDoubanSubjectList(doubanType: String, doubanTag: String, limit: Int = 30): List<VodItem> {
+        val encodedTag = URLEncoder.encode(doubanTag, "UTF-8")
+        val url = "https://movie.douban.com/j/search_subjects?type=$doubanType&tag=$encodedTag&sort=time&page_limit=$limit&page_start=0"
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 10_000
@@ -1412,24 +1415,31 @@ class TvBoxRepository(context: Context) {
             setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
             setRequestProperty("Referer", "https://movie.douban.com/")
         }
-        try {
-            if (conn.responseCode !in 200..299) return@withContext emptyList()
+        return try {
+            if (conn.responseCode !in 200..299) return emptyList()
             val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val arr = JSONObject(text).optJSONArray("subjects") ?: return@withContext emptyList()
+            val arr = JSONObject(text).optJSONArray("subjects") ?: return emptyList()
             buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val title = o.optString("title").trim()
                     if (title.isEmpty()) continue
                     val rate = o.optString("rate").trim()
+                    val isNew = o.optBoolean("is_new", false)
+                    val remark = when {
+                        rate.isNotBlank() && isNew -> "新上 · $rate"
+                        rate.isNotBlank() -> "豆瓣 $rate"
+                        isNew -> "近期新上线"
+                        else -> "近期热播"
+                    }
                     add(
                         VodItem(
                             vodId = "douban_${o.optString("id")}",
                             vodName = title,
                             vodPic = o.optString("cover"),
-                            vodRemarks = if (rate.isNotBlank()) "豆瓣 $rate" else "热门推荐",
+                            vodRemarks = remark,
                             siteKey = "__douban_hot__",
-                            siteName = "豆瓣热门"
+                            siteName = "近期热播"
                         )
                     )
                 }
@@ -1439,6 +1449,43 @@ class TvBoxRepository(context: Context) {
         } finally {
             conn.disconnect()
         }
+    }
+
+    suspend fun fetchDoubanHot(category: String = "all"): List<VodItem> = withContext(Dispatchers.IO) {
+        doubanHotCache[category]?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
+        if (category.equals("all", ignoreCase = true)) {
+            val subCats = listOf("tv", "movie", "show", "us", "jp", "kr", "th")
+            val lists = coroutineScope {
+                subCats.map { c -> async { runCatching { fetchDoubanHot(c) }.getOrDefault(emptyList()) } }.awaitAll()
+            }
+            val merged = mutableListOf<VodItem>()
+            val seenIds = mutableSetOf<String>()
+            val maxRounds = (lists.maxOfOrNull { it.size } ?: 0).coerceAtMost(10)
+            for (r in 0 until maxRounds) {
+                for (lst in lists) {
+                    val item = lst.getOrNull(r) ?: continue
+                    if (seenIds.add(item.vodId)) {
+                        merged.add(item)
+                        if (merged.size >= 36) break
+                    }
+                }
+                if (merged.size >= 36) break
+            }
+            if (merged.isNotEmpty()) doubanHotCache[category] = merged
+            return@withContext merged
+        }
+        val (doubanType, doubanTag) = when (category.lowercase()) {
+            "movie" -> "movie" to "最新"
+            "show" -> "tv" to "综艺"
+            "us" -> "tv" to "美剧"
+            "jp" -> "tv" to "日剧"
+            "kr" -> "tv" to "韩剧"
+            "th" -> "tv" to "泰剧"
+            else -> "tv" to "热门"
+        }
+        val list = fetchDoubanSubjectList(doubanType, doubanTag, 30)
+        if (list.isNotEmpty()) doubanHotCache[category] = list
+        list
     }
 
     suspend fun searchDoubanSuggest(query: String): List<VodItem> = withContext(Dispatchers.IO) {

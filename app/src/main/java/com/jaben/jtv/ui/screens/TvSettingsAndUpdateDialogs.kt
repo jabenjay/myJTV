@@ -1,0 +1,410 @@
+package com.jaben.jtv.ui.screens
+
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.jaben.jtv.data.AppCacheCleaner
+import com.jaben.jtv.data.AppUpdateChecker
+import com.jaben.jtv.data.UpdateChannel
+import com.jaben.jtv.data.UpdateCheckResult
+import com.jaben.jtv.ui.components.TvActionButton
+import com.jaben.jtv.ui.components.TvFocusBorderColor
+import com.jaben.jtv.ui.components.TvSingleLineText
+import com.jaben.jtv.ui.components.TvSurfaceDark
+import com.jaben.jtv.ui.components.TvSurfaceElevated
+import kotlinx.coroutines.launch
+
+@Composable
+fun TvAppSettingsDialog(
+    lanUrl: String,
+    onOpenSkipSettings: () -> Unit,
+    onUpdateFound: (UpdateCheckResult.UpdateAvailable) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val currentVersion = remember { AppUpdateChecker.getCurrentVersionName(context) }
+    var channel by remember { mutableStateOf(AppUpdateChecker.getSelectedChannel(context)) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateStatusText by remember { mutableStateOf("") }
+    var cacheBytes by remember { mutableLongStateOf(AppCacheCleaner.calculateCacheSizeBytes(context)) }
+    var isCleaningCache by remember { mutableStateOf(false) }
+
+    val checkBtnFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { checkBtnFocus.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .width(600.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(TvSurfaceDark)
+                .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TvSingleLineText(
+                    text = "JTV 设置与关于",
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                TvActionButton(
+                    text = "关闭",
+                    icon = Icons.Rounded.Close,
+                    fontSize = 14.sp,
+                    onClick = onDismiss
+                )
+            }
+
+            // 关于信息卡片
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(TvSurfaceElevated)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = null,
+                        tint = TvFocusBorderColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    TvSingleLineText(
+                        text = "JTV Android TV 专版 · v$currentVersion",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                TvSingleLineText(
+                    text = "应用包名：com.jaben.jtv",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 13.sp
+                )
+                if (lanUrl.isNotBlank()) {
+                    TvSingleLineText(
+                        text = "局域网遥控地址：$lanUrl",
+                        color = TvFocusBorderColor,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+
+            // 检查更新区
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(TvSurfaceElevated)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TvSingleLineText(
+                        text = "版本更新",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (updateStatusText.isNotBlank()) {
+                        TvSingleLineText(
+                            text = updateStatusText,
+                            color = TvFocusBorderColor,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TvActionButton(
+                        text = if (isCheckingUpdate) "正在检查..." else "检查版本更新",
+                        icon = Icons.Rounded.SystemUpdate,
+                        accent = true,
+                        enabled = !isCheckingUpdate,
+                        fontSize = 14.sp,
+                        focusRequester = checkBtnFocus,
+                        onClick = {
+                            scope.launch {
+                                isCheckingUpdate = true
+                                updateStatusText = "正在连接 GitHub..."
+                                when (val res = AppUpdateChecker.checkLatestRelease(context, channel, respectIgnored = false)) {
+                                    is UpdateCheckResult.UpdateAvailable -> {
+                                        updateStatusText = "发现新版本 v${res.latestVersion}"
+                                        onUpdateFound(res)
+                                    }
+                                    is UpdateCheckResult.UpToDate -> {
+                                        updateStatusText = "已是最新版本 (v${res.currentVersion})"
+                                    }
+                                    is UpdateCheckResult.Error -> {
+                                        updateStatusText = "检查失败：${res.message}"
+                                    }
+                                }
+                                isCheckingUpdate = false
+                            }
+                        },
+                        modifier = Modifier.weight(1.3f)
+                    )
+                    TvActionButton(
+                        text = "通道：${channel.label}",
+                        fontSize = 14.sp,
+                        onClick = {
+                            val next = if (channel == UpdateChannel.RELEASE) UpdateChannel.ALL else UpdateChannel.RELEASE
+                            channel = next
+                            AppUpdateChecker.setSelectedChannel(context, next)
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // 播放设置与缓存清理
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                TvActionButton(
+                    text = "片头片尾与解码设置",
+                    icon = Icons.Rounded.Tune,
+                    fontSize = 14.sp,
+                    onClick = {
+                        onDismiss()
+                        onOpenSkipSettings()
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                val cacheMb = String.format(java.util.Locale.US, "%.1f MB", cacheBytes / (1024f * 1024f))
+                TvActionButton(
+                    text = if (isCleaningCache) "清理中..." else "清理缓存 ($cacheMb)",
+                    icon = Icons.Rounded.CleaningServices,
+                    enabled = !isCleaningCache,
+                    fontSize = 14.sp,
+                    onClick = {
+                        scope.launch {
+                            isCleaningCache = true
+                            val freed = AppCacheCleaner.clearAllCache(context)
+                            cacheBytes = AppCacheCleaner.calculateCacheSizeBytes(context)
+                            isCleaningCache = false
+                            Toast.makeText(
+                                context,
+                                "已清理 ${String.format(java.util.Locale.US, "%.1f", freed / (1024f * 1024f))} MB 缓存",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun TvUpdatePromptDialog(
+    updateInfo: UpdateCheckResult.UpdateAvailable,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isDownloading by remember { mutableStateOf(false) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val updateBtnFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { updateBtnFocus.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = { if (!isDownloading) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .width(560.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(TvSurfaceDark)
+                .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                androidx.compose.material3.Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    tint = TvFocusBorderColor,
+                    modifier = Modifier.size(24.dp)
+                )
+                TvSingleLineText(
+                    text = "发现新版本 v${updateInfo.latestVersion}（当前 v${updateInfo.currentVersion}）",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 80.dp, max = 200.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(TvSurfaceElevated)
+                    .padding(14.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = updateInfo.releaseNotes,
+                    color = Color(0xFFE2E8F0),
+                    fontSize = 14.sp,
+                    lineHeight = 21.sp
+                )
+            }
+
+            if (isDownloading) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        color = TvFocusBorderColor,
+                        trackColor = Color.White.copy(alpha = 0.15f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                    TvSingleLineText(
+                        text = "正在下载安装包 ${(progress * 100).toInt()}%...",
+                        color = TvFocusBorderColor,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+
+            errorMsg?.let { err ->
+                TvSingleLineText(
+                    text = "下载失败：$err",
+                    color = Color(0xFFF87171),
+                    fontSize = 13.sp
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                TvActionButton(
+                    text = if (isDownloading) "下载中..." else "立即下载安装",
+                    accent = true,
+                    enabled = !isDownloading,
+                    fontSize = 14.sp,
+                    focusRequester = updateBtnFocus,
+                    onClick = {
+                        scope.launch {
+                            isDownloading = true
+                            errorMsg = null
+                            progress = 0f
+                            val res = AppUpdateChecker.downloadAndInstallApk(
+                                context = context,
+                                downloadUrl = updateInfo.downloadUrl,
+                                versionName = updateInfo.latestVersion,
+                                onProgress = { p -> progress = p }
+                            )
+                            isDownloading = false
+                            if (res.isFailure) {
+                                errorMsg = res.exceptionOrNull()?.message ?: "未知错误"
+                            } else {
+                                onDismiss()
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1.3f)
+                )
+                TvActionButton(
+                    text = "忽略此版本",
+                    enabled = !isDownloading,
+                    fontSize = 14.sp,
+                    onClick = {
+                        AppUpdateChecker.ignoreVersion(context, updateInfo.latestVersion)
+                        onDismiss()
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                TvActionButton(
+                    text = "稍后",
+                    enabled = !isDownloading,
+                    fontSize = 14.sp,
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(0.8f)
+                )
+            }
+        }
+    }
+}

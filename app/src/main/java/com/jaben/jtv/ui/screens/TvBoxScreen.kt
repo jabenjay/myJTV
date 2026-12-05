@@ -1,7 +1,9 @@
 package com.jaben.jtv.ui.screens
 
 import com.jaben.jtv.data.LanPushEvent
+import com.jaben.jtv.data.AppUpdateChecker
 import com.jaben.jtv.data.LanPushServer
+import com.jaben.jtv.data.UpdateCheckResult
 import com.jaben.jtv.data.TvBoxPlayerPreferences
 import com.jaben.jtv.data.TvPlayerPrefsState
 import com.jaben.jtv.tools.qr.QrCodeHelper
@@ -916,6 +918,22 @@ fun TvBoxScreen(
     var isSearchPage by remember { mutableStateOf(false) }
     var playerPrefs by remember { mutableStateOf(TvBoxPlayerPreferences.load(context)) }
     var showSkipSettingsDialog by remember { mutableStateOf(false) }
+    var showAppSettingsDialog by remember { mutableStateOf(false) }
+    var pendingUpdateInfo by remember { mutableStateOf<UpdateCheckResult.UpdateAvailable?>(null) }
+    var pendingRestoreFocus by remember { mutableStateOf<FocusRequester?>(null) }
+    val historyBtnFocus = remember { FocusRequester() }
+    val sourceConfigBtnFocus = remember { FocusRequester() }
+    val appSettingsBtnFocus = remember { FocusRequester() }
+    val topQrCardFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        val res = runCatching {
+            AppUpdateChecker.checkLatestRelease(context, respectIgnored = true)
+        }.getOrNull()
+        if (res is UpdateCheckResult.UpdateAvailable) {
+            pendingUpdateInfo = res
+        }
+    }
     var lastFocusedHomeVodKey by remember { mutableStateOf<String?>(null) }
     var lastFocusedSearchVodKey by remember { mutableStateOf<String?>(null) }
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
@@ -2467,6 +2485,8 @@ fun TvBoxScreen(
 
     BackHandler(enabled = true) {
         when {
+            pendingUpdateInfo != null -> pendingUpdateInfo = null
+            showAppSettingsDialog -> showAppSettingsDialog = false
             showSkipSettingsDialog -> showSkipSettingsDialog = false
             isFullscreen -> {
                 if (showFullscreenEpisodePicker) {
@@ -2536,86 +2556,103 @@ fun TvBoxScreen(
 
     val activeSub = subscriptions.firstOrNull { it.id == activeSubId } ?: subscriptions.first()
 
+    val sharedDetailPlayer = remember {
+        androidx.compose.runtime.movableContentOf<Boolean> { fsMode ->
+            val d = selectedDetail
+            if (d != null) {
+                TvBoxPlayerSection(
+                    exoPlayer = activeExoPlayer,
+                    streamUrl = resolvedStreamUrl,
+                    isSniffing = sniffingWebUrl != null,
+                    initialSeekMs = initialSeekMs,
+                    title = "${d.item.vodName} · ${d.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()}",
+                    isFullscreen = fsMode,
+                    userPaused = userPaused,
+                    onUserPausedChange = { userPaused = it },
+                    forceNativePlayer = useNativeForUrl,
+                    onNativePlayerActivated = { useNativeForUrl = true },
+                    danmakuComments = danmakuComments,
+                    danmakuSettings = danmakuSettings,
+                    danmakuLabel = danmakuLabel,
+                    isLoadingDanmaku = isLoadingDanmaku,
+                    onToggleFullscreen = { isFullscreen = !fsMode },
+                    onToggleDanmaku = {
+                        val updated = danmakuSettings.copy(enabled = !danmakuSettings.enabled)
+                        danmakuSettings = updated
+                        danmakuMgr.saveSettings(updated)
+                    },
+                    onOpenDanmakuSearch = { showDanmakuSearchDialog = true },
+                    onOpenDanmakuStyle = { showDanmakuStyleDialog = true },
+                    onOpenSourcePicker = {
+                        if (fsMode) {
+                            showFullscreenEpisodePicker = false
+                            openFullscreenSourcePicker(d)
+                        } else {
+                            if (showFullscreenSourcePicker) showFullscreenSourcePicker = false
+                            else openFullscreenSourcePicker(d)
+                        }
+                    },
+                    onOpenEpisodePicker = if (fsMode) {
+                        {
+                            showFullscreenSourcePicker = false
+                            showFullscreenEpisodePicker = !showFullscreenEpisodePicker
+                        }
+                    } else null,
+                    onOpenDownloadDialog = { openEpisodeDownload() },
+                    onOpenDownloader = { showDownloadsDialog = true },
+                    onLocalErrorFallback = {
+                        val curDetail = selectedDetail
+                        if (curDetail != null && curDetail.playLines.size > 1) {
+                            val targetLine = (1 until curDetail.playLines.size).firstOrNull { li ->
+                                val epUrl = curDetail.playLines[li].episodes.getOrNull(currentEpisodeIndex)?.url.orEmpty()
+                                isDirectMediaUrl(epUrl)
+                            } ?: 1
+                            android.widget.Toast.makeText(context, "本地文件格式异常，已自动切换在线播放", android.widget.Toast.LENGTH_SHORT).show()
+                            playEpisode(curDetail, targetLine, currentEpisodeIndex, 0L)
+                        } else {
+                            android.widget.Toast.makeText(context, "本地文件索引异常，请删除后重新下载", android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    suppressRootFocus = showFullscreenEpisodePicker || showFullscreenSourcePicker,
+                    playerPrefs = playerPrefs,
+                    onOpenSkipSettings = { showSkipSettingsDialog = true },
+                    onNextEpisode = {
+                        val eps = d.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
+                        if (currentEpisodeIndex + 1 < eps.size) {
+                            playEpisode(d, currentLineIndex, currentEpisodeIndex + 1, 0L)
+                        }
+                    },
+                    onPositionUpdate = { pos ->
+                        if (pos > 0L) initialSeekMs = pos
+                        val ep = d.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
+                        if (ep != null && pos > 3000L) {
+                            repo.saveEpisodeProgress(d.item.vodName, ep.name, currentEpisodeIndex, pos)
+                            repo.saveWatchHistory(
+                                TvBoxWatchHistory(
+                                    siteKey = d.item.siteKey,
+                                    siteName = d.item.siteName,
+                                    vodId = d.item.vodId,
+                                    vodName = d.item.vodName,
+                                    vodPic = d.item.vodPic,
+                                    episodeName = ep.name,
+                                    lineIndex = currentLineIndex,
+                                    episodeIndex = currentEpisodeIndex,
+                                    positionMs = pos,
+                                    updatedAtMs = System.currentTimeMillis()
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+
     if (isFullscreen && selectedDetail != null) {
         val detail = selectedDetail!!
         Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-            TvBoxPlayerSection(
-                exoPlayer = activeExoPlayer,
-                streamUrl = resolvedStreamUrl,
-                isSniffing = sniffingWebUrl != null,
-                initialSeekMs = initialSeekMs,
-                title = "${detail.item.vodName} · ${detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()}",
-                isFullscreen = true,
-                userPaused = userPaused,
-                onUserPausedChange = { userPaused = it },
-                forceNativePlayer = useNativeForUrl,
-                onNativePlayerActivated = { useNativeForUrl = true },
-                danmakuComments = danmakuComments,
-                danmakuSettings = danmakuSettings,
-                danmakuLabel = danmakuLabel,
-                isLoadingDanmaku = isLoadingDanmaku,
-                onToggleFullscreen = { isFullscreen = false },
-                onToggleDanmaku = {
-                    val updated = danmakuSettings.copy(enabled = !danmakuSettings.enabled)
-                    danmakuSettings = updated
-                    danmakuMgr.saveSettings(updated)
-                },
-                onOpenDanmakuSearch = { showDanmakuSearchDialog = true },
-                onOpenDanmakuStyle = { showDanmakuStyleDialog = true },
-                onOpenSourcePicker = {
-                    showFullscreenEpisodePicker = false
-                    openFullscreenSourcePicker(detail)
-                },
-                onOpenEpisodePicker = {
-                    showFullscreenSourcePicker = false
-                    showFullscreenEpisodePicker = !showFullscreenEpisodePicker
-                },
-                onOpenDownloadDialog = { openEpisodeDownload() },
-                onOpenDownloader = { showDownloadsDialog = true },
-                onLocalErrorFallback = {
-                    val curDetail = selectedDetail
-                    if (curDetail != null && curDetail.playLines.size > 1) {
-                        val targetLine = (1 until curDetail.playLines.size).firstOrNull { li ->
-                            val epUrl = curDetail.playLines[li].episodes.getOrNull(currentEpisodeIndex)?.url.orEmpty()
-                            isDirectMediaUrl(epUrl)
-                        } ?: 1
-                        android.widget.Toast.makeText(context, "本地文件格式异常，已自动切换在线播放", android.widget.Toast.LENGTH_SHORT).show()
-                        playEpisode(curDetail, targetLine, currentEpisodeIndex, 0L)
-                    } else {
-                        android.widget.Toast.makeText(context, "本地文件索引异常，请删除后重新下载", android.widget.Toast.LENGTH_LONG).show()
-                    }
-                },
-                playerPrefs = playerPrefs,
-                onOpenSkipSettings = { showSkipSettingsDialog = true },
-                onNextEpisode = {
-                    val eps = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
-                    if (currentEpisodeIndex + 1 < eps.size) {
-                        playEpisode(detail, currentLineIndex, currentEpisodeIndex + 1, 0L)
-                    }
-                },
-                onPositionUpdate = { pos ->
-                    if (pos > 0L) initialSeekMs = pos
-                    val ep = detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
-                    if (ep != null && pos > 3000L) {
-                        repo.saveEpisodeProgress(detail.item.vodName, ep.name, currentEpisodeIndex, pos)
-                        repo.saveWatchHistory(
-                            TvBoxWatchHistory(
-                                siteKey = detail.item.siteKey,
-                                siteName = detail.item.siteName,
-                                vodId = detail.item.vodId,
-                                vodName = detail.item.vodName,
-                                vodPic = detail.item.vodPic,
-                                episodeName = ep.name,
-                                lineIndex = currentLineIndex,
-                                episodeIndex = currentEpisodeIndex,
-                                positionMs = pos,
-                                updatedAtMs = System.currentTimeMillis()
-                            )
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+            sharedDetailPlayer(true)
             if (showFullscreenEpisodePicker) {
                 val fsEpisodes = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
                 Box(
@@ -2673,6 +2710,7 @@ fun TvBoxScreen(
                                     episodes = fsEpisodes,
                                     currentEpisodeIndex = currentEpisodeIndex,
                                     darkOverlay = true,
+                                    autoFocusCurrent = true,
                                     onSelectEpisode = { eIdx ->
                                         showFullscreenEpisodePicker = false
                                         playEpisode(detail, currentLineIndex, eIdx, 0L)
@@ -2779,18 +2817,31 @@ fun TvBoxScreen(
                                         .fillMaxSize()
                                         .nestedScroll(pullRefreshConn)
                                 ) {
-                                    itemsIndexed(fullscreenSourceCandidates) { _, cand ->
+                                    val targetFocusIdx = fullscreenSourceCandidates.indexOfFirst {
+                                        it.siteKey == detail.item.siteKey && it.vodId == detail.item.vodId
+                                    }.let { if (it >= 0) it else 0 }
+                                    itemsIndexed(fullscreenSourceCandidates) { idx, cand ->
                                         val isCurrent = cand.siteKey == detail.item.siteKey && cand.vodId == detail.item.vodId
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(if (isCurrent) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f))
-                                                .clickable {
-                                                    showFullscreenSourcePicker = false
-                                                    switchToSourceCandidate(cand)
-                                                }
-                                        ) {
+                                        val srcFocusReq = if (idx == targetFocusIdx) remember { FocusRequester() } else null
+                                        if (srcFocusReq != null) {
+                                            LaunchedEffect(showFullscreenSourcePicker, fullscreenSourceCandidates.size) {
+                                                kotlinx.coroutines.delay(60L)
+                                                runCatching { srcFocusReq.requestFocus() }
+                                            }
+                                        }
+                                        TvFocusCard(
+                                            onClick = {
+                                                showFullscreenSourcePicker = false
+                                                switchToSourceCandidate(cand)
+                                            },
+                                            selected = isCurrent,
+                                            focusScale = 1.03f,
+                                            focusRequester = srcFocusReq,
+                                            shape = RoundedCornerShape(8.dp),
+                                            containerColor = if (isCurrent) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f),
+                                            focusedContainerColor = Color(0xFF1E293B),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) { _ ->
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -2928,7 +2979,7 @@ fun TvBoxScreen(
                                 TvSingleLineText(
                                     text = "JTV",
                                     color = TvFocusBorderColor,
-                                    fontSize = 18.sp,
+                                    fontSize = 20.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                                 TvSingleLineText(
@@ -2938,9 +2989,9 @@ fun TvBoxScreen(
                                         activeRepoEntry?.let { "${activeSub.name}·${it.name}" } ?: activeSub.name
                                     },
                                     color = Color.White,
-                                    fontSize = 13.sp,
+                                    fontSize = 14.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.widthIn(max = if (selectedDetail != null) 160.dp else 56.dp)
+                                    modifier = Modifier.widthIn(max = if (selectedDetail != null) 180.dp else 64.dp)
                                 )
                                 if (selectedDetail == null) {
                                     Icon(
@@ -3033,7 +3084,9 @@ fun TvBoxScreen(
                     TvActionButton(
                         text = "历史",
                         icon = Icons.Rounded.History,
+                        focusRequester = historyBtnFocus,
                         onClick = {
+                            pendingRestoreFocus = historyBtnFocus
                             watchHistory = repo.getWatchHistory()
                             showHistoryDialog = true
                         }
@@ -3041,19 +3094,39 @@ fun TvBoxScreen(
                     TvActionButton(
                         text = "源配置",
                         icon = Icons.Rounded.Tune,
-                        onClick = { showSettingsDialog = true }
+                        focusRequester = sourceConfigBtnFocus,
+                        onClick = {
+                            pendingRestoreFocus = sourceConfigBtnFocus
+                            showSettingsDialog = true
+                        }
+                    )
+                    TvActionButton(
+                        text = "设置",
+                        icon = Icons.Rounded.Settings,
+                        focusRequester = appSettingsBtnFocus,
+                        onClick = {
+                            pendingRestoreFocus = appSettingsBtnFocus
+                            showAppSettingsDialog = true
+                        }
                     )
 
                     Spacer(Modifier.weight(1f))
 
                     var topQrBmp by remember(lanUrl) { mutableStateOf<Bitmap?>(null) }
                     var showTopQrDialog by remember { mutableStateOf(false) }
+                    val anyTopDialogOpen = showHistoryDialog || showSettingsDialog || showAppSettingsDialog || showTopQrDialog || showSkipSettingsDialog || (pendingUpdateInfo != null)
+                    LaunchedEffect(anyTopDialogOpen) {
+                        if (!anyTopDialogOpen && pendingRestoreFocus != null) {
+                            kotlinx.coroutines.delay(60L)
+                            runCatching { pendingRestoreFocus?.requestFocus() }
+                        }
+                    }
                     LaunchedEffect(lanUrl) {
                         if (lanUrl.isNotBlank()) {
                             topQrBmp = withContext(Dispatchers.Default) {
                                 QrCodeHelper.generateStyledQrBitmap(
                                     content = lanUrl,
-                                    sizePx = 320,
+                                    sizePx = 360,
                                     fgColor = android.graphics.Color.BLACK,
                                     bgColor = android.graphics.Color.WHITE
                                 )
@@ -3062,7 +3135,11 @@ fun TvBoxScreen(
                     }
                     if (lanUrl.isNotBlank()) {
                         TvFocusCard(
-                            onClick = { showTopQrDialog = true },
+                            onClick = {
+                                pendingRestoreFocus = topQrCardFocus
+                                showTopQrDialog = true
+                            },
+                            focusRequester = topQrCardFocus,
                             shape = RoundedCornerShape(10.dp)
                         ) { _ ->
                             Row(
@@ -3075,23 +3152,23 @@ fun TvBoxScreen(
                                         bitmap = bmp.asImageBitmap(),
                                         contentDescription = "手机扫码遥控推送",
                                         modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(RoundedCornerShape(6.dp))
+                                            .size(66.dp)
+                                            .clip(RoundedCornerShape(8.dp))
                                             .background(Color.White)
-                                            .padding(2.dp)
+                                            .padding(3.dp)
                                     )
                                 }
                                 Column {
                                     TvSingleLineText(
-                                        text = "扫码遥控/选源",
+                                        text = "扫码遥控",
                                         color = Color.White,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
                                     )
                                     TvSingleLineText(
                                         text = lanUrl.removePrefix("http://"),
                                         color = TvFocusBorderColor,
-                                        fontSize = 10.5.sp
+                                        fontSize = 11.5.sp
                                     )
                                 }
                             }
@@ -3259,85 +3336,29 @@ fun TvBoxScreen(
                             horizontalArrangement = Arrangement.spacedBy(18.dp),
                             verticalAlignment = Alignment.Top
                         ) {
-                            TvFocusCard(
-                                onClick = { isFullscreen = true },
-                                focusRequester = playerFocusReq,
-                                focusScale = 1.02f,
-                                shape = RoundedCornerShape(16.dp),
+                            var isPlayerFocused by remember { mutableStateOf(false) }
+                            Box(
                                 modifier = Modifier
                                     .weight(1.32f)
                                     .aspectRatio(16f / 9f)
-                            ) { isPlayerFocused ->
-                                Box(modifier = Modifier.fillMaxSize()) {
-                                    TvBoxPlayerSection(
-                                        exoPlayer = activeExoPlayer,
-                                        streamUrl = resolvedStreamUrl,
-                                        isSniffing = sniffingWebUrl != null,
-                                        initialSeekMs = initialSeekMs,
-                                        title = "${detail.item.vodName} · ${detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()}",
-                                        isFullscreen = false,
-                                        userPaused = userPaused,
-                                        onUserPausedChange = { userPaused = it },
-                                        forceNativePlayer = useNativeForUrl,
-                                        onNativePlayerActivated = { useNativeForUrl = true },
-                                        danmakuComments = danmakuComments,
-                                        danmakuSettings = danmakuSettings,
-                                        danmakuLabel = danmakuLabel,
-                                        isLoadingDanmaku = isLoadingDanmaku,
-                                        onToggleFullscreen = { isFullscreen = true },
-                                        onToggleDanmaku = {
-                                            val updated = danmakuSettings.copy(enabled = !danmakuSettings.enabled)
-                                            danmakuSettings = updated
-                                            danmakuMgr.saveSettings(updated)
-                                        },
-                                        onOpenDanmakuSearch = { showDanmakuSearchDialog = true },
-                                        onOpenDanmakuStyle = { showDanmakuStyleDialog = true },
-                                        onOpenSourcePicker = {
-                                            if (showFullscreenSourcePicker) showFullscreenSourcePicker = false
-                                            else openFullscreenSourcePicker(detail)
-                                        },
-                                        onOpenDownloadDialog = { openEpisodeDownload() },
-                                        onOpenDownloader = { showDownloadsDialog = true },
-                                        onLocalErrorFallback = {
-                                            val curDetail = selectedDetail
-                                            if (curDetail != null && curDetail.playLines.size > 1) {
-                                                android.widget.Toast.makeText(context, "本地文件格式异常，已自动切换在线播放", android.widget.Toast.LENGTH_SHORT).show()
-                                                playEpisode(curDetail, 1, currentEpisodeIndex, 0L)
-                                            } else {
-                                                android.widget.Toast.makeText(context, "本地文件索引异常，请删除后重新下载", android.widget.Toast.LENGTH_LONG).show()
-                                            }
-                                        },
-                                        playerPrefs = playerPrefs,
-                                        onOpenSkipSettings = { showSkipSettingsDialog = true },
-                                        onNextEpisode = {
-                                            val eps = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
-                                            if (currentEpisodeIndex + 1 < eps.size) {
-                                                playEpisode(detail, currentLineIndex, currentEpisodeIndex + 1, 0L)
-                                            }
-                                        },
-                                        onPositionUpdate = { pos ->
-                                            if (pos > 0L) initialSeekMs = pos
-                                            val ep = detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
-                                            if (ep != null && pos > 3000L) {
-                                                repo.saveEpisodeProgress(detail.item.vodName, ep.name, currentEpisodeIndex, pos)
-                                                repo.saveWatchHistory(
-                                                    TvBoxWatchHistory(
-                                                        siteKey = detail.item.siteKey,
-                                                        siteName = detail.item.siteName,
-                                                        vodId = detail.item.vodId,
-                                                        vodName = detail.item.vodName,
-                                                        vodPic = detail.item.vodPic,
-                                                        episodeName = ep.name,
-                                                        lineIndex = currentLineIndex,
-                                                        episodeIndex = currentEpisodeIndex,
-                                                        positionMs = pos,
-                                                        updatedAtMs = System.currentTimeMillis()
-                                                    )
-                                                )
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxSize()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .border(
+                                        width = if (isPlayerFocused) 3.dp else 1.dp,
+                                        color = if (isPlayerFocused) TvFocusBorderColor else Color.White.copy(alpha = 0.12f),
+                                        shape = RoundedCornerShape(16.dp)
                                     )
+                                    .focusRequester(playerFocusReq)
+                                    .onFocusChanged { isPlayerFocused = it.isFocused }
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyUp && isDpadConfirmKey(ev.nativeKeyEvent.keyCode)) {
+                                            isFullscreen = true
+                                            true
+                                        } else false
+                                    }
+                                    .focusable()
+                                    .clickable { isFullscreen = true }
+                            ) {
+                                    sharedDetailPlayer(false)
                                     if (isPlayerFocused) {
                                         Box(
                                             modifier = Modifier
@@ -3355,7 +3376,6 @@ fun TvBoxScreen(
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                         }
-                                    }
                                 }
                             }
 
@@ -3476,227 +3496,175 @@ fun TvBoxScreen(
                                 modifier = Modifier.weight(1f).fillMaxWidth()
                             )
                         } else {
-                            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                // 左侧：多仓线路 + 影视站点（纯 D-Pad 导航）
-                                Surface(
-                                    color = Color(0xFF0D1424),
-                                    modifier = Modifier
-                                        .width(216.dp)
-                                        .fillMaxHeight()
-                                ) {
-                                    LazyColumn(
-                                        contentPadding = PaddingValues(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        val repos = parsedConfig?.repos.orEmpty()
-                                        if (repos.isNotEmpty()) {
-                                            item {
-                                                TvSingleLineText(
-                                                    text = "多仓线路",
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = TvFocusBorderColor,
-                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                            items(repos) { r ->
-                                                TvActionButton(
-                                                    text = r.name,
-                                                    selected = activeRepoEntry?.url == r.url,
-                                                    accent = activeRepoEntry?.url == r.url,
-                                                    onClick = { loadSubscription(activeSub, r, preferFirstSite = true) },
-                                                    modifier = Modifier.fillMaxWidth()
-                                                )
-                                            }
-                                            item { HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp), color = Color.White.copy(alpha = 0.08f)) }
-                                        }
-                                        item {
-                                            TvSingleLineText(
-                                                text = "影视站点",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = TvFocusBorderColor,
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                        items(parsedConfig?.sites.orEmpty()) { site ->
-                                            val selected = activeSite?.key == site.key
-                                            val label = if (site.isHttpDirectSupported) site.name else "${site.name} · 插件"
-                                            TvActionButton(
-                                                text = label,
-                                                selected = selected,
-                                                accent = selected,
-                                                onClick = { selectAndLoadSite(site) },
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
-                                        }
-                                    }
-                                }
+                            val doubanCategories = remember {
+                                listOf(
+                                    VodCategory("all", "综合"),
+                                    VodCategory("tv", "连续剧"),
+                                    VodCategory("movie", "电影"),
+                                    VodCategory("show", "综艺"),
+                                    VodCategory("us", "美剧"),
+                                    VodCategory("jp", "日剧"),
+                                    VodCategory("kr", "韩剧"),
+                                    VodCategory("th", "泰剧")
+                                )
+                            }
+                            var doubanCategoryId by remember { mutableStateOf("all") }
+                            var doubanWallItems by remember { mutableStateOf<List<VodItem>>(emptyList()) }
+                            var isLoadingDoubanWall by remember { mutableStateOf(false) }
 
-                                // 右侧：上方横向分类选择条 + 下方 5 列海报网格
-                                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                                    if (orderedCategories.isNotEmpty()) {
-                                        LazyRow(
-                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            items(orderedCategories) { cat ->
-                                                val sel = selectedCategoryId == cat.typeId
-                                                TvActionButton(
-                                                    text = cat.typeName,
-                                                    selected = sel,
-                                                    accent = sel,
-                                                    onClick = {
-                                                        selectedCategoryId = cat.typeId
-                                                        currentPage = 1
-                                                        activeSite?.let { repo.saveSiteCategoryId(it.key, cat.typeId) }
-                                                        scope.launch {
-                                                            isLoadingVod = true
-                                                            val loadedCatItems = if (activeSite?.isAnySupported == true) {
-                                                                repo.fetchCategoryPage(activeSite!!, cat.typeId, 1)
-                                                            } else {
-                                                                repo.fetchDoubanHot(cat.typeId)
-                                                            }
-                                                            vodItems = loadedCatItems
-                                                            activeSite?.let { st ->
-                                                                if (loadedCatItems.isNotEmpty()) {
-                                                                    repo.saveCachedHomeWall(
-                                                                        st,
-                                                                        cat.typeId,
-                                                                        categories,
-                                                                        loadedCatItems,
-                                                                        isDoubanFallback = !st.isAnySupported
-                                                                    )
-                                                                }
-                                                            }
-                                                            isLoadingVod = false
-                                                        }
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    }
-                            if (isLoadingConfig || isLoadingVod || isLoadingDetail) {
-                                Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                        Text(
-                                            text = when {
-                                                isLoadingConfig -> "正在拉取影视源配置..."
-                                                isLoadingDetail -> "正在获取影片详情与播放线路..."
-                                                else -> "正在加载片源..."
-                                            },
-                                            fontSize = 13.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            LaunchedEffect(doubanCategoryId) {
+                                isLoadingDoubanWall = true
+                                val fetched = runCatching { repo.fetchDoubanHot(doubanCategoryId) }.getOrDefault(emptyList())
+                                if (fetched.isNotEmpty()) {
+                                    doubanWallItems = fetched
+                                }
+                                isLoadingDoubanWall = false
+                            }
+
+                            Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                // 顶部横向豆瓣热榜分类：连续剧 / 电影 / 综艺 / 美剧 / 日剧 / 韩剧 / 泰剧
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    items(doubanCategories, key = { it.typeId }) { cat ->
+                                        val sel = doubanCategoryId == cat.typeId
+                                        TvActionButton(
+                                            text = cat.typeName,
+                                            selected = sel,
+                                            accent = sel,
+                                            onClick = { doubanCategoryId = cat.typeId }
                                         )
                                     }
                                 }
-                            }
 
-                            val hasAnyData = (parsedConfig?.sites?.isNotEmpty() == true) || vodItems.isNotEmpty()
-                            if (!hasAnyData) configError?.let { err ->
-                                Surface(
-                                    color = MaterialTheme.colorScheme.errorContainer,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
-                                ) {
-                                    Text(
-                                        text = "配置加载提示：$err",
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        fontSize = 12.sp,
-                                        modifier = Modifier.padding(10.dp)
-                                    )
-                                }
-                            }
-
-                            vodMessage?.let { msg ->
-                                Surface(
-                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
-                                ) {
-                                    Text(
-                                        text = msg,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        fontSize = 12.sp,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                                    )
-                                }
-                            }
-
-                            val posterGridScrollConn = remember {
-                                object : NestedScrollConnection {
-                                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                                        if (kotlin.math.abs(available.y) > 1f && (showTvSearchHistory || isTvSearchFocused)) {
-                                            showTvSearchHistory = false
-                                            tvHistoryExpanded = false
-                                            runCatching { focusManager.clearFocus() }
-                                        }
-                                        return Offset.Zero
-                                    }
-                                }
-                            }
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(5),
-                                contentPadding = PaddingValues(16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
-                                modifier = Modifier.weight(1f).nestedScroll(posterGridScrollConn)
-                            ) {
-                                itemsIndexed(vodItems, key = { idx, it -> "${idx}_${it.siteKey}_${it.vodId}" }) { _, item ->
-                                    val homeKey = "${item.siteKey}_${item.vodId}"
-                                    val cardFocusReq = remember(homeKey) { FocusRequester() }
-                                    LaunchedEffect(lastFocusedHomeVodKey, homeKey, selectedDetail, isSearchPage) {
-                                        if (selectedDetail == null && !isSearchPage && lastFocusedHomeVodKey == homeKey) {
-                                            runCatching { cardFocusReq.requestFocus() }
-                                        }
-                                    }
-                                    TvFocusCard(
-                                        onClick = { openVodItem(item) },
-                                        focusRequester = cardFocusReq,
-                                        onFocused = { lastFocusedHomeVodKey = homeKey },
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) { isFocused ->
-                                        Column {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .aspectRatio(0.72f)
-                                            ) {
-                                                TvBoxPosterImage(
-                                                    url = item.vodPic,
-                                                    contentDescription = item.vodName,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                                if (item.vodRemarks.isNotBlank()) {
-                                                    Surface(
-                                                        color = Color.Black.copy(alpha = 0.72f),
-                                                        shape = RoundedCornerShape(topStart = 8.dp),
-                                                        modifier = Modifier.align(Alignment.BottomEnd)
-                                                    ) {
-                                                        TvSingleLineText(
-                                                            text = item.vodRemarks,
-                                                            color = Color.White,
-                                                            fontSize = 10.sp,
-                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                        )
-                                                    }
-                                                }
-                                            }
+                                if (isLoadingConfig || isLoadingDoubanWall || isLoadingDetail) {
+                                    Box(modifier = Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = TvFocusBorderColor)
                                             TvSingleLineText(
-                                                text = item.vodName,
-                                                color = if (isFocused) Color.White else Color(0xFFE2E8F0),
-                                                fontSize = 13.sp,
-                                                fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
+                                                text = when {
+                                                    isLoadingConfig -> "正在同步影视源配置..."
+                                                    isLoadingDetail -> "正在加载影片详情..."
+                                                    else -> "正在加载近期热播..."
+                                                },
+                                                fontSize = 14.sp,
+                                                color = Color(0xFF94A3B8)
                                             )
                                         }
                                     }
                                 }
+
+                                val displayWallItems = doubanWallItems.ifEmpty { vodItems }
+                                val homeGridState = rememberLazyGridState()
+                                val homeFocusRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
+                                LazyVerticalGrid(
+                                    state = homeGridState,
+                                    columns = GridCells.Fixed(6),
+                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    itemsIndexed(displayWallItems, key = { idx, it -> "${idx}_${doubanCategoryId}_${it.vodId}" }) { idx, item ->
+                                        val homeKey = "${doubanCategoryId}_${item.vodId}"
+                                        val cardFocusReq = remember(homeKey) { FocusRequester() }
+                                        DisposableEffect(idx, cardFocusReq) {
+                                            homeFocusRequesters[idx] = cardFocusReq
+                                            onDispose {
+                                                if (homeFocusRequesters[idx] === cardFocusReq) {
+                                                    homeFocusRequesters.remove(idx)
+                                                }
+                                            }
+                                        }
+                                        LaunchedEffect(selectedDetail, isSearchPage) {
+                                            if (selectedDetail == null && !isSearchPage && lastFocusedHomeVodKey == homeKey) {
+                                                kotlinx.coroutines.delay(50L)
+                                                runCatching { cardFocusReq.requestFocus() }
+                                            }
+                                        }
+                                        TvFocusCard(
+                                            onClick = {
+                                                isSearchPage = true
+                                                searchQuery = item.vodName
+                                                performSearch(item.vodName)
+                                            },
+                                            focusRequester = cardFocusReq,
+                                            onFocused = { lastFocusedHomeVodKey = homeKey },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.onPreviewKeyEvent { ev ->
+                                                if (ev.type == KeyEventType.KeyDown) {
+                                                    val code = ev.nativeKeyEvent.keyCode
+                                                    if (code == android.view.KeyEvent.KEYCODE_DPAD_DOWN && idx + 6 < displayWallItems.size) {
+                                                        val targetIdx = idx + 6
+                                                        val isVis = homeGridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
+                                                        if (isVis) {
+                                                            runCatching { homeFocusRequesters[targetIdx]?.requestFocus() }
+                                                        } else {
+                                                            scope.launch {
+                                                                homeGridState.scrollToItem(targetIdx)
+                                                                kotlinx.coroutines.delay(25L)
+                                                                runCatching { homeFocusRequesters[targetIdx]?.requestFocus() }
+                                                            }
+                                                        }
+                                                        return@onPreviewKeyEvent true
+                                                    } else if (code == android.view.KeyEvent.KEYCODE_DPAD_UP && idx >= 6) {
+                                                        val targetIdx = idx - 6
+                                                        val isVis = homeGridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
+                                                        if (isVis) {
+                                                            runCatching { homeFocusRequesters[targetIdx]?.requestFocus() }
+                                                        } else {
+                                                            scope.launch {
+                                                                homeGridState.scrollToItem(targetIdx)
+                                                                kotlinx.coroutines.delay(25L)
+                                                                runCatching { homeFocusRequesters[targetIdx]?.requestFocus() }
+                                                            }
+                                                        }
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                }
+                                                false
+                                            }
+                                        ) { isFocused ->
+                                            Column {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .aspectRatio(0.72f)
+                                                ) {
+                                                    TvBoxPosterImage(
+                                                        url = item.vodPic,
+                                                        contentDescription = item.vodName,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                    if (item.vodRemarks.isNotBlank()) {
+                                                        Surface(
+                                                            color = Color(0xA6334155),
+                                                            shape = RoundedCornerShape(topStart = 8.dp),
+                                                            modifier = Modifier.align(Alignment.BottomEnd)
+                                                        ) {
+                                                            TvSingleLineText(
+                                                                text = item.vodRemarks,
+                                                                color = Color.White,
+                                                                fontSize = 11.sp,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                TvSingleLineText(
+                                                    text = item.vodName,
+                                                    color = if (isFocused) Color.White else Color(0xFFE2E8F0),
+                                                    fontSize = 14.5.sp,
+                                                    fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                        }
-                    }
                         }
                     }
                 }
@@ -3849,6 +3817,25 @@ fun TvBoxScreen(
                     }
                 }
             }
+        )
+    }
+
+    if (showAppSettingsDialog) {
+        TvAppSettingsDialog(
+            lanUrl = lanUrl,
+            onOpenSkipSettings = { showSkipSettingsDialog = true },
+            onUpdateFound = { info ->
+                showAppSettingsDialog = false
+                pendingUpdateInfo = info
+            },
+            onDismiss = { showAppSettingsDialog = false }
+        )
+    }
+
+    pendingUpdateInfo?.let { info ->
+        TvUpdatePromptDialog(
+            updateInfo = info,
+            onDismiss = { pendingUpdateInfo = null }
         )
     }
 
@@ -4111,6 +4098,7 @@ private fun TvBoxPlayerSection(
     onOpenDownloader: () -> Unit = {},
     onLocalErrorFallback: (() -> Unit)? = null,
     onNextEpisode: () -> Unit,
+    suppressRootFocus: Boolean = false,
     playerPrefs: TvPlayerPrefsState = TvPlayerPrefsState(),
     onOpenSkipSettings: () -> Unit = {},
     onPositionUpdate: (Long) -> Unit,
@@ -4581,7 +4569,7 @@ private fun TvBoxPlayerSection(
                 lastSaved = currentPosMs
                 onPositionUpdate(currentPosMs)
             }
-            delay(200L)
+            delay(if (showControls || (danmakuSettings.enabled && danmakuComments.isNotEmpty())) 250L else 500L)
         }
     }
 
@@ -4624,8 +4612,9 @@ private fun TvBoxPlayerSection(
     }
 
     val fsRootFocus = remember { FocusRequester() }
-    LaunchedEffect(isFullscreen, showControls) {
-        if (isFullscreen && !showControls) {
+    LaunchedEffect(isFullscreen, showControls, suppressRootFocus) {
+        if (isFullscreen && !showControls && !suppressRootFocus) {
+            kotlinx.coroutines.delay(40L)
             runCatching { fsRootFocus.requestFocus() }
         }
     }
@@ -5020,8 +5009,7 @@ private fun TvBoxPlayerSection(
             TvFullscreenControlBar(
                 title = title,
                 isPlaying = isPlaying,
-                currentPosMs = currentPosMs,
-                durationMs = durationMs,
+                progressProvider = { currentPosMs to durationMs },
                 danmakuEnabled = danmakuSettings.enabled,
                 playbackSpeed = playbackSpeed,
                 aspectLabel = if (fillZoomMode) "填充" else "默认",
@@ -5722,6 +5710,7 @@ private fun TvBoxCollapsibleEpisodeGrid(
     episodes: List<VodEpisode>,
     currentEpisodeIndex: Int,
     darkOverlay: Boolean,
+    autoFocusCurrent: Boolean = false,
     onSelectEpisode: (Int) -> Unit
 ) {
     val groupSize = 50
@@ -5735,6 +5724,7 @@ private fun TvBoxCollapsibleEpisodeGrid(
             indexedEpisodes = episodes.withIndex().toList(),
             currentEpisodeIndex = currentEpisodeIndex,
             darkOverlay = darkOverlay,
+            autoFocusCurrent = autoFocusCurrent,
             onSelectEpisode = onSelectEpisode
         )
         return
@@ -5783,6 +5773,7 @@ private fun TvBoxCollapsibleEpisodeGrid(
                     indexedEpisodes = episodes.withIndex().toList().subList(start.coerceIn(0, episodes.size), end.coerceIn(start.coerceIn(0, episodes.size), episodes.size)),
                     currentEpisodeIndex = currentEpisodeIndex,
                     darkOverlay = darkOverlay,
+                    autoFocusCurrent = autoFocusCurrent,
                     onSelectEpisode = onSelectEpisode
                 )
             }
@@ -5795,13 +5786,15 @@ private fun TvBoxEpisodeRows(
     indexedEpisodes: List<IndexedValue<VodEpisode>>,
     currentEpisodeIndex: Int,
     darkOverlay: Boolean,
+    autoFocusCurrent: Boolean = false,
     onSelectEpisode: (Int) -> Unit
 ) {
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        val chunked = indexedEpisodes.chunked(4)
+        val cols = if (darkOverlay) 4 else 8
+        val chunked = indexedEpisodes.chunked(cols)
         chunked.forEach { rowEps ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -5809,15 +5802,25 @@ private fun TvBoxEpisodeRows(
             ) {
                 rowEps.forEach { (eIdx, ep) ->
                     val selected = eIdx == currentEpisodeIndex
+                    val epFocusReq = if (autoFocusCurrent && selected) remember { FocusRequester() } else null
+                    if (epFocusReq != null) {
+                        LaunchedEffect(Unit) {
+                            kotlinx.coroutines.delay(60L)
+                            runCatching { epFocusReq.requestFocus() }
+                        }
+                    }
                     TvActionButton(
                         text = ep.name,
                         selected = selected,
                         accent = selected,
+                        fontSize = if (darkOverlay) 12.5.sp else 13.sp,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        focusRequester = epFocusReq,
                         onClick = { onSelectEpisode(eIdx) },
                         modifier = Modifier.weight(1f)
                     )
                 }
-                repeat(4 - rowEps.size) {
+                repeat(cols - rowEps.size) {
                     Spacer(modifier = Modifier.weight(1f))
                 }
             }

@@ -89,7 +89,7 @@ fun TvFocusCard(
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (isFocused && enabled) focusScale else 1f,
-        animationSpec = tween(durationMillis = 120),
+        animationSpec = tween(durationMillis = 75),
         label = "tv_focus_scale"
     )
     val bg by animateColorAsState(
@@ -98,7 +98,7 @@ fun TvFocusCard(
             selected -> selectedContainerColor
             else -> containerColor
         },
-        animationSpec = tween(durationMillis = 120),
+        animationSpec = tween(durationMillis = 75),
         label = "tv_focus_bg"
     )
     val strokeColor by animateColorAsState(
@@ -107,7 +107,7 @@ fun TvFocusCard(
             selected -> TvFocusBorderColor.copy(alpha = 0.55f)
             else -> borderColor
         },
-        animationSpec = tween(durationMillis = 120),
+        animationSpec = tween(durationMillis = 75),
         label = "tv_focus_border"
     )
 
@@ -124,18 +124,7 @@ fun TvFocusCard(
                 scaleX = scale
                 scaleY = scale
             }
-            .then(
-                if (isFocused) {
-                    Modifier.shadow(
-                        elevation = 12.dp,
-                        shape = shape,
-                        ambientColor = focusedBorderColor,
-                        spotColor = focusedBorderColor
-                    )
-                } else {
-                    Modifier
-                }
-            )
+
             .clip(shape)
             .background(bg, shape)
             .border(
@@ -182,7 +171,7 @@ fun TvActionButton(
     selected: Boolean = false,
     enabled: Boolean = true,
     accent: Boolean = false,
-    fontSize: TextUnit = 13.sp,
+    fontSize: TextUnit = 14.5.sp,
     contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
     focusRequester: FocusRequester? = null,
     onFocused: (() -> Unit)? = null

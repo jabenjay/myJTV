@@ -70,6 +70,13 @@ import com.jaben.jtv.ui.components.TvFocusCard
 import com.jaben.jtv.ui.components.TvSingleLineText
 import com.jaben.jtv.ui.components.TvSurfaceDark
 import com.jaben.jtv.ui.components.TvSurfaceElevated
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -173,7 +180,8 @@ fun TvSearchPane(
             .padding(horizontal = 24.dp, vertical = 18.dp),
         horizontalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // 左侧：搜索框 + T9/全字母键盘 + 局域网扫码推送卡片
+        // 左侧：搜索框 + T9/全字母键盘 + 局域网扫码推送卡片（展示搜索结果时自动隐藏以腾出全屏空间）
+        if (!isShowingResults) {
         Column(
             modifier = Modifier
                 .weight(0.36f)
@@ -436,10 +444,12 @@ fun TvSearchPane(
             }
         }
 
-        // 右侧：首字母联想 / 热搜历史 OR 搜片测速结果网格
+        }
+
+        // 右侧：首字母联想 / 热搜历史 OR 全屏搜片测速结果网格
         Column(
             modifier = Modifier
-                .weight(0.64f)
+                .weight(if (isShowingResults) 1f else 0.64f)
                 .fillMaxHeight(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -600,7 +610,8 @@ fun TvSearchPane(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     TvActionButton(
-                        text = "联想词",
+                        text = "返回键盘",
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
                         onClick = { onSetShowingResults(false) }
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -663,23 +674,38 @@ fun TvSearchPane(
                         )
                     }
                 } else {
+                    var autoFocusedKeyword by remember { mutableStateOf("") }
+                    val spScope = rememberCoroutineScope()
+                    val spFocusRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
+                    LaunchedEffect(isShowingResults, activeSearchKeyword, filteredResults.size) {
+                        if (isShowingResults && filteredResults.isNotEmpty() && autoFocusedKeyword != activeSearchKeyword) {
+                            autoFocusedKeyword = activeSearchKeyword
+                            val first = filteredResults.first()
+                            onVodFocused("${first.siteKey}_${first.vodId}")
+                            kotlinx.coroutines.delay(60L)
+                            runCatching { spFocusRequesters[0]?.requestFocus() }
+                        }
+                    }
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
+                        columns = GridCells.Fixed(6),
                         state = searchGridState,
-                        contentPadding = PaddingValues(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         itemsIndexed(
                             items = filteredResults,
                             key = { idx, it -> "${idx}_${it.siteKey}_${it.vodId}" }
-                        ) { _, item ->
+                        ) { idx, item ->
                             val itemKey = "${item.siteKey}_${item.vodId}"
                             val itemFocusReq = remember(itemKey) { FocusRequester() }
-                            LaunchedEffect(lastFocusedVodKey, itemKey) {
-                                if (lastFocusedVodKey == itemKey) {
-                                    runCatching { itemFocusReq.requestFocus() }
+                            DisposableEffect(idx, itemFocusReq) {
+                                spFocusRequesters[idx] = itemFocusReq
+                                onDispose {
+                                    if (spFocusRequesters[idx] === itemFocusReq) {
+                                        spFocusRequesters.remove(idx)
+                                    }
                                 }
                             }
                             TvSearchResultCard(
@@ -687,7 +713,40 @@ fun TvSearchPane(
                                 focusRequester = itemFocusReq,
                                 onFocused = { onVodFocused(itemKey) },
                                 onClick = { onOpenVodDetail(item) },
-                                posterContent = posterContent
+                                posterContent = posterContent,
+                                modifier = Modifier.onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown) {
+                                        val code = ev.nativeKeyEvent.keyCode
+                                        if (code == android.view.KeyEvent.KEYCODE_DPAD_DOWN && idx + 6 < filteredResults.size) {
+                                            val targetIdx = idx + 6
+                                            val isVis = searchGridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
+                                            if (isVis) {
+                                                runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
+                                            } else {
+                                                spScope.launch {
+                                                    searchGridState.scrollToItem(targetIdx)
+                                                    kotlinx.coroutines.delay(25L)
+                                                    runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
+                                                }
+                                            }
+                                            return@onPreviewKeyEvent true
+                                        } else if (code == android.view.KeyEvent.KEYCODE_DPAD_UP && idx >= 6) {
+                                            val targetIdx = idx - 6
+                                            val isVis = searchGridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
+                                            if (isVis) {
+                                                runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
+                                            } else {
+                                                spScope.launch {
+                                                    searchGridState.scrollToItem(targetIdx)
+                                                    kotlinx.coroutines.delay(25L)
+                                                    runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
+                                                }
+                                            }
+                                            return@onPreviewKeyEvent true
+                                        }
+                                    }
+                                    false
+                                }
                             )
                         }
                     }
@@ -776,14 +835,15 @@ private fun TvSearchResultCard(
     focusRequester: FocusRequester,
     onFocused: () -> Unit,
     onClick: () -> Unit,
-    posterContent: @Composable (VodItem, Modifier) -> Unit
+    posterContent: @Composable (VodItem, Modifier) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     TvFocusCard(
         onClick = onClick,
         focusRequester = focusRequester,
         onFocused = onFocused,
         shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     ) { isFocused ->
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(
@@ -921,7 +981,7 @@ private fun TvSearchResultCard(
             TvSingleLineText(
                 text = item.vodName,
                 color = if (isFocused) Color.White else Color(0xFFE2E8F0),
-                fontSize = 13.sp,
+                fontSize = 14.sp,
                 fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
             )

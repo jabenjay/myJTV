@@ -52,8 +52,7 @@ import com.jaben.jtv.ui.components.TvSurfaceDark
 fun TvFullscreenControlBar(
     title: String,
     isPlaying: Boolean,
-    currentPosMs: Long,
-    durationMs: Long,
+    progressProvider: () -> Pair<Long, Long>,
     danmakuEnabled: Boolean,
     playbackSpeed: Float,
     aspectLabel: String,
@@ -175,40 +174,10 @@ fun TvFullscreenControlBar(
                 )
             }
 
-            // 进度信息与进度条
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                TvSingleLineText(
-                    text = formatTime(currentPosMs),
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                val ratio = if (durationMs > 0L) (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(Color.White.copy(alpha = 0.25f))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(ratio)
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(TvFocusBorderColor)
-                    )
-                }
-                TvSingleLineText(
-                    text = formatTime(durationMs),
-                    color = Color(0xFFCBD5E1),
-                    fontSize = 13.sp
-                )
-            }
+            TvIsolatedProgressBar(
+                progressProvider = progressProvider,
+                formatTime = formatTime
+            )
 
             // 主排（默认焦点落在暂停/播放，向右依次为：下一集 -> 下载 -> 换源 -> 选集 -> 退出全屏）
             Row(
@@ -389,5 +358,46 @@ fun TvSkipSettingsDialog(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun TvIsolatedProgressBar(
+    progressProvider: () -> Pair<Long, Long>,
+    formatTime: (Long) -> String
+) {
+    val (currentPosMs, durationMs) = progressProvider()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        TvSingleLineText(
+            text = formatTime(currentPosMs),
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        val ratio = if (durationMs > 0L) (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(6.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(Color.White.copy(alpha = 0.25f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(ratio)
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(TvFocusBorderColor)
+            )
+        }
+        TvSingleLineText(
+            text = formatTime(durationMs),
+            color = Color(0xFFCBD5E1),
+            fontSize = 13.sp
+        )
     }
 }
