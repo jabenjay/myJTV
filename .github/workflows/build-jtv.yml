@@ -1,5 +1,5 @@
 name: Build JTV Android TV APK
-run-name: "v${{ inputs.release_version }} · Build JTV APK"
+run-name: "${{ inputs.release_version != '' && format('v{0}', inputs.release_version) || 'Auto +0.0.1' }} · Build JTV APK"
 
 on:
   workflow_dispatch:
@@ -15,9 +15,9 @@ on:
           - pre-release
           - debug
       release_version:
-        description: '填写发布版本号（如 1.0.0）'
-        required: true
-        default: '1.0.0'
+        description: '发布版本号（留空则自动基于上一个 Release 版本号 + 0.0.1）'
+        required: false
+        default: ''
       changelog:
         description: '更新日志（留空则自动读取仓库根目录 CHANGELOG.md）'
         required: false
@@ -46,6 +46,7 @@ jobs:
       - name: Resolve Build Version & Changelog
         id: ver
         env:
+          GH_TOKEN: ${{ github.token }}
           INPUT_TYPE: ${{ github.event.inputs.build_type }}
           INPUT_VERSION: ${{ github.event.inputs.release_version }}
           INPUT_CHANGELOG: ${{ github.event.inputs.changelog }}
@@ -53,7 +54,22 @@ jobs:
           BTYPE="${INPUT_TYPE:-release}"
           RAW="${INPUT_VERSION#v}"
           RAW="${RAW#V}"
-          RAW="${RAW:-1.0.0}"
+          RAW="$(echo "$RAW" | tr -d '[:space:]')"
+          if [ -z "$RAW" ]; then
+            LATEST_TAG=$(gh release list --limit 20 --json tagName --jq '.[].tagName' 2>/dev/null | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)
+            if [ -z "$LATEST_TAG" ]; then
+              LATEST_TAG=$(git tag -l 'v*' --sort=-v:refname 2>/dev/null | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)
+            fi
+            if [ -n "$LATEST_TAG" ]; then
+              BASE_VER=$(printf '%s' "$LATEST_TAG" | sed -E 's/^[vV]//; s/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/')
+              MAJOR=$(printf '%s' "$BASE_VER" | cut -d. -f1)
+              MINOR=$(printf '%s' "$BASE_VER" | cut -d. -f2)
+              PATCH=$(printf '%s' "$BASE_VER" | cut -d. -f3)
+              RAW="${MAJOR}.${MINOR}.$((PATCH + 1))"
+            else
+              RAW="1.0.0"
+            fi
+          fi
 
           if [ "$BTYPE" = "beta" ]; then
             TAG="v${RAW}-beta"
