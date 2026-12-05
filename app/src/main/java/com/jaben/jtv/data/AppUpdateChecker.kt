@@ -255,25 +255,47 @@ object AppUpdateChecker {
             }
 
             withContext(Dispatchers.Main) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                    !context.packageManager.canRequestPackageInstalls()
-                ) {
-                    val permIntent = Intent(
-                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:${context.packageName}")
-                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(permIntent)
-                }
                 val uri = FileProvider.getUriForFile(
                     context,
                     "${context.packageName}.fileprovider",
                     outFile
                 )
-                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(uri, "application/vnd.android.package-archive")
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                context.startActivity(installIntent)
+                val started = runCatching {
+                    context.startActivity(viewIntent)
+                    true
+                }.getOrDefault(false)
+
+                if (!started) {
+                    @Suppress("DEPRECATION")
+                    val pkgInstallIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                        data = uri
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val fallbackStarted = runCatching {
+                        context.startActivity(pkgInstallIntent)
+                        true
+                    }.getOrDefault(false)
+
+                    if (!fallbackStarted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        !context.packageManager.canRequestPackageInstalls()
+                    ) {
+                        val permIntent = Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:${context.packageName}")
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        if (permIntent.resolveActivity(context.packageManager) != null) {
+                            context.startActivity(permIntent)
+                        } else {
+                            throw IllegalStateException("系统未提供安装器，请手动开启未知来源安装权限")
+                        }
+                    } else if (!fallbackStarted) {
+                        throw IllegalStateException("未找到可用的系统安装包管理器")
+                    }
+                }
             }
         }
     }
