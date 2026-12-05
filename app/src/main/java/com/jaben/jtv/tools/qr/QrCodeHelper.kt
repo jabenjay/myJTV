@@ -46,7 +46,9 @@ object QrCodeHelper {
         eccLevel: QrEccLevel = QrEccLevel.M,
         caption: String = "",
         centerText: String = "",
-        centerLogo: Bitmap? = null
+        centerLogo: Bitmap? = null,
+        marginModules: Int = 2,
+        paddingFraction: Float = 0.06f
     ): Bitmap? {
         if (content.isBlank()) return null
         return runCatching {
@@ -54,7 +56,7 @@ object QrCodeHelper {
             val hints = mapOf(
                 EncodeHintType.CHARACTER_SET to "UTF-8",
                 EncodeHintType.ERROR_CORRECTION to effectiveEcc,
-                EncodeHintType.MARGIN to 2
+                EncodeHintType.MARGIN to marginModules
             )
             val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, 0, 0, hints)
             val mw = matrix.width
@@ -65,7 +67,7 @@ object QrCodeHelper {
             val canvas = Canvas(bmp)
             canvas.drawColor(bgColor)
 
-            val padding = sizePx * 0.06f
+            val padding = sizePx * paddingFraction
             val drawArea = sizePx - padding * 2f
             val cellSize = drawArea / mw.toFloat()
 

@@ -2955,6 +2955,23 @@ fun TvBoxScreen(
             }
         }
     } else {
+        var topQrBmp by remember(lanUrl) { mutableStateOf<Bitmap?>(null) }
+        var showTopQrDialog by remember { mutableStateOf(false) }
+        LaunchedEffect(lanUrl) {
+            if (lanUrl.isNotBlank()) {
+                topQrBmp = withContext(Dispatchers.Default) {
+                    QrCodeHelper.generateStyledQrBitmap(
+                        content = lanUrl,
+                        sizePx = 420,
+                        fgColor = android.graphics.Color.BLACK,
+                        bgColor = android.graphics.Color.WHITE,
+                        marginModules = 1,
+                        paddingFraction = 0.015f
+                    )
+                }
+            }
+        }
+        Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             topBar = {
                 var showTopRepoMenu by remember { mutableStateOf(false) }
@@ -3112,8 +3129,6 @@ fun TvBoxScreen(
 
                     Spacer(Modifier.weight(1f))
 
-                    var topQrBmp by remember(lanUrl) { mutableStateOf<Bitmap?>(null) }
-                    var showTopQrDialog by remember { mutableStateOf(false) }
                     val anyTopDialogOpen = showHistoryDialog || showSettingsDialog || showAppSettingsDialog || showTopQrDialog || showSkipSettingsDialog || (pendingUpdateInfo != null)
                     LaunchedEffect(anyTopDialogOpen) {
                         if (!anyTopDialogOpen && pendingRestoreFocus != null) {
@@ -3121,39 +3136,8 @@ fun TvBoxScreen(
                             runCatching { pendingRestoreFocus?.requestFocus() }
                         }
                     }
-                    LaunchedEffect(lanUrl) {
-                        if (lanUrl.isNotBlank()) {
-                            topQrBmp = withContext(Dispatchers.Default) {
-                                QrCodeHelper.generateStyledQrBitmap(
-                                    content = lanUrl,
-                                    sizePx = 360,
-                                    fgColor = android.graphics.Color.BLACK,
-                                    bgColor = android.graphics.Color.WHITE
-                                )
-                            }
-                        }
-                    }
-                    if (lanUrl.isNotBlank()) {
-                        TvFocusCard(
-                            onClick = {
-                                pendingRestoreFocus = topQrCardFocus
-                                showTopQrDialog = true
-                            },
-                            focusRequester = topQrCardFocus,
-                            shape = RoundedCornerShape(10.dp)
-                        ) { _ ->
-                            topQrBmp?.let { bmp ->
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "手机扫码遥控推送",
-                                    modifier = Modifier
-                                        .size(68.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(Color.White)
-                                        .padding(4.dp)
-                                )
-                            }
-                        }
+                    if (selectedDetail == null && !isSearchPage && lanUrl.isNotBlank()) {
+                        Spacer(Modifier.width(114.dp))
                     }
                     if (showTopQrDialog) {
                         val closeTopQrFocus = remember { FocusRequester() }
@@ -3485,9 +3469,13 @@ fun TvBoxScreen(
                                     VodCategory("movie", "电影"),
                                     VodCategory("show", "综艺"),
                                     VodCategory("us", "美剧"),
+                                    VodCategory("us_show", "美综"),
                                     VodCategory("jp", "日剧"),
+                                    VodCategory("jp_show", "日综"),
                                     VodCategory("kr", "韩剧"),
-                                    VodCategory("th", "泰剧")
+                                    VodCategory("kr_show", "韩综"),
+                                    VodCategory("th", "泰剧"),
+                                    VodCategory("th_show", "泰综")
                                 )
                             }
                             var doubanCategoryId by remember { mutableStateOf("all") }
@@ -3506,7 +3494,7 @@ fun TvBoxScreen(
                             Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                 // 顶部横向豆瓣热榜分类：连续剧 / 电影 / 综艺 / 美剧 / 日剧 / 韩剧 / 泰剧
                                 LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
+                                    contentPadding = PaddingValues(start = 20.dp, end = 128.dp, top = 4.dp, bottom = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -3666,6 +3654,32 @@ fun TvBoxScreen(
                     }
                 }
             }
+        }
+        if (selectedDetail == null && !isSearchPage && lanUrl.isNotBlank()) {
+            TvFocusCard(
+                onClick = {
+                    pendingRestoreFocus = topQrCardFocus
+                    showTopQrDialog = true
+                },
+                focusRequester = topQrCardFocus,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 6.dp, end = 20.dp)
+            ) { _ ->
+                topQrBmp?.let { bmp ->
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "手机扫码遥控推送",
+                        modifier = Modifier
+                            .size(104.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White)
+                            .padding(1.dp)
+                    )
+                }
+            }
+        }
         }
     }
 
@@ -5967,14 +5981,15 @@ private fun TvBoxSettingsDialog(
                             .padding(vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Surface(
+                        TvFocusCard(
                             onClick = { showCloudDriveLoginDialog = true },
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
-                        ) {
+                        ) { isFocused ->
                             Row(
-                                modifier = Modifier.padding(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -5982,217 +5997,59 @@ private fun TvBoxSettingsDialog(
                                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                                     verticalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
-                                    Text("网盘扫码登录", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
-                                    Text(
+                                    TvSingleLineText(
+                                        text = "网盘扫码登录",
+                                        color = if (isFocused) Color.White else Color(0xFFE2E8F0),
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 15.sp
+                                    )
+                                    TvSingleLineText(
                                         text = "已登录 $cloudLoggedCount/4 个网盘（阿里 · 夸克 · UC · 百度）",
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        fontSize = 12.5.sp,
+                                        color = if (isFocused) TvFocusBorderColor else Color(0xFF94A3B8)
                                     )
                                 }
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = if (isFocused) TvFocusBorderColor else Color(0xFF94A3B8)
                                 )
                             }
                         }
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        TvDanmakuSliderRow(
+                            label = "多线程并发搜索（默认 16）",
+                            valueText = "$searchThreads 线程",
+                            value = searchThreads.toFloat(),
+                            valueRange = 1f..64f,
+                            step = 2f,
+                            onValueChange = { onSearchThreadsChange(it.roundToInt().coerceIn(1, 64)) }
+                        )
+                        TvDanmakuSliderRow(
+                            label = "下载并发线程（默认 4）",
+                            valueText = "$downloadThreads 线程",
+                            value = downloadThreads.toFloat(),
+                            valueRange = 1f..16f,
+                            step = 1f,
+                            onValueChange = { onDownloadThreadsChange(it.roundToInt().coerceIn(1, 16)) }
+                        )
+                        TvDanmakuSliderRow(
+                            label = "同时最大下载数（默认 3）",
+                            valueText = "$maxConcurrentDownloads 个",
+                            value = maxConcurrentDownloads.toFloat(),
+                            valueRange = 1f..8f,
+                            step = 1f,
+                            onValueChange = {
+                                val v = it.roundToInt().coerceIn(1, 8)
+                                maxConcurrentDownloads = v
+                                bdm.setMaxConcurrentDownloads(v)
+                            }
+                        )
+                        TvActionButton(
+                            text = if (showDownloadedInGallery) "相册显示已下载视频：开启" else "相册显示已下载视频：关闭",
+                            selected = showDownloadedInGallery,
+                            onClick = { onShowDownloadedInGalleryChange(!showDownloadedInGallery) },
                             modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("多线程并发搜索", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
-                                    Text(
-                                        text = "$searchThreads 线程",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.5.sp,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                Text(
-                                    text = "同时并发搜索多个影视站点，线程越高搜索越快（范围 1 ~ 64，默认 16）。",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Slider(
-                                    value = searchThreads.toFloat(),
-                                    onValueChange = { onSearchThreadsChange(it.roundToInt().coerceIn(1, 64)) },
-                                    valueRange = 1f..64f
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { onSearchThreadsChange((searchThreads - 1).coerceIn(1, 64)) },
-                                        enabled = searchThreads > 1
-                                    ) { Text("-1") }
-                                    TextButton(onClick = { onSearchThreadsChange(16) }) {
-                                        Text("恢复默认 (16)")
-                                    }
-                                    OutlinedButton(
-                                        onClick = { onSearchThreadsChange((searchThreads + 1).coerceIn(1, 64)) },
-                                        enabled = searchThreads < 64
-                                    ) { Text("+1") }
-                                }
-                            }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("下载线程", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
-                                    Text(
-                                        text = "$downloadThreads 线程",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.5.sp,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                Text(
-                                    text = "默认多线程并发下载影视分片与资源，线程越高下载越快（范围 1 ~ 16，默认 4）。",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Slider(
-                                    value = downloadThreads.toFloat(),
-                                    onValueChange = { onDownloadThreadsChange(it.roundToInt().coerceIn(1, 16)) },
-                                    valueRange = 1f..16f
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { onDownloadThreadsChange((downloadThreads - 1).coerceIn(1, 16)) },
-                                        enabled = downloadThreads > 1
-                                    ) { Text("-1") }
-                                    TextButton(onClick = { onDownloadThreadsChange(4) }) {
-                                        Text("恢复默认 (4)")
-                                    }
-                                    OutlinedButton(
-                                        onClick = { onDownloadThreadsChange((downloadThreads + 1).coerceIn(1, 16)) },
-                                        enabled = downloadThreads < 16
-                                    ) { Text("+1") }
-                                }
-                            }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("同时最大下载数量", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
-                                    Text(
-                                        text = "$maxConcurrentDownloads 个",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.5.sp,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                Text(
-                                    text = "控制同时下载的影视文件数量，超出部分自动排队（范围 1 ~ 8，默认 3）。",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Slider(
-                                    value = maxConcurrentDownloads.toFloat(),
-                                    onValueChange = {
-                                        val v = it.roundToInt().coerceIn(1, 8)
-                                        maxConcurrentDownloads = v
-                                        bdm.setMaxConcurrentDownloads(v)
-                                    },
-                                    valueRange = 1f..8f
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            val v = (maxConcurrentDownloads - 1).coerceIn(1, 8)
-                                            maxConcurrentDownloads = v
-                                            bdm.setMaxConcurrentDownloads(v)
-                                        },
-                                        enabled = maxConcurrentDownloads > 1
-                                    ) { Text("-1") }
-                                    TextButton(onClick = {
-                                        maxConcurrentDownloads = 3
-                                        bdm.setMaxConcurrentDownloads(3)
-                                    }) {
-                                        Text("恢复默认 (3)")
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            val v = (maxConcurrentDownloads + 1).coerceIn(1, 8)
-                                            maxConcurrentDownloads = v
-                                            bdm.setMaxConcurrentDownloads(v)
-                                        },
-                                        enabled = maxConcurrentDownloads < 8
-                                    ) { Text("+1") }
-                                }
-                            }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f).padding(end = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text("相册显示已下载视频", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, maxLines = 1)
-                                    Text(
-                                        text = "关闭时保存在应用私有目录，避免相册杂乱或误删（新下载生效）。",
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Switch(
-                                    checked = showDownloadedInGallery,
-                                    onCheckedChange = onShowDownloadedInGalleryChange
-                                )
-                            }
-                        }
+                        )
                     }
                 } else if (tab == 0) {
                     val subListState = rememberLazyListState()

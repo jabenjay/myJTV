@@ -177,7 +177,7 @@ fun TvSearchPane(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFF090C14))
-            .padding(horizontal = 24.dp, vertical = 18.dp),
+            .padding(horizontal = 20.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         // 左侧：搜索框 + T9/全字母键盘 + 局域网扫码推送卡片（展示搜索结果时自动隐藏以腾出全屏空间）
@@ -451,7 +451,7 @@ fun TvSearchPane(
             modifier = Modifier
                 .weight(if (isShowingResults) 1f else 0.64f)
                 .fillMaxHeight(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (!isShowingResults) {
                 Column(
@@ -691,10 +691,10 @@ fun TvSearchPane(
                     val spScope = rememberCoroutineScope()
                     val spFocusRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(6),
+                        columns = GridCells.Fixed(7),
                         state = searchGridState,
-                        contentPadding = PaddingValues(vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
@@ -721,9 +721,10 @@ fun TvSearchPane(
                                 modifier = Modifier.onPreviewKeyEvent { ev ->
                                     if (ev.type == KeyEventType.KeyDown) {
                                         val code = ev.nativeKeyEvent.keyCode
-                                        val col = idx % 6
+                                        val cols = 7
+                                        val col = idx % cols
                                         if (code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) {
-                                            if (col < 5 && idx + 1 < filteredResults.size) {
+                                            if (col < cols - 1 && idx + 1 < filteredResults.size) {
                                                 runCatching { spFocusRequesters[idx + 1]?.requestFocus() }
                                             }
                                             return@onPreviewKeyEvent true
@@ -732,27 +733,29 @@ fun TvSearchPane(
                                                 runCatching { spFocusRequesters[idx - 1]?.requestFocus() }
                                             }
                                             return@onPreviewKeyEvent true
-                                        } else if (code == android.view.KeyEvent.KEYCODE_DPAD_DOWN && idx + 6 < filteredResults.size) {
-                                            val targetIdx = idx + 6
+                                        } else if (code == android.view.KeyEvent.KEYCODE_DPAD_DOWN && idx + cols < filteredResults.size) {
+                                            val targetIdx = idx + cols
+                                            val rowStart = (targetIdx / cols) * cols
                                             val isVis = searchGridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
                                             if (isVis) {
                                                 runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
                                             } else {
                                                 spScope.launch {
-                                                    searchGridState.scrollToItem(targetIdx)
+                                                    searchGridState.scrollToItem(rowStart)
                                                     kotlinx.coroutines.delay(25L)
                                                     runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
                                                 }
                                             }
                                             return@onPreviewKeyEvent true
-                                        } else if (code == android.view.KeyEvent.KEYCODE_DPAD_UP && idx >= 6) {
-                                            val targetIdx = idx - 6
+                                        } else if (code == android.view.KeyEvent.KEYCODE_DPAD_UP && idx >= cols) {
+                                            val targetIdx = idx - cols
+                                            val rowStart = (targetIdx / cols) * cols
                                             val isVis = searchGridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
                                             if (isVis) {
                                                 runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
                                             } else {
                                                 spScope.launch {
-                                                    searchGridState.scrollToItem(targetIdx)
+                                                    searchGridState.scrollToItem(rowStart)
                                                     kotlinx.coroutines.delay(25L)
                                                     runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
                                                 }
@@ -865,7 +868,7 @@ private fun TvSearchResultCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(0.78f)
+                    .aspectRatio(0.82f)
                     .background(TvSurfaceElevated)
             ) {
                 posterContent(item, Modifier.fillMaxSize())
@@ -999,7 +1002,7 @@ private fun TvSearchResultCard(
                 color = if (isFocused) Color.White else Color(0xFFE2E8F0),
                 fontSize = 14.sp,
                 fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
             )
         }
     }
