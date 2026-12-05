@@ -1,18 +1,41 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- Material 2026 Expressive Deep Tonal Base -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="108"
+                android:endY="108"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear">
+                <item android:color="#0B1324" android:offset="0.0" />
+                <item android:color="#111E38" android:offset="0.55" />
+                <item android:color="#08101E" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Top-Left Soft Tonal Wave -->
     <path
-        android:fillColor="@color/ic_bg_base"
-        android:pathData="M0,0h108v108h-108z" />
+        android:fillAlpha="0.45"
+        android:fillColor="#1A2E52"
+        android:pathData="M0,0 L78,0 C66,26 42,46 0,56 Z" />
+
+    <!-- Bottom-Right Expressive Cyan Glow -->
     <path
-        android:fillColor="@color/ic_bg_wave_light"
-        android:pathData="M0,0 L72,0 C62,28 38,44 0,52 Z" />
+        android:fillAlpha="0.22"
+        android:fillColor="#38BDF8"
+        android:pathData="M108,34 C82,42 54,68 40,108 L108,108 Z" />
+
+    <!-- Subtle Corner Highlight -->
     <path
-        android:fillColor="@color/ic_bg_wave_dark"
-        android:pathData="M108,0 L108,76 C84,78 58,92 42,108 L108,108 L108,0 Z" />
-    <path
-        android:fillColor="@color/ic_bg_wave_light"
-        android:pathData="M108,68 C88,72 68,88 54,108 L108,108 Z" />
+        android:fillAlpha="0.14"
+        android:fillColor="#7DD3FC"
+        android:pathData="M108,68 C90,74 72,90 60,108 L108,108 Z" />
 </vector>

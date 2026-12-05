@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
@@ -29,7 +28,6 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -114,19 +112,69 @@ fun TvFullscreenControlBar(
             )
             Spacer(Modifier.width(12.dp))
             TvSingleLineText(
-                text = "OK暂停/确认 · 左右快进退 · 上下/菜单键呼出面板 · 返回隐藏",
+                text = "默认暂停 · 右移下集/换源/选集 · 上移弹幕/设置 · 返回隐藏",
                 color = Color(0xFF94A3B8),
                 fontSize = 12.sp
             )
         }
 
-        // 底部进度条与遥控器按钮栏
+        // 底部两行遥控器导航面板 + 进度条
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // 上排（按上键落在此排）：搜弹幕 / 弹幕开关 / 弹幕样式 / 倍速 / 画面比例 / 片头片尾
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TvActionButton(
+                    text = "搜弹幕",
+                    icon = Icons.Rounded.Search,
+                    onFocused = onAnyControlFocused,
+                    onClick = onOpenDanmakuSearch
+                )
+                TvActionButton(
+                    text = if (danmakuEnabled) "弹幕开" else "弹幕关",
+                    icon = Icons.Rounded.Subtitles,
+                    selected = danmakuEnabled,
+                    onFocused = onAnyControlFocused,
+                    onClick = onToggleDanmaku
+                )
+                TvActionButton(
+                    text = "弹幕样式",
+                    icon = Icons.Rounded.Settings,
+                    onFocused = onAnyControlFocused,
+                    onClick = onOpenDanmakuStyle
+                )
+                TvActionButton(
+                    text = "${playbackSpeed}x",
+                    icon = Icons.Rounded.Speed,
+                    onFocused = onAnyControlFocused,
+                    onClick = onCycleSpeed
+                )
+                TvActionButton(
+                    text = aspectLabel,
+                    icon = Icons.Rounded.AspectRatio,
+                    onFocused = onAnyControlFocused,
+                    onClick = onCycleAspect
+                )
+                val skipSummary = if (playerPrefs.skipIntroSec > 0 || playerPrefs.skipOutroSec > 0) {
+                    "跳过 ${playerPrefs.skipIntroSec}/${playerPrefs.skipOutroSec}s"
+                } else {
+                    "片头片尾"
+                }
+                TvActionButton(
+                    text = skipSummary,
+                    icon = Icons.Rounded.FastForward,
+                    selected = playerPrefs.skipIntroSec > 0 || playerPrefs.skipOutroSec > 0,
+                    onFocused = onAnyControlFocused,
+                    onClick = onOpenSkipSettings
+                )
+            }
+
             // 进度信息与进度条
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -162,121 +210,47 @@ fun TvFullscreenControlBar(
                 )
             }
 
-            // 第一行高频控制按钮
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            // 主排（默认焦点落在暂停/播放，向右依次为：下一集 -> 下载 -> 换源 -> 选集 -> 退出全屏）
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                item {
+                TvActionButton(
+                    text = if (isPlaying) "暂停" else "播放",
+                    icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    accent = true,
+                    focusRequester = playBtnFocus,
+                    onFocused = onAnyControlFocused,
+                    onClick = onTogglePlayPause
+                )
+                TvActionButton(
+                    text = "下一集",
+                    icon = Icons.Rounded.SkipNext,
+                    onFocused = onAnyControlFocused,
+                    onClick = onNextEpisode
+                )
+                if (!isLocalMedia) {
                     TvActionButton(
-                        text = if (isPlaying) "暂停" else "播放",
-                        icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        accent = true,
-                        focusRequester = playBtnFocus,
+                        text = "换源",
+                        icon = Icons.Rounded.SwapHoriz,
                         onFocused = onAnyControlFocused,
-                        onClick = onTogglePlayPause
-                    )
-                }
-                item {
-                    TvActionButton(
-                        text = "下一集",
-                        icon = Icons.Rounded.SkipNext,
-                        onFocused = onAnyControlFocused,
-                        onClick = onNextEpisode
+                        onClick = onOpenSourcePicker
                     )
                 }
                 if (hasEpisodePicker) {
-                    item {
-                        TvActionButton(
-                            text = "选集",
-                            icon = Icons.Rounded.List,
-                            onFocused = onAnyControlFocused,
-                            onClick = onOpenEpisodePicker
-                        )
-                    }
-                }
-                if (!isLocalMedia) {
-                    item {
-                        TvActionButton(
-                            text = "换源",
-                            icon = Icons.Rounded.SwapHoriz,
-                            onFocused = onAnyControlFocused,
-                            onClick = onOpenSourcePicker
-                        )
-                    }
-                }
-                item {
                     TvActionButton(
-                        text = if (danmakuEnabled) "弹幕开" else "弹幕关",
-                        icon = Icons.Rounded.Subtitles,
-                        selected = danmakuEnabled,
+                        text = "选集",
+                        icon = Icons.Rounded.List,
                         onFocused = onAnyControlFocused,
-                        onClick = onToggleDanmaku
+                        onClick = onOpenEpisodePicker
                     )
                 }
-                item {
-                    TvActionButton(
-                        text = "搜弹幕",
-                        icon = Icons.Rounded.Search,
-                        onFocused = onAnyControlFocused,
-                        onClick = onOpenDanmakuSearch
-                    )
-                }
-                item {
-                    TvActionButton(
-                        text = "弹幕样式",
-                        icon = Icons.Rounded.Settings,
-                        onFocused = onAnyControlFocused,
-                        onClick = onOpenDanmakuStyle
-                    )
-                }
-                item {
-                    TvActionButton(
-                        text = "${playbackSpeed}x",
-                        icon = Icons.Rounded.Speed,
-                        onFocused = onAnyControlFocused,
-                        onClick = onCycleSpeed
-                    )
-                }
-                item {
-                    TvActionButton(
-                        text = aspectLabel,
-                        icon = Icons.Rounded.AspectRatio,
-                        onFocused = onAnyControlFocused,
-                        onClick = onCycleAspect
-                    )
-                }
-                item {
-                    val skipSummary = if (playerPrefs.skipIntroSec > 0 || playerPrefs.skipOutroSec > 0) {
-                        "跳过 ${playerPrefs.skipIntroSec}/${playerPrefs.skipOutroSec}s"
-                    } else {
-                        "片头片尾"
-                    }
-                    TvActionButton(
-                        text = skipSummary,
-                        icon = Icons.Rounded.FastForward,
-                        selected = playerPrefs.skipIntroSec > 0 || playerPrefs.skipOutroSec > 0,
-                        onFocused = onAnyControlFocused,
-                        onClick = onOpenSkipSettings
-                    )
-                }
-                if (!isLocalMedia) {
-                    item {
-                        TvActionButton(
-                            text = "缓存",
-                            icon = Icons.Rounded.Download,
-                            onFocused = onAnyControlFocused,
-                            onClick = onOpenDownloadDialog
-                        )
-                    }
-                }
-                item {
-                    TvActionButton(
-                        text = "退出全屏",
-                        icon = Icons.Rounded.FullscreenExit,
-                        onFocused = onAnyControlFocused,
-                        onClick = onExitFullscreen
-                    )
-                }
+                TvActionButton(
+                    text = "退出全屏",
+                    icon = Icons.Rounded.FullscreenExit,
+                    onFocused = onAnyControlFocused,
+                    onClick = onExitFullscreen
+                )
             }
         }
     }
@@ -324,7 +298,6 @@ fun TvSkipSettingsDialog(
                 )
             }
 
-            // 跳过片头
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TvSingleLineText(
                     text = "跳过片头：${prefs.skipIntroSec} 秒",
@@ -362,7 +335,6 @@ fun TvSkipSettingsDialog(
                 }
             }
 
-            // 跳过片尾
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TvSingleLineText(
                     text = "跳过片尾：${prefs.skipOutroSec} 秒",
@@ -399,7 +371,6 @@ fun TvSkipSettingsDialog(
                 }
             }
 
-            // 自动连播与软解开关
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)

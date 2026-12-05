@@ -22,8 +22,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -36,7 +36,10 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -92,11 +95,16 @@ fun TvSearchPane(
     lastFocusedVodKey: String?,
     onVodFocused: (String) -> Unit,
     onOpenVodDetail: (VodItem) -> Unit,
-    onShowSearchLog: () -> Unit,
     posterContent: @Composable (VodItem, Modifier) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var useT9Mode by remember { mutableStateOf(false) }
+    var showQrPushDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(isShowingResults, activeSearchKeyword) {
+        if (isShowingResults && showQrPushDialog) {
+            showQrPushDialog = false
+        }
+    }
     val firstKeyFocusRequester = remember { FocusRequester() }
 
     val qrBitmap by remember(lanUrl) {
@@ -180,13 +188,23 @@ fun TvSearchPane(
                 TvActionButton(
                     text = "返回",
                     icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     onClick = onBackHome
                 )
                 TvActionButton(
-                    text = if (useT9Mode) "全字母键盘" else "T9九宫格",
+                    text = "扫码输入",
+                    icon = Icons.Rounded.QrCode2,
+                    selected = showQrPushDialog,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    onClick = { showQrPushDialog = true }
+                )
+                Spacer(Modifier.weight(1f))
+                TvActionButton(
+                    text = if (useT9Mode) "全字母" else "T9九宫格",
                     icon = Icons.Rounded.Keyboard,
-                    onClick = { useT9Mode = !useT9Mode },
-                    modifier = Modifier.weight(1f)
+                    fontSize = 12.sp,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    onClick = { useT9Mode = !useT9Mode }
                 )
             }
 
@@ -609,10 +627,7 @@ fun TvSearchPane(
                             color = TvFocusBorderColor
                         )
                     }
-                    TvActionButton(
-                        text = "搜源日志",
-                        onClick = onShowSearchLog
-                    )
+
                 }
 
                 if (siteBuckets.size > 1) {
@@ -626,7 +641,7 @@ fun TvSearchPane(
                                 onClick = { onSelectSiteKey("") }
                             )
                         }
-                        items(siteBuckets, key = { it.first }) { (sKey, sName, count) ->
+                        itemsIndexed(siteBuckets, key = { idx, b -> "${idx}_${b.first}" }) { _, (sKey, sName, count) ->
                             TvActionButton(
                                 text = "$sName ($count)",
                                 selected = selectedSiteKey == sKey,
@@ -656,10 +671,10 @@ fun TvSearchPane(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(
+                        itemsIndexed(
                             items = filteredResults,
-                            key = { "${it.siteKey}_${it.vodId}_${it.vodName}" }
-                        ) { item ->
+                            key = { idx, it -> "${idx}_${it.siteKey}_${it.vodId}" }
+                        ) { _, item ->
                             val itemKey = "${item.siteKey}_${item.vodId}"
                             val itemFocusReq = remember(itemKey) { FocusRequester() }
                             LaunchedEffect(lastFocusedVodKey, itemKey) {
@@ -677,6 +692,79 @@ fun TvSearchPane(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (showQrPushDialog) {
+        val closeQrFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            runCatching { closeQrFocus.requestFocus() }
+        }
+        Dialog(
+            onDismissRequest = { showQrPushDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(420.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(TvSurfaceDark)
+                    .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                TvSingleLineText(
+                    text = "手机扫码推送输入",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Box(
+                    modifier = Modifier
+                        .size(220.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val bmp = qrBitmap
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "手机扫码推送二维码",
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(10.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.QrCode2,
+                            contentDescription = null,
+                            tint = Color.Black,
+                            modifier = Modifier.size(64.dp)
+                        )
+                    }
+                }
+                TvSingleLineText(
+                    text = lanUrl.ifBlank { "局域网推送服务启动中..." },
+                    color = TvFocusBorderColor,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "手机与电视连接同一局域网后扫码打开网页，即可实时推送搜片关键词、影视源接口或弹幕词。",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 12.5.sp
+                )
+                TvActionButton(
+                    text = "关闭",
+                    icon = Icons.Rounded.Close,
+                    accent = true,
+                    focusRequester = closeQrFocus,
+                    onClick = { showQrPushDialog = false },
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
     }
@@ -732,41 +820,102 @@ private fun TvSearchResultCard(
                         )
                     }
                 }
-                // 右上角分辨率/速率
-                val speedText = when {
-                    item.speedKbps >= 1024.0 -> String.format("%.1fMB/s", item.speedKbps / 1024.0)
-                    item.speedKbps > 0.0 -> "${item.speedKbps.toInt()}KB/s"
-                    item.latencyMs > 0 -> "${item.latencyMs}ms"
-                    else -> ""
-                }
-                val topRight = listOf(item.resolutionLabel, speedText).filter { it.isNotBlank() }.joinToString(" · ")
-                if (topRight.isNotBlank()) {
+                // 右上角分辨率（灰色半透明底 + 白色字）
+                if (item.resolutionLabel.isNotBlank()) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(6.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFF0284C7).copy(alpha = 0.85f))
+                            .background(Color(0xA6334155))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         TvSingleLineText(
-                            text = topRight,
+                            text = item.resolutionLabel,
                             color = Color.White,
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
-                // 底部更新备注
-                if (item.vodRemarks.isNotBlank()) {
-                    TvSingleLineText(
-                        text = item.vodRemarks,
-                        color = Color(0xFFE2E8F0),
-                        fontSize = 11.sp,
+                // 底部两行：上方对称展示「左：下载速度 | 右：连接延迟」（灰色半透明底），最底行展示集数/更新备注
+                val speedText = when {
+                    item.speedKbps >= 1024.0 -> String.format(java.util.Locale.US, "%.1fMB/s", item.speedKbps / 1024.0)
+                    item.speedKbps > 0.0 -> "${item.speedKbps.toInt()}KB/s"
+                    else -> ""
+                }
+                val speedColor = when {
+                    item.speedKbps >= 1024.0 -> Color(0xFF4ADE80)
+                    item.speedKbps >= 300.0 -> Color(0xFFFBBF24)
+                    else -> Color.White
+                }
+                val latencyText = when {
+                    item.latencyMs >= 1000 -> String.format(java.util.Locale.US, "%.1fs", item.latencyMs / 1000f)
+                    item.latencyMs > 0 -> "${item.latencyMs}ms"
+                    else -> ""
+                }
+                val latencyColor = when {
+                    item.latencyMs in 1..599 -> Color(0xFF4ADE80)
+                    item.latencyMs in 600..1499 -> Color(0xFFFBBF24)
+                    else -> Color.White
+                }
+                if (speedText.isNotBlank() || latencyText.isNotBlank() || item.vodRemarks.isNotBlank()) {
+                    Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                    )
+                            .fillMaxWidth()
+                            .padding(horizontal = 7.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (speedText.isNotBlank() || latencyText.isNotBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (speedText.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(Color(0xA6334155))
+                                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                                    ) {
+                                        TvSingleLineText(
+                                            text = speedText,
+                                            color = speedColor,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                } else {
+                                    Spacer(Modifier.width(1.dp))
+                                }
+                                if (latencyText.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(Color(0xA6334155))
+                                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                                    ) {
+                                        TvSingleLineText(
+                                            text = latencyText,
+                                            color = latencyColor,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (item.vodRemarks.isNotBlank()) {
+                            TvSingleLineText(
+                                text = item.vodRemarks,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
                 }
             }
             TvSingleLineText(

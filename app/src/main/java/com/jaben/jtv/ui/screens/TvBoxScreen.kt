@@ -78,7 +78,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -392,6 +392,7 @@ private fun TvBoxPosterImage(
                                 if (conn.responseCode in 200..299) {
                                     conn.inputStream.use { ins ->
                                         val bytes = ins.readBytes()
+                                        if (bytes.isEmpty() || bytes.size > 4 * 1024 * 1024) return@use null
                                         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
                                         var sample = 1
@@ -874,7 +875,7 @@ fun TvBoxScreen(
             showTvSearchHistory = false
             tvHistoryExpanded = false
             if (isTvSearchFocused) {
-                focusManager.clearFocus()
+                runCatching { focusManager.clearFocus() }
             }
         }
         prevImeVisible = isImeVisible
@@ -888,6 +889,7 @@ fun TvBoxScreen(
 
     var selectedDetail by remember { mutableStateOf<VodDetail?>(null) }
     var isLoadingDetail by remember { mutableStateOf(false) }
+    var detailLoadToken by remember { mutableLongStateOf(0L) }
     var browserFallbackItem by remember { mutableStateOf<VodItem?>(null) }
 
     var currentLineIndex by remember { mutableIntStateOf(0) }
@@ -1610,12 +1612,17 @@ fun TvBoxScreen(
     }
 
     fun openVodItem(item: VodItem, resumeLine: Int = 0, resumeEp: Int = 0, resumePosMs: Long = 0L) {
+        val openToken = ++detailLoadToken
         failoverJob?.cancel()
         activePlaybackToken++
-        sharedExoPlayer.stop()
-        sharedExoPlayer.clearMediaItems()
-        localExoPlayer.stop()
-        localExoPlayer.clearMediaItems()
+        runCatching {
+            sharedExoPlayer.stop()
+            sharedExoPlayer.clearMediaItems()
+        }
+        runCatching {
+            localExoPlayer.stop()
+            localExoPlayer.clearMediaItems()
+        }
         resolvedStreamUrl = ""
         sniffingWebUrl = null
         triedLineIndices.clear()
@@ -1651,6 +1658,7 @@ fun TvBoxScreen(
                 }
                 val matchSite = (if (match.siteApi.isNotEmpty()) httpSites.firstOrNull { it.effectiveApi == match.siteApi } else null) ?: httpSites.firstOrNull { it.key == match.siteKey } ?: httpSites.first()
                 val detailRes = runCatching { repo.fetchVodDetail(matchSite, match.vodId) }
+                if (detailLoadToken != openToken) return@launch
                 isLoadingDetail = false
                 if (detailRes.isSuccess) {
                     val d = detailRes.getOrThrow()
@@ -1701,10 +1709,16 @@ fun TvBoxScreen(
                         }
                     }
                 }
+                if (detailLoadToken != openToken) return@launch
                 isLoadingDetail = false
-                if (detail != null) {
+                if (detail != null && detail.playLines.any { it.episodes.isNotEmpty() }) {
+                    val safeLine = if (detail.playLines.getOrNull(resumeLine)?.episodes?.isNotEmpty() == true) {
+                        resumeLine
+                    } else {
+                        detail.playLines.indexOfFirst { it.episodes.isNotEmpty() }.coerceAtLeast(0)
+                    }
                     selectedDetail = detail
-                    playEpisode(detail, resumeLine, resumeEp, resumePosMs)
+                    playEpisode(detail, safeLine, resumeEp, resumePosMs)
                 } else {
                     Toast.makeText(context, lastErr?.message ?: "该站点暂不可用，请切换其他片源", Toast.LENGTH_SHORT).show()
                 }
@@ -1718,7 +1732,7 @@ fun TvBoxScreen(
         triggerDailyWallBackgroundRefreshIfNeeded()
         showTvSearchHistory = false
         tvHistoryExpanded = false
-        focusManager.clearFocus()
+        runCatching { focusManager.clearFocus() }
         tvSearchHistory = repo.addSearchHistory(q)
         activeSearchKeyword = q
         selectedDetail = null
@@ -2271,8 +2285,18 @@ fun TvBoxScreen(
         danmakuLabel = ""
     }
 
-    LaunchedEffect(activeSite, selectedDetail, currentLineIndex, currentEpisodeIndex) {
+    LaunchedEffect(
+        activeSite, selectedDetail, currentLineIndex, currentEpisodeIndex,
+        subscriptions, activeSubId, parsedConfig, activeRepoEntry, playerPrefs
+    ) {
         LanPushServer.currentStatusSite = activeSite?.name ?: "未配置"
+        LanPushServer.currentSubscriptions = subscriptions
+        LanPushServer.currentActiveSubId = activeSubId
+        LanPushServer.currentRepos = parsedConfig?.repos.orEmpty()
+        LanPushServer.currentActiveRepoUrl = activeRepoEntry?.url.orEmpty()
+        LanPushServer.currentSites = parsedConfig?.sites.orEmpty()
+        LanPushServer.currentActiveSiteKey = activeSite?.key.orEmpty()
+        LanPushServer.currentPlayerPrefs = playerPrefs
         val d = selectedDetail
         LanPushServer.currentPlayingTitle = if (d != null) {
             val ep = d.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()
@@ -2351,6 +2375,90 @@ fun TvBoxScreen(
                     isFullscreen = true
                     playEpisode(directDetail, 0, 0, 0L)
                     Toast.makeText(context, "开始播放手机推送直链", Toast.LENGTH_SHORT).show()
+                }
+                is LanPushEvent.RemoteAction -> {
+                    when (ev.action) {
+                        "play_pause" -> {
+                            userPaused = !userPaused
+                            if (userPaused) {
+                                activeExoPlayer.playWhenReady = false
+                                activeExoPlayer.pause()
+                            } else {
+                                activeExoPlayer.playWhenReady = true
+                                activeExoPlayer.play()
+                            }
+                        }
+                        "seek_back" -> {
+                            val target = (activeExoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                            activeExoPlayer.seekTo(target)
+                        }
+                        "seek_fwd" -> {
+                            val dur = activeExoPlayer.duration.coerceAtLeast(0L)
+                            val target = (activeExoPlayer.currentPosition + 10_000L).let { if (dur > 0L) it.coerceAtMost(dur) else it }
+                            activeExoPlayer.seekTo(target)
+                        }
+                        "prev_ep" -> {
+                            val d = selectedDetail
+                            if (d != null && currentEpisodeIndex > 0) {
+                                playEpisode(d, currentLineIndex, currentEpisodeIndex - 1, 0L)
+                            }
+                        }
+                        "next_ep" -> {
+                            val d = selectedDetail
+                            val eps = d?.playLines?.getOrNull(currentLineIndex)?.episodes.orEmpty()
+                            if (d != null && currentEpisodeIndex + 1 < eps.size) {
+                                playEpisode(d, currentLineIndex, currentEpisodeIndex + 1, 0L)
+                            }
+                        }
+                        "toggle_fullscreen" -> {
+                            if (selectedDetail != null) isFullscreen = !isFullscreen
+                        }
+                        "toggle_danmaku" -> {
+                            val updated = danmakuSettings.copy(enabled = !danmakuSettings.enabled)
+                            danmakuSettings = updated
+                            danmakuMgr.saveSettings(updated)
+                        }
+                    }
+                }
+                is LanPushEvent.SelectSource -> {
+                    when (ev.kind) {
+                        "sub" -> {
+                            val sub = subscriptions.firstOrNull { it.id == ev.idOrKey }
+                            if (sub != null) {
+                                repo.setActiveSubscriptionId(sub.id)
+                                activeSubId = sub.id
+                                activeRepoEntry = null
+                                loadSubscription(sub, preferFirstSite = true)
+                                Toast.makeText(context, "已切换订阅源：${sub.name}", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        "repo" -> {
+                            val r = parsedConfig?.repos?.firstOrNull { it.url == ev.idOrKey }
+                            val sub = subscriptions.firstOrNull { it.id == activeSubId } ?: subscriptions.firstOrNull()
+                            if (r != null && sub != null) {
+                                loadSubscription(sub, r, preferFirstSite = true)
+                                Toast.makeText(context, "已切换线路：${r.name}", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        "site" -> {
+                            val st = parsedConfig?.sites?.firstOrNull { it.key == ev.idOrKey }
+                            if (st != null) {
+                                selectAndLoadSite(st)
+                                Toast.makeText(context, "已切换站点：${st.name}", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+                is LanPushEvent.UpdatePlayerSettings -> {
+                    val updated = playerPrefs.copy(
+                        skipIntroSec = ev.skipIntroSec,
+                        skipOutroSec = ev.skipOutroSec,
+                        autoPlayNext = ev.autoPlayNext,
+                        preferSoftwareDecoder = ev.preferSoftwareDecoder
+                    )
+                    playerPrefs = updated
+                    TvBoxPlayerPreferences.save(context, updated)
+                    Toast.makeText(context, "已同步手机端播放设置", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -2798,9 +2906,9 @@ fun TvBoxScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color(0xFF0B101B))
-                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // 品牌与当前源选择
                     Box {
@@ -2831,7 +2939,7 @@ fun TvBoxScreen(
                                     color = Color.White,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.widthIn(max = 200.dp)
+                                    modifier = Modifier.widthIn(max = if (selectedDetail != null) 160.dp else 56.dp)
                                 )
                                 if (selectedDetail == null) {
                                     Icon(
@@ -2913,15 +3021,7 @@ fun TvBoxScreen(
                                 isSearchPage = true
                             }
                         )
-                        TvActionButton(
-                            text = "已下载",
-                            icon = Icons.Rounded.Download,
-                            selected = !isSearchPage && homeTab == 1,
-                            onClick = {
-                                isSearchPage = false
-                                homeTab = 1
-                            }
-                        )
+
                         TvActionButton(
                             text = "刷新",
                             icon = Icons.Rounded.Refresh,
@@ -2945,12 +3045,102 @@ fun TvBoxScreen(
 
                     Spacer(Modifier.weight(1f))
 
+                    var topQrBmp by remember(lanUrl) { mutableStateOf<Bitmap?>(null) }
+                    var showTopQrDialog by remember { mutableStateOf(false) }
+                    LaunchedEffect(lanUrl) {
+                        if (lanUrl.isNotBlank()) {
+                            topQrBmp = withContext(Dispatchers.Default) {
+                                QrCodeHelper.generateStyledQrBitmap(
+                                    content = lanUrl,
+                                    sizePx = 320,
+                                    fgColor = android.graphics.Color.BLACK,
+                                    bgColor = android.graphics.Color.WHITE
+                                )
+                            }
+                        }
+                    }
                     if (lanUrl.isNotBlank()) {
-                        TvSingleLineText(
-                            text = "推送: $lanUrl",
-                            color = Color(0xFF94A3B8),
-                            fontSize = 12.sp
-                        )
+                        TvFocusCard(
+                            onClick = { showTopQrDialog = true },
+                            shape = RoundedCornerShape(10.dp)
+                        ) { _ ->
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                topQrBmp?.let { bmp ->
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "手机扫码遥控推送",
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color.White)
+                                            .padding(2.dp)
+                                    )
+                                }
+                                Column {
+                                    TvSingleLineText(
+                                        text = "扫码遥控/选源",
+                                        color = Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    TvSingleLineText(
+                                        text = lanUrl.removePrefix("http://"),
+                                        color = TvFocusBorderColor,
+                                        fontSize = 10.5.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (showTopQrDialog) {
+                        val closeTopQrFocus = remember { FocusRequester() }
+                        LaunchedEffect(Unit) { runCatching { closeTopQrFocus.requestFocus() } }
+                        Dialog(
+                            onDismissRequest = { showTopQrDialog = false },
+                            properties = DialogProperties(usePlatformDefaultWidth = false)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .width(420.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(TvSurfaceDark)
+                                    .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                TvSingleLineText("手机扫码遥控与配置中心", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                topQrBmp?.let { bmp ->
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "扫码遥控推送",
+                                        modifier = Modifier
+                                            .size(220.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(Color.White)
+                                            .padding(10.dp)
+                                    )
+                                }
+                                TvSingleLineText(lanUrl, color = TvFocusBorderColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = "扫码打开网页后可遥控播放、切换影视源与站点、推送搜片关键词及同步跳过片头片尾设置。",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 12.5.sp
+                                )
+                                TvActionButton(
+                                    text = "关闭",
+                                    icon = Icons.Rounded.Close,
+                                    accent = true,
+                                    focusRequester = closeTopQrFocus,
+                                    onClick = { showTopQrDialog = false },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -3051,432 +3241,199 @@ fun TvBoxScreen(
 
                 if (selectedDetail != null) {
                     val detail = selectedDetail!!
-                    if (isTablet) {
-                        // 平板 / 横屏：左播右选集分栏布局
+                    val playerFocusReq = remember { FocusRequester() }
+                    LaunchedEffect(detail.item.vodId) {
+                        runCatching { playerFocusReq.requestFocus() }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 24.dp, vertical = 12.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        // 上半区：左侧播放画面（遥控器选中按确认直接全屏），右侧影片介绍与快捷按钮
                         Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            verticalAlignment = Alignment.Top
                         ) {
-                            Column(
+                            TvFocusCard(
+                                onClick = { isFullscreen = true },
+                                focusRequester = playerFocusReq,
+                                focusScale = 1.02f,
+                                shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier
-                                    .weight(1.35f)
-                                    .fillMaxHeight()
-                                    .isolatedVerticalBounce()
-                                .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                TvBoxPlayerSection(
-                                    exoPlayer = activeExoPlayer,
-                                    streamUrl = resolvedStreamUrl,
-                                    isSniffing = sniffingWebUrl != null,
-                                    initialSeekMs = initialSeekMs,
-                                    title = "${detail.item.vodName} · ${detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()}",
-                                    isFullscreen = false,
-                                    userPaused = userPaused,
-                                    onUserPausedChange = { userPaused = it },
-                                    forceNativePlayer = useNativeForUrl,
-                                    onNativePlayerActivated = { useNativeForUrl = true },
-                                    danmakuComments = danmakuComments,
-                                    danmakuSettings = danmakuSettings,
-                                    danmakuLabel = danmakuLabel,
-                                    isLoadingDanmaku = isLoadingDanmaku,
-                                    onToggleFullscreen = { isFullscreen = true },
-                                    onToggleDanmaku = {
-                                        val updated = danmakuSettings.copy(enabled = !danmakuSettings.enabled)
-                                        danmakuSettings = updated
-                                        danmakuMgr.saveSettings(updated)
-                                    },
-                                    onOpenDanmakuSearch = { showDanmakuSearchDialog = true },
-                                    onOpenDanmakuStyle = { showDanmakuStyleDialog = true },
-                                    onOpenDownloadDialog = { openEpisodeDownload() },
-                                    onOpenDownloader = { showDownloadsDialog = true },
-                                    onLocalErrorFallback = {
-                                        val curDetail = selectedDetail
-                                        if (curDetail != null && curDetail.playLines.size > 1) {
-                                            android.widget.Toast.makeText(context, "本地文件格式异常，已自动切换在线播放", android.widget.Toast.LENGTH_SHORT).show()
-                                            playEpisode(curDetail, 1, currentEpisodeIndex, 0L)
-                                        } else {
-                                            android.widget.Toast.makeText(context, "本地文件索引异常，请删除后重新下载", android.widget.Toast.LENGTH_LONG).show()
-                                        }
-                                    },
-                                    playerPrefs = playerPrefs,
-                onOpenSkipSettings = { showSkipSettingsDialog = true },
-                onNextEpisode = {
-                                        val eps = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
-                                        if (currentEpisodeIndex + 1 < eps.size) {
-                                            playEpisode(detail, currentLineIndex, currentEpisodeIndex + 1, 0L)
-                                        }
-                                    },
-                                    onPositionUpdate = { pos ->
-                                        if (pos > 0L) initialSeekMs = pos
-                                        val ep = detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
-                                        if (ep != null && pos > 3000L) {
-                        repo.saveEpisodeProgress(detail.item.vodName, ep.name, currentEpisodeIndex, pos)
-                                            repo.saveWatchHistory(
-                                                TvBoxWatchHistory(
-                                                    siteKey = detail.item.siteKey,
-                                                    siteName = detail.item.siteName,
-                                                    vodId = detail.item.vodId,
-                                                    vodName = detail.item.vodName,
-                                                    vodPic = detail.item.vodPic,
-                                                    episodeName = ep.name,
-                                                    lineIndex = currentLineIndex,
-                                                    episodeIndex = currentEpisodeIndex,
-                                                    positionMs = pos,
-                                                    updatedAtMs = System.currentTimeMillis()
-                                                )
-                                            )
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .aspectRatio(16f / 9f)
-                                        .clip(RoundedCornerShape(16.dp))
-                                )
-                                TvBoxVodMetaCard(detail = detail)
-                            }
-                            TvBoxEpisodeSelectorPane(
-                                detail = detail,
-                                currentLineIndex = currentLineIndex,
-                                currentEpisodeIndex = currentEpisodeIndex,
-                                onSelectLine = { lIdx ->
-                                    currentLineIndex = lIdx
-                                    playEpisode(detail, lIdx, 0, 0L)
-                                },
-                                onSelectEpisode = { eIdx ->
-                                    playEpisode(detail, currentLineIndex, eIdx, 0L)
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                            )
-                        }
-                    } else {
-                        // 手机竖屏：播放器置顶固定，下方信息与选集独立滚动
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            TvBoxPlayerSection(
-                                exoPlayer = activeExoPlayer,
-                                streamUrl = resolvedStreamUrl,
-                                isSniffing = sniffingWebUrl != null,
-                                initialSeekMs = initialSeekMs,
-                                title = "${detail.item.vodName} · ${detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()}",
-                                isFullscreen = false,
-                                userPaused = userPaused,
-                                onUserPausedChange = { userPaused = it },
-                                forceNativePlayer = useNativeForUrl,
-                                onNativePlayerActivated = { useNativeForUrl = true },
-                                danmakuComments = danmakuComments,
-                                danmakuSettings = danmakuSettings,
-                                danmakuLabel = danmakuLabel,
-                                isLoadingDanmaku = isLoadingDanmaku,
-                                onToggleFullscreen = { isFullscreen = true },
-                                onToggleDanmaku = {
-                                    val updated = danmakuSettings.copy(enabled = !danmakuSettings.enabled)
-                                    danmakuSettings = updated
-                                    danmakuMgr.saveSettings(updated)
-                                },
-                                onOpenDanmakuSearch = { showDanmakuSearchDialog = true },
-                                onOpenDanmakuStyle = { showDanmakuStyleDialog = true },
-                                onOpenSourcePicker = {
-                                    if (showFullscreenSourcePicker) showFullscreenSourcePicker = false
-                                    else openFullscreenSourcePicker(detail)
-                                },
-                                onOpenDownloadDialog = { openEpisodeDownload() },
-                                onOpenDownloader = { showDownloadsDialog = true },
-                                    onLocalErrorFallback = {
-                                        val curDetail = selectedDetail
-                                        if (curDetail != null && curDetail.playLines.size > 1) {
-                                            android.widget.Toast.makeText(context, "本地文件格式异常，已自动切换在线播放", android.widget.Toast.LENGTH_SHORT).show()
-                                            playEpisode(curDetail, 1, currentEpisodeIndex, 0L)
-                                        } else {
-                                            android.widget.Toast.makeText(context, "本地文件索引异常，请删除后重新下载", android.widget.Toast.LENGTH_LONG).show()
-                                        }
-                                    },
-                                playerPrefs = playerPrefs,
-                onOpenSkipSettings = { showSkipSettingsDialog = true },
-                onNextEpisode = {
-                                    val eps = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
-                                    if (currentEpisodeIndex + 1 < eps.size) {
-                                        playEpisode(detail, currentLineIndex, currentEpisodeIndex + 1, 0L)
-                                    }
-                                },
-                                onPositionUpdate = { pos ->
-                                    if (pos > 0L) initialSeekMs = pos
-                                    val ep = detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
-                                    if (ep != null && pos > 3000L) {
-                        repo.saveEpisodeProgress(detail.item.vodName, ep.name, currentEpisodeIndex, pos)
-                                        repo.saveWatchHistory(
-                                            TvBoxWatchHistory(
-                                                siteKey = detail.item.siteKey,
-                                                siteName = detail.item.siteName,
-                                                vodId = detail.item.vodId,
-                                                vodName = detail.item.vodName,
-                                                vodPic = detail.item.vodPic,
-                                                episodeName = ep.name,
-                                                lineIndex = currentLineIndex,
-                                                episodeIndex = currentEpisodeIndex,
-                                                positionMs = pos,
-                                                updatedAtMs = System.currentTimeMillis()
-                                            )
-                                        )
-                                    }
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
+                                    .weight(1.32f)
                                     .aspectRatio(16f / 9f)
-                            )
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                                    .isolatedVerticalBounce()
-                                    .verticalScroll(rememberScrollState())
-                            ) {
-                            if (showFullscreenSourcePicker) {
-                                Surface(
-                                    color = Color(0xD6383A40),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                                ) {
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "切换片源 (${fullscreenSourceCandidates.size})",
-                                                color = Color.White,
-                                                fontSize = 13.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            if (isLoadingFullscreenSources) {
-                                                CircularProgressIndicator(
-                                                    color = Color.White,
-                                                    strokeWidth = 2.dp,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(Modifier.width(6.dp))
+                            ) { isPlayerFocused ->
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    TvBoxPlayerSection(
+                                        exoPlayer = activeExoPlayer,
+                                        streamUrl = resolvedStreamUrl,
+                                        isSniffing = sniffingWebUrl != null,
+                                        initialSeekMs = initialSeekMs,
+                                        title = "${detail.item.vodName} · ${detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()}",
+                                        isFullscreen = false,
+                                        userPaused = userPaused,
+                                        onUserPausedChange = { userPaused = it },
+                                        forceNativePlayer = useNativeForUrl,
+                                        onNativePlayerActivated = { useNativeForUrl = true },
+                                        danmakuComments = danmakuComments,
+                                        danmakuSettings = danmakuSettings,
+                                        danmakuLabel = danmakuLabel,
+                                        isLoadingDanmaku = isLoadingDanmaku,
+                                        onToggleFullscreen = { isFullscreen = true },
+                                        onToggleDanmaku = {
+                                            val updated = danmakuSettings.copy(enabled = !danmakuSettings.enabled)
+                                            danmakuSettings = updated
+                                            danmakuMgr.saveSettings(updated)
+                                        },
+                                        onOpenDanmakuSearch = { showDanmakuSearchDialog = true },
+                                        onOpenDanmakuStyle = { showDanmakuStyleDialog = true },
+                                        onOpenSourcePicker = {
+                                            if (showFullscreenSourcePicker) showFullscreenSourcePicker = false
+                                            else openFullscreenSourcePicker(detail)
+                                        },
+                                        onOpenDownloadDialog = { openEpisodeDownload() },
+                                        onOpenDownloader = { showDownloadsDialog = true },
+                                        onLocalErrorFallback = {
+                                            val curDetail = selectedDetail
+                                            if (curDetail != null && curDetail.playLines.size > 1) {
+                                                android.widget.Toast.makeText(context, "本地文件格式异常，已自动切换在线播放", android.widget.Toast.LENGTH_SHORT).show()
+                                                playEpisode(curDetail, 1, currentEpisodeIndex, 0L)
                                             } else {
-                                                IconButton(
-                                                    onClick = { refreshFullscreenSourcePicker(detail) },
-                                                    modifier = Modifier.size(28.dp)
-                                                ) {
-                                                    Icon(Icons.Rounded.Refresh, contentDescription = "刷新测速", tint = Color.White, modifier = Modifier.size(17.dp))
-                                                }
+                                                android.widget.Toast.makeText(context, "本地文件索引异常，请删除后重新下载", android.widget.Toast.LENGTH_LONG).show()
                                             }
-                                            IconButton(
-                                                onClick = { showFullscreenSourcePicker = false },
-                                                modifier = Modifier.size(28.dp)
-                                            ) {
-                                                Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White, modifier = Modifier.size(18.dp))
+                                        },
+                                        playerPrefs = playerPrefs,
+                                        onOpenSkipSettings = { showSkipSettingsDialog = true },
+                                        onNextEpisode = {
+                                            val eps = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
+                                            if (currentEpisodeIndex + 1 < eps.size) {
+                                                playEpisode(detail, currentLineIndex, currentEpisodeIndex + 1, 0L)
                                             }
-                                        }
-                                        if (fullscreenSourceCandidates.isEmpty()) {
-                                            Box(
-                                                modifier = Modifier.fillMaxWidth().height(80.dp),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(
-                                                    text = if (isLoadingFullscreenSources) "正在搜索并测速可用片源..." else "暂无其他可用片源",
-                                                    color = Color.White.copy(alpha = 0.78f),
-                                                    fontSize = 12.sp
+                                        },
+                                        onPositionUpdate = { pos ->
+                                            if (pos > 0L) initialSeekMs = pos
+                                            val ep = detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
+                                            if (ep != null && pos > 3000L) {
+                                                repo.saveEpisodeProgress(detail.item.vodName, ep.name, currentEpisodeIndex, pos)
+                                                repo.saveWatchHistory(
+                                                    TvBoxWatchHistory(
+                                                        siteKey = detail.item.siteKey,
+                                                        siteName = detail.item.siteName,
+                                                        vodId = detail.item.vodId,
+                                                        vodName = detail.item.vodName,
+                                                        vodPic = detail.item.vodPic,
+                                                        episodeName = ep.name,
+                                                        lineIndex = currentLineIndex,
+                                                        episodeIndex = currentEpisodeIndex,
+                                                        positionMs = pos,
+                                                        updatedAtMs = System.currentTimeMillis()
+                                                    )
                                                 )
                                             }
-                                        } else {
-                                            val inlineListState = rememberLazyListState()
-                                            val inlinePullConn = remember(detail, isLoadingFullscreenSources) {
-                                                object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
-                                                    override fun onPostScroll(
-                                                        consumed: Offset,
-                                                        available: Offset,
-                                                        source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
-                                                    ): Offset {
-                                                        if (available.y > 24f &&
-                                                            inlineListState.firstVisibleItemIndex == 0 &&
-                                                            inlineListState.firstVisibleItemScrollOffset == 0 &&
-                                                            !isLoadingFullscreenSources
-                                                        ) {
-                                                            refreshFullscreenSourcePicker(detail)
-                                                        }
-                                                        return Offset.Zero
-                                                    }
-                                                }
-                                            }
-                                            LazyColumn(
-                                                state = inlineListState,
-                                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(max = 240.dp)
-                                                    .nestedScroll(inlinePullConn)
-                                            ) {
-                                                itemsIndexed(fullscreenSourceCandidates) { _, cand ->
-                                                    val isCurrent = cand.siteKey == detail.item.siteKey && cand.vodId == detail.item.vodId
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .clip(RoundedCornerShape(8.dp))
-                                                            .background(if (isCurrent) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f))
-                                                            .clickable {
-                                                                showFullscreenSourcePicker = false
-                                                                switchToSourceCandidate(cand)
-                                                            }
-                                                    ) {
-                                                        Row(
-                                                            modifier = Modifier
-                                                                .fillMaxWidth()
-                                                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                        ) {
-                                                            Row(
-                                                                modifier = Modifier.weight(1f),
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                            ) {
-                                                                Text(
-                                                                    text = cand.siteName.ifBlank { cand.siteKey },
-                                                                    color = if (isCurrent) Color(0xFF73D1FF) else Color.White,
-                                                                    fontSize = 12.sp,
-                                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                                                    maxLines = 1,
-                                                                    overflow = TextOverflow.Ellipsis,
-                                                                    modifier = Modifier.weight(1f, fill = false)
-                                                                )
-                                                                if (isCurrent) {
-                                                                    Surface(
-                                                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                                                                        shape = RoundedCornerShape(4.dp)
-                                                                    ) {
-                                                                        Text(
-                                                                            text = "当前",
-                                                                            color = Color.White,
-                                                                            fontSize = 9.5.sp,
-                                                                            fontWeight = FontWeight.SemiBold,
-                                                                            maxLines = 1,
-                                                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                                                        )
-                                                                    }
-                                                                }
-                                                            }
-                                                            val epInfoText = when {
-                                                                cand.episodeCount > 0 -> "共${cand.episodeCount}集"
-                                                                cand.vodRemarks.isNotBlank() -> cand.vodRemarks
-                                                                else -> ""
-                                                            }
-                                                            if (epInfoText.isNotBlank()) {
-                                                                Text(
-                                                                    text = epInfoText,
-                                                                    color = Color.White.copy(alpha = 0.78f),
-                                                                    fontSize = 10.5.sp,
-                                                                    maxLines = 1,
-                                                                    overflow = TextOverflow.Ellipsis,
-                                                                    modifier = Modifier.widthIn(max = 78.dp)
-                                                                )
-                                                            }
-                                                            Row(
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                                            ) {
-                                                                if (cand.resolutionLabel.isNotBlank()) {
-                                                                    Surface(color = Color(0xCC1E6FE6), shape = RoundedCornerShape(4.dp)) {
-                                                                        Text(
-                                                                            text = cand.resolutionLabel,
-                                                                            color = Color.White,
-                                                                            fontSize = 9.5.sp,
-                                                                            fontWeight = FontWeight.Bold,
-                                                                            maxLines = 1,
-                                                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                                                        )
-                                                                    }
-                                                                }
-                                                                if (cand.speedKbps > 0.0) {
-                                                                    val spdStr = if (cand.speedKbps >= 1024.0) {
-                                                                        String.format(java.util.Locale.US, "%.1fMB/s", cand.speedKbps / 1024.0)
-                                                                    } else "${cand.speedKbps.toInt()}KB/s"
-                                                                    val spdColor = when {
-                                                                        cand.speedKbps >= 1024.0 -> Color(0xFF4CD964)
-                                                                        cand.speedKbps >= 300.0 -> Color(0xFFFFA726)
-                                                                        else -> Color.White.copy(alpha = 0.8f)
-                                                                    }
-                                                                    Text(spdStr, color = spdColor, fontSize = 10.sp, maxLines = 1)
-                                                                }
-                                                                if (cand.latencyMs > 0) {
-                                                                    val latStr = if (cand.latencyMs >= 1000) {
-                                                                        String.format(java.util.Locale.US, "%.1fs", cand.latencyMs / 1000f)
-                                                                    } else "${cand.latencyMs}ms"
-                                                                    val latColor = when {
-                                                                        cand.latencyMs < 600 -> Color(0xFF4CD964)
-                                                                        cand.latencyMs < 1500 -> Color(0xFFFFA726)
-                                                                        else -> Color.White.copy(alpha = 0.78f)
-                                                                    }
-                                                                    Text(latStr, color = latColor, fontSize = 10.sp, maxLines = 1)
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    if (isPlayerFocused) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(10.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Color.Black.copy(alpha = 0.72f))
+                                                .border(1.dp, TvFocusBorderColor, RoundedCornerShape(8.dp))
+                                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            TvSingleLineText(
+                                                text = "按确认键全屏播放",
+                                                color = TvFocusBorderColor,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
                                         }
                                     }
                                 }
                             }
+
+                            // 右侧：影片介绍与快捷操作按钮
                             Column(
-                                modifier = Modifier.padding(14.dp),
+                                modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 TvBoxVodMetaCard(detail = detail)
-                                TvBoxEpisodeSelectorPane(
-                                    detail = detail,
-                                    currentLineIndex = currentLineIndex,
-                                    currentEpisodeIndex = currentEpisodeIndex,
-                                    onSelectLine = { lIdx ->
-                                        currentLineIndex = lIdx
-                                        playEpisode(detail, lIdx, 0, 0L)
-                                    },
-                                    onSelectEpisode = { eIdx ->
-                                        playEpisode(detail, currentLineIndex, eIdx, 0L)
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    TvActionButton(
+                                        text = "全屏播放",
+                                        icon = Icons.Rounded.Fullscreen,
+                                        accent = true,
+                                        onClick = { isFullscreen = true },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (detail.item.siteKey != "__local__") {
+                                        TvActionButton(
+                                            text = "换源",
+                                            icon = Icons.Rounded.SwapHoriz,
+                                            onClick = { openFullscreenSourcePicker(detail) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    TvActionButton(
+                                        text = if (danmakuSettings.enabled) "弹幕开" else "弹幕关",
+                                        icon = Icons.Rounded.Subtitles,
+                                        selected = danmakuSettings.enabled,
+                                        onClick = {
+                                            val updated = danmakuSettings.copy(enabled = !danmakuSettings.enabled)
+                                            danmakuSettings = updated
+                                            danmakuMgr.saveSettings(updated)
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TvActionButton(
+                                        text = "搜弹幕",
+                                        icon = Icons.Rounded.Search,
+                                        onClick = { showDanmakuSearchDialog = true },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TvActionButton(
+                                        text = "片头片尾",
+                                        icon = Icons.Rounded.Tune,
+                                        onClick = { showSkipSettingsDialog = true },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
+
+                        // 下半区：播放线路与剧集列表放在画面下方
+                        TvBoxEpisodeSelectorPane(
+                            detail = detail,
+                            currentLineIndex = currentLineIndex,
+                            currentEpisodeIndex = currentEpisodeIndex,
+                            onSelectLine = { lIdx ->
+                                currentLineIndex = lIdx
+                                playEpisode(detail, lIdx, 0, 0L)
+                            },
+                            onSelectEpisode = { eIdx ->
+                                playEpisode(detail, currentLineIndex, eIdx, 0L)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 } else {
-                    // 浏览主界面（影视库 | 已下载）
+                    // TV 浏览主界面：左侧站点栏 + 右侧上方横向分类条 + 5列海报网格
                     Column(modifier = Modifier.fillMaxSize()) {
-                        if (!isShowingSearchResults || homeTab == 1) {
-                            TabRow(
-                                selectedTabIndex = homeTab,
-                                containerColor = MaterialTheme.colorScheme.surface
-                            ) {
-                                Tab(
-                                    selected = homeTab == 0,
-                                    onClick = { homeTab = 0 },
-                                    text = { Text("影视库", maxLines = 1) }
-                                )
-                                Tab(
-                                    selected = homeTab == 1,
-                                    onClick = { homeTab = 1 },
-                                    text = {
-                                        Text(
-                                            if (videoDownloads.isNotEmpty()) "下载管理 (${videoDownloads.size})" else "下载管理",
-                                            maxLines = 1
-                                        )
-                                    }
-                                )
-                            }
-                        }
                         if (isSearchPage) {
                             val extraHints = remember(vodItems, watchHistory) {
                                 (vodItems.map { it.vodName } + watchHistory.map { it.vodName }).distinct()
@@ -3508,10 +3465,6 @@ fun TvBoxScreen(
                                 lastFocusedVodKey = lastFocusedSearchVodKey,
                                 onVodFocused = { lastFocusedSearchVodKey = it },
                                 onOpenVodDetail = { openVodItem(it) },
-                                onShowSearchLog = {
-                                    searchLogText = repo.getSearchLogsText()
-                                    showSearchLogDialog = true
-                                },
                                 posterContent = { vItem, mod ->
                                     TvBoxPosterImage(
                                         url = vItem.vodPic,
@@ -3521,396 +3474,108 @@ fun TvBoxScreen(
                                 },
                                 modifier = Modifier.weight(1f).fillMaxWidth()
                             )
-                        } else if (homeTab == 1) {
-                            TvBoxDownloadedTab(
-                                items = videoDownloads,
-                                danmakuMgr = danmakuMgr,
-                                danmakuVersion = danmakuCacheVersion,
-                                onDanmakuSaved = { danmakuCacheVersion++ },
-                                onPlayDownloaded = { folderTitle, folderItems, clickedIdx ->
-                                    openDownloadedFolder(folderTitle, folderItems, clickedIdx)
-                                },
-                                onPauseDownload = { dlItem -> dm.pauseDownload(dlItem.id) },
-                                onResumeDownload = { dlItem -> dm.resumeDownload(dlItem.id) },
-                                onDeleteDownloaded = { dlItem, deleteLocalFile ->
-                                    if (deleteLocalFile && !dlItem.savedUri.isNullOrBlank()) {
-                                        runCatching {
-                                            val u = android.net.Uri.parse(dlItem.savedUri)
-                                            if (u.scheme == "file" && u.path != null) {
-                                                val tf = File(u.path!!)
-                                                    val pDir = tf.parentFile
-                                                    tf.delete()
-                                                    if (pDir != null && pDir.isDirectory &&
-                                                        (pDir.absolutePath.contains("/TvBoxVideos/") || pDir.absolutePath.contains("/Videos/")) &&
-                                                        pDir.listFiles().isNullOrEmpty()
-                                                    ) {
-                                                        pDir.delete()
-                                                    }
-                                            } else if (u.scheme == "content") {
-                                                context.contentResolver.delete(u, null, null)
-                                            }
-                                        }
-                                        danmakuMgr.deleteLocalDanmaku(dlItem.fileName)
-                                    }
-                                    dm.removeRecord(dlItem.id)
-                                },
-                                onSearchCacheMore = { fName, fItems -> prepareCacheMoreData(fName, fItems) },
-                                onStartCacheMoreDownload = { cData, eps, dlDm -> startCacheMoreDownload(cData, eps, dlDm) },
-                                onOpenDownloader = { showDownloadsDialog = true },
-                                modifier = Modifier.weight(1f).fillMaxWidth()
-                            )
                         } else {
-                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        if (isWideTablet) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                                modifier = Modifier
-                                    .width(230.dp)
-                                    .fillMaxHeight()
-                            ) {
-                                LazyColumn(
-                                    contentPadding = PaddingValues(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    val repos = parsedConfig?.repos.orEmpty()
-                                    if (repos.isNotEmpty()) {
-                                        item {
-                                            Text("多仓线路", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                                        }
-                                        items(repos) { r ->
-                                            FilterChip(
-                                                selected = activeRepoEntry?.url == r.url,
-                                                onClick = { loadSubscription(activeSub, r, preferFirstSite = true) },
-                                                label = { Text(r.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
-                                        }
-                                        item { HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp)) }
-                                    }
-                                    item {
-                                        Text("影视站点", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                                    }
-                                    items(parsedConfig?.sites.orEmpty()) { site ->
-                                        val selected = activeSite?.key == site.key
-                                        Surface(
-                                            onClick = { selectAndLoadSite(site) },
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Text(
-                                                    text = site.name,
-                                                    fontSize = 13.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                                Text(
-                                                    text = if (site.isHttpDirectSupported) "直连" else "插件",
-                                                    fontSize = 10.sp,
-                                                    color = if (site.isHttpDirectSupported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (categories.isNotEmpty()) {
-                                        item { HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp)) }
-                                        item {
-                                            Text("分类", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                                        }
-                                        items(orderedCategories) { cat ->
-                                            val sel = selectedCategoryId == cat.typeId
-                                            Surface(
-                                                onClick = {
-                                                    selectedCategoryId = cat.typeId
-                                                    currentPage = 1
-                                                    activeSite?.let { repo.saveSiteCategoryId(it.key, cat.typeId) }
-                                                    scope.launch {
-                                                        isLoadingVod = true
-                                                        val loadedCatItems = if (activeSite?.isAnySupported == true) {
-                                                            repo.fetchCategoryPage(activeSite!!, cat.typeId, 1)
-                                                        } else {
-                                                            repo.fetchDoubanHot(cat.typeId)
-                                                        }
-                                                        vodItems = loadedCatItems
-                                                        activeSite?.let { s ->
-                                                            if (loadedCatItems.isNotEmpty()) {
-                                                                repo.saveCachedHomeWall(
-                                                                    s,
-                                                                    cat.typeId,
-                                                                    categories,
-                                                                    loadedCatItems,
-                                                                    isDoubanFallback = !s.isAnySupported
-                                                                )
-                                                            }
-                                                        }
-                                                        isLoadingVod = false
-                                                    }
-                                                },
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = if (sel) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Text(
-                                                    text = cat.typeName,
-                                                    fontSize = 13.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            // 紧凑搜索栏
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                // 左侧：多仓线路 + 影视站点（纯 D-Pad 导航）
                                 Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    color = Color(0xFF0D1424),
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .height(40.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 10.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Search,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(17.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                                            if (searchQuery.isEmpty()) {
-                                                Text(
-                                                    "搜索片名、剧集或演员...",
-                                                    fontSize = 13.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                            androidx.compose.foundation.text.BasicTextField(
-                                                value = searchQuery,
-                                                onValueChange = {
-                                                    searchQuery = it
-                                                    if (tvSearchHistory.isNotEmpty()) {
-                                                        showTvSearchHistory = true
-                                                    }
-                                                },
-                                                singleLine = true,
-                                                textStyle = androidx.compose.ui.text.TextStyle(
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    fontSize = 13.5.sp
-                                                ),
-                                                cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                                keyboardActions = KeyboardActions(onSearch = { performSearch(searchQuery) }),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .onFocusChanged { fs ->
-                                                        isTvSearchFocused = fs.isFocused
-                                                        if (fs.isFocused && tvSearchHistory.isNotEmpty()) {
-                                                            showTvSearchHistory = true
-                                                            tvHistoryExpanded = false
-                                                        } else if (!fs.isFocused) {
-                                                            showTvSearchHistory = false
-                                                            tvHistoryExpanded = false
-                                                        }
-                                                    }
-                                            )
-                                        }
-                                        if (searchQuery.isNotEmpty()) {
-                                            IconButton(onClick = {
-                                                searchQuery = ""
-                                                if (tvSearchHistory.isNotEmpty()) showTvSearchHistory = true
-                                            }, modifier = Modifier.size(26.dp)) {
-                                                Icon(Icons.Rounded.Close, contentDescription = "清空", modifier = Modifier.size(16.dp))
-                                            }
-                                        }
-                                    }
-                                }
-                                FilledTonalButton(
-                                    onClick = { performSearch(searchQuery) },
-                                    enabled = searchQuery.isNotBlank() && !isSearching,
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(40.dp)
-                                ) {
-                                    Text("搜索", fontSize = 13.sp, maxLines = 1)
-                                }
-                            }
-
-                            val qTrimHist = searchQuery.trim()
-                            val matchedTvHistory = if (qTrimHist.isEmpty()) tvSearchHistory else tvSearchHistory.filter { it.contains(qTrimHist, ignoreCase = true) }
-                            if (showTvSearchHistory && matchedTvHistory.isNotEmpty()) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surface,
-                                    tonalElevation = 4.dp,
-                                    shadowElevation = 6.dp,
-                                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                                        .width(216.dp)
+                                        .fillMaxHeight()
                                 ) {
                                     LazyColumn(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(max = 220.dp)
+                                        contentPadding = PaddingValues(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        items(matchedTvHistory, key = { it }) { hist ->
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(44.dp)
-                                                    .clickable {
-                                                        searchQuery = hist
-                                                        performSearch(hist)
-                                                    }
-                                                    .padding(horizontal = 12.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Icon(
-                                                    Icons.Rounded.History,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp),
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        val repos = parsedConfig?.repos.orEmpty()
+                                        if (repos.isNotEmpty()) {
+                                            item {
+                                                TvSingleLineText(
+                                                    text = "多仓线路",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = TvFocusBorderColor,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                                                 )
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                Text(
-                                                    text = hist,
-                                                    fontSize = 13.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f)
+                                            }
+                                            items(repos) { r ->
+                                                TvActionButton(
+                                                    text = r.name,
+                                                    selected = activeRepoEntry?.url == r.url,
+                                                    accent = activeRepoEntry?.url == r.url,
+                                                    onClick = { loadSubscription(activeSub, r, preferFirstSite = true) },
+                                                    modifier = Modifier.fillMaxWidth()
                                                 )
-                                                IconButton(
-                                                    onClick = {
-                                                        tvSearchHistory = repo.removeSearchHistory(hist)
-                                                        if (tvSearchHistory.isEmpty()) showTvSearchHistory = false
-                                                    },
-                                                    modifier = Modifier.size(26.dp)
-                                                ) {
-                                                    Icon(
-                                                        Icons.Rounded.Close,
-                                                        contentDescription = "删除",
-                                                        modifier = Modifier.size(15.dp),
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
                                             }
+                                            item { HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp), color = Color.White.copy(alpha = 0.08f)) }
                                         }
-                                    }
-                                }
-                            }
-
-                            // 手机 / 窄屏平板：单行紧凑展示「站点下拉 + 分类」，把更多空间留给海报网格
-                            if (!isWideTablet) {
-                                val sites = parsedConfig?.sites.orEmpty()
-                                if (sites.isNotEmpty() || categories.isNotEmpty()) {
-                                    var showSiteMenu by remember { mutableStateOf(false) }
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (sites.isNotEmpty()) {
-                                            item(key = "__site_picker__") {
-                                                Box {
-                                                    FilterChip(
-                                                        selected = true,
-                                                        onClick = { showSiteMenu = true },
-                                                        label = {
-                                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                                Text(
-                                                                    text = activeSite?.name ?: "选择站点",
-                                                                    fontSize = 12.sp,
-                                                                    maxLines = 1
-                                                                )
-                                                                Icon(
-                                                                    Icons.Rounded.ArrowDropDown,
-                                                                    contentDescription = null,
-                                                                    modifier = Modifier.size(16.dp)
-                                                                )
-                                                            }
-                                                        }
-                                                    )
-                                                    DropdownMenu(
-                                                        expanded = showSiteMenu,
-                                                        onDismissRequest = { showSiteMenu = false }
-                                                    ) {
-                                                        sites.forEach { site ->
-                                                            DropdownMenuItem(
-                                                                text = {
-                                                                    Text(
-                                                                        text = if (site.isHttpDirectSupported) site.name else "${site.name} · 插件",
-                                                                        fontWeight = if (activeSite?.key == site.key) FontWeight.Bold else FontWeight.Normal,
-                                                                        maxLines = 1
-                                                                    )
-                                                                },
-                                                                onClick = {
-                                                                    showSiteMenu = false
-                                                                    selectAndLoadSite(site)
-                                                                }
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                        item {
+                                            TvSingleLineText(
+                                                text = "影视站点",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = TvFocusBorderColor,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                            )
                                         }
-                                        items(orderedCategories) { cat ->
-                                            FilterChip(
-                                                selected = selectedCategoryId == cat.typeId,
-                                                onClick = {
-                                                    selectedCategoryId = cat.typeId
-                                                    currentPage = 1
-                                                    activeSite?.let { repo.saveSiteCategoryId(it.key, cat.typeId) }
-                                                    scope.launch {
-                                                        isLoadingVod = true
-                                                        val loadedCatItems = if (activeSite?.isAnySupported == true) {
-                                                            repo.fetchCategoryPage(activeSite!!, cat.typeId, 1)
-                                                        } else {
-                                                            repo.fetchDoubanHot(cat.typeId)
-                                                        }
-                                                        vodItems = loadedCatItems
-                                                        activeSite?.let { s ->
-                                                            if (loadedCatItems.isNotEmpty()) {
-                                                                repo.saveCachedHomeWall(
-                                                                    s,
-                                                                    cat.typeId,
-                                                                    categories,
-                                                                    loadedCatItems,
-                                                                    isDoubanFallback = !s.isAnySupported
-                                                                )
-                                                            }
-                                                        }
-                                                        isLoadingVod = false
-                                                    }
-                                                },
-                                                label = { Text(cat.typeName, fontSize = 12.sp, maxLines = 1) }
+                                        items(parsedConfig?.sites.orEmpty()) { site ->
+                                            val selected = activeSite?.key == site.key
+                                            val label = if (site.isHttpDirectSupported) site.name else "${site.name} · 插件"
+                                            TvActionButton(
+                                                text = label,
+                                                selected = selected,
+                                                accent = selected,
+                                                onClick = { selectAndLoadSite(site) },
+                                                modifier = Modifier.fillMaxWidth()
                                             )
                                         }
                                     }
                                 }
-                            }
 
+                                // 右侧：上方横向分类选择条 + 下方 5 列海报网格
+                                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                    if (orderedCategories.isNotEmpty()) {
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            items(orderedCategories) { cat ->
+                                                val sel = selectedCategoryId == cat.typeId
+                                                TvActionButton(
+                                                    text = cat.typeName,
+                                                    selected = sel,
+                                                    accent = sel,
+                                                    onClick = {
+                                                        selectedCategoryId = cat.typeId
+                                                        currentPage = 1
+                                                        activeSite?.let { repo.saveSiteCategoryId(it.key, cat.typeId) }
+                                                        scope.launch {
+                                                            isLoadingVod = true
+                                                            val loadedCatItems = if (activeSite?.isAnySupported == true) {
+                                                                repo.fetchCategoryPage(activeSite!!, cat.typeId, 1)
+                                                            } else {
+                                                                repo.fetchDoubanHot(cat.typeId)
+                                                            }
+                                                            vodItems = loadedCatItems
+                                                            activeSite?.let { st ->
+                                                                if (loadedCatItems.isNotEmpty()) {
+                                                                    repo.saveCachedHomeWall(
+                                                                        st,
+                                                                        cat.typeId,
+                                                                        categories,
+                                                                        loadedCatItems,
+                                                                        isDoubanFallback = !st.isAnySupported
+                                                                    )
+                                                                }
+                                                            }
+                                                            isLoadingVod = false
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
                             if (isLoadingConfig || isLoadingVod || isLoadingDetail) {
                                 Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -3965,7 +3630,7 @@ fun TvBoxScreen(
                                         if (kotlin.math.abs(available.y) > 1f && (showTvSearchHistory || isTvSearchFocused)) {
                                             showTvSearchHistory = false
                                             tvHistoryExpanded = false
-                                            focusManager.clearFocus()
+                                            runCatching { focusManager.clearFocus() }
                                         }
                                         return Offset.Zero
                                     }
@@ -3978,7 +3643,7 @@ fun TvBoxScreen(
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
                                 modifier = Modifier.weight(1f).nestedScroll(posterGridScrollConn)
                             ) {
-                                items(vodItems, key = { "${it.siteKey}_${it.vodId}_${it.vodName}" }) { item ->
+                                itemsIndexed(vodItems, key = { idx, it -> "${idx}_${it.siteKey}_${it.vodId}" }) { _, item ->
                                     val homeKey = "${item.siteKey}_${item.vodId}"
                                     val cardFocusReq = remember(homeKey) { FocusRequester() }
                                     LaunchedEffect(lastFocusedHomeVodKey, homeKey, selectedDetail, isSearchPage) {
@@ -6030,10 +5695,11 @@ private fun TvBoxEpisodeSelectorPane(
                 Text("播放线路", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     itemsIndexed(detail.playLines) { idx, line ->
-                        FilterChip(
+                        TvActionButton(
+                            text = line.flag,
                             selected = idx == currentLineIndex,
-                            onClick = { onSelectLine(idx) },
-                            label = { Text(line.flag, maxLines = 1) }
+                            accent = idx == currentLineIndex,
+                            onClick = { onSelectLine(idx) }
                         )
                     }
                 }
@@ -6113,7 +5779,7 @@ private fun TvBoxCollapsibleEpisodeGrid(
             }
             if (isExpanded) {
                 TvBoxEpisodeRows(
-                    indexedEpisodes = episodes.withIndex().toList().subList(start, end),
+                    indexedEpisodes = episodes.withIndex().toList().subList(start.coerceIn(0, episodes.size), end.coerceIn(start.coerceIn(0, episodes.size), episodes.size)),
                     currentEpisodeIndex = currentEpisodeIndex,
                     darkOverlay = darkOverlay,
                     onSelectEpisode = onSelectEpisode

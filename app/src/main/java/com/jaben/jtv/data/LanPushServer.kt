@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -27,11 +28,24 @@ sealed interface LanPushEvent {
     data class ConfigUrl(val url: String, val autoLoad: Boolean = true) : LanPushEvent
     data class DanmakuKeyword(val keyword: String) : LanPushEvent
     data class DirectPlayUrl(val url: String, val title: String = "") : LanPushEvent
+    data class RemoteAction(val action: String) : LanPushEvent
+    data class SelectSource(val kind: String, val idOrKey: String) : LanPushEvent
+    data class UpdatePlayerSettings(
+        val skipIntroSec: Int,
+        val skipOutroSec: Int,
+        val autoPlayNext: Boolean,
+        val preferSoftwareDecoder: Boolean
+    ) : LanPushEvent
 }
 
 /**
- * 内置轻量级局域网 HTTP 推送服务（默认端口 9978）：
- * 手机扫码打开控制台网页后，可向电视端实时推送搜片关键词、影视源/多仓配置接口 URL、弹幕关键词或直链播放地址。
+ * 内置轻量级局域网 HTTP 推送与遥控服务（默认端口 9978）：
+ * 手机扫码打开控制台网页后，支持：
+ * 1. 遥控器快捷操作（播放/暂停、上下集、快进退、全屏、弹幕开关）
+ * 2. 搜片关键词推送
+ * 3. 切换订阅源 / 多仓线路 / 影视站点，或推送新接口 URL
+ * 4. 同步片头/片尾跳过、自动连播与解码模式设置
+ * 5. 推送弹幕关键词与直链投屏
  */
 object LanPushServer {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -48,14 +62,35 @@ object LanPushServer {
     private val _serverUrl = MutableStateFlow("")
     val serverUrl: StateFlow<String> = _serverUrl.asStateFlow()
 
-    private val _events = MutableSharedFlow<LanPushEvent>(extraBufferCapacity = 32)
+    private val _events = MutableSharedFlow<LanPushEvent>(extraBufferCapacity = 64)
     val events: SharedFlow<LanPushEvent> = _events.asSharedFlow()
 
     @Volatile
     var currentStatusSite: String = "未配置"
 
     @Volatile
-    var currentPlayingTitle: String = "暂无播放"
+    var currentPlayingTitle: String = "首页浏览"
+
+    @Volatile
+    var currentSubscriptions: List<TvBoxSubscription> = emptyList()
+
+    @Volatile
+    var currentActiveSubId: String = ""
+
+    @Volatile
+    var currentRepos: List<TvBoxRepoEntry> = emptyList()
+
+    @Volatile
+    var currentActiveRepoUrl: String = ""
+
+    @Volatile
+    var currentSites: List<TvBoxSite> = emptyList()
+
+    @Volatile
+    var currentActiveSiteKey: String = ""
+
+    @Volatile
+    var currentPlayerPrefs: TvPlayerPrefsState = TvPlayerPrefsState()
 
     fun start(context: Context? = null) {
         if (running) {
@@ -153,11 +188,54 @@ object LanPushServer {
                     writeResponse(sock, 200, "text/html; charset=utf-8", buildConsoleHtml())
                 }
                 req.method == "GET" && path == "/api/status" -> {
+                    val prefs = currentPlayerPrefs
                     val json = JSONObject().apply {
                         put("app", "JTV")
                         put("url", refreshLanAddress())
                         put("site", currentStatusSite)
                         put("playing", currentPlayingTitle)
+                        put("activeSubId", currentActiveSubId)
+                        put("activeRepoUrl", currentActiveRepoUrl)
+                        put("activeSiteKey", currentActiveSiteKey)
+                        put("skipIntroSec", prefs.skipIntroSec)
+                        put("skipOutroSec", prefs.skipOutroSec)
+                        put("autoPlayNext", prefs.autoPlayNext)
+                        put("preferSoftwareDecoder", prefs.preferSoftwareDecoder)
+                    }.toString()
+                    writeResponse(sock, 200, "application/json; charset=utf-8", json)
+                }
+                req.method == "GET" && path == "/api/sources" -> {
+                    val subsArr = JSONArray().apply {
+                        currentSubscriptions.forEach { s ->
+                            put(JSONObject().apply {
+                                put("id", s.id)
+                                put("name", s.name)
+                                put("active", s.id == currentActiveSubId)
+                            })
+                        }
+                    }
+                    val reposArr = JSONArray().apply {
+                        currentRepos.forEach { r ->
+                            put(JSONObject().apply {
+                                put("name", r.name)
+                                put("url", r.url)
+                                put("active", r.url == currentActiveRepoUrl)
+                            })
+                        }
+                    }
+                    val sitesArr = JSONArray().apply {
+                        currentSites.take(60).forEach { st ->
+                            put(JSONObject().apply {
+                                put("key", st.key)
+                                put("name", st.name)
+                                put("active", st.key == currentActiveSiteKey)
+                            })
+                        }
+                    }
+                    val json = JSONObject().apply {
+                        put("subs", subsArr)
+                        put("repos", reposArr)
+                        put("sites", sitesArr)
                     }.toString()
                     writeResponse(sock, 200, "application/json; charset=utf-8", json)
                 }
@@ -184,6 +262,36 @@ object LanPushServer {
                         AppLogManager.log("LAN", "收到手机推送接口: $url")
                         writeJsonOk(sock, "已推送影视源接口")
                     }
+                }
+                req.method == "POST" && path == "/api/select_source" -> {
+                    val params = parsePayload(req.body, req.contentType)
+                    val kind = params["kind"].orEmpty().trim()
+                    val idOrKey = params["idOrKey"].orEmpty().trim()
+                    if (kind.isBlank() || idOrKey.isBlank()) {
+                        writeJsonError(sock, 400, "参数不完整")
+                    } else {
+                        _events.tryEmit(LanPushEvent.SelectSource(kind, idOrKey))
+                        writeJsonOk(sock, "已通知电视切换")
+                    }
+                }
+                req.method == "POST" && path == "/api/remote" -> {
+                    val params = parsePayload(req.body, req.contentType)
+                    val action = params["action"].orEmpty().trim()
+                    if (action.isBlank()) {
+                        writeJsonError(sock, 400, "未知遥控指令")
+                    } else {
+                        _events.tryEmit(LanPushEvent.RemoteAction(action))
+                        writeJsonOk(sock, "已执行：$action")
+                    }
+                }
+                req.method == "POST" && path == "/api/settings" -> {
+                    val params = parsePayload(req.body, req.contentType)
+                    val intro = params["skipIntroSec"]?.toIntOrNull()?.coerceIn(0, 300) ?: currentPlayerPrefs.skipIntroSec
+                    val outro = params["skipOutroSec"]?.toIntOrNull()?.coerceIn(0, 300) ?: currentPlayerPrefs.skipOutroSec
+                    val autoNext = params["autoPlayNext"]?.lowercase()?.let { it == "true" } ?: currentPlayerPrefs.autoPlayNext
+                    val preferSw = params["preferSoftwareDecoder"]?.lowercase()?.let { it == "true" } ?: currentPlayerPrefs.preferSoftwareDecoder
+                    _events.tryEmit(LanPushEvent.UpdatePlayerSettings(intro, outro, autoNext, preferSw))
+                    writeJsonOk(sock, "播放设置已同步到电视")
                 }
                 req.method == "POST" && path == "/api/danmaku" -> {
                     val params = parsePayload(req.body, req.contentType)
@@ -344,49 +452,63 @@ object LanPushServer {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
-<title>JTV 手机遥控推送控制台</title>
+<title>JTV 手机遥控与配置中心</title>
 <style>
   :root {
     --bg: #0b101b; --card: #131b2e; --border: #23304d;
-    --primary: #38bdf8; --primary-dark: #0284c7; --text: #f1f5f9; --muted: #94a3b8;
+    --primary: #38bdf8; --text: #f1f5f9; --muted: #94a3b8;
   }
   * { box-sizing: border-box; }
   body {
-    margin: 0; padding: 16px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    background: var(--bg); color: var(--text); max-width: 560px; margin-inline: auto;
+    margin: 0; padding: 14px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text); max-width: 560px; margin-inline: auto; padding-bottom: 64px;
   }
   .header {
-    display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px;
+    display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;
     padding: 12px 14px; border-radius: 14px; background: linear-gradient(135deg, #131c31, #0f172a);
     border: 1px solid var(--border);
   }
   .brand { font-size: 20px; font-weight: 800; letter-spacing: 0.5px; }
   .brand span { color: var(--primary); }
-  .status { font-size: 12px; color: var(--muted); text-align: right; line-height: 1.4; }
+  .status { font-size: 12px; color: var(--muted); text-align: right; line-height: 1.4; max-width: 62%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+  .tab {
+    flex: 1; padding: 9px 6px; text-align: center; border-radius: 10px; font-size: 13px; font-weight: 700;
+    background: var(--card); color: var(--muted); border: 1px solid var(--border); cursor: pointer;
+  }
+  .tab.active { background: rgba(56,189,248,0.18); color: var(--primary); border-color: var(--primary); }
+  .pane { display: none; }
+  .pane.active { display: block; }
   .card {
     background: var(--card); border: 1px solid var(--border); border-radius: 14px;
     padding: 14px; margin-bottom: 12px;
   }
-  .card h3 { margin: 0 0 10px 0; font-size: 15px; font-weight: 700; color: #e2e8f0; }
-  input, textarea {
-    width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--border);
+  .card h3 { margin: 0 0 10px 0; font-size: 14px; font-weight: 700; color: #e2e8f0; }
+  input, select {
+    width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
     background: #0b1120; color: var(--text); font-size: 14px; outline: none; margin-bottom: 10px;
   }
-  input:focus, textarea:focus { border-color: var(--primary); }
+  input:focus { border-color: var(--primary); }
   .row { display: flex; gap: 8px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 8px; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
   button {
-    flex: 1; padding: 11px 14px; border: none; border-radius: 10px; font-size: 14px;
+    width: 100%; padding: 10px 12px; border: none; border-radius: 10px; font-size: 13px;
     font-weight: 700; cursor: pointer; background: var(--primary); color: #06121e;
   }
   button.secondary { background: #1e293b; color: #e2e8f0; border: 1px solid var(--border); }
-  button:active { opacity: 0.85; }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  button:active { opacity: 0.82; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .chip {
-    font-size: 12px; padding: 5px 10px; border-radius: 999px; background: #1e293b;
+    font-size: 12px; padding: 6px 10px; border-radius: 999px; background: #1e293b;
     color: #cbd5e1; border: 1px solid var(--border); cursor: pointer;
   }
+  .chip.active { background: rgba(56,189,248,0.22); color: var(--primary); border-color: var(--primary); font-weight: 700; }
+  .fieldRow { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 10px; }
+  .fieldRow label { font-size: 13px; color: #cbd5e1; }
+  .fieldRow input[type=number] { width: 96px; margin: 0; text-align: center; }
   #toast {
-    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+    position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
     background: #0f172a; color: #38bdf8; border: 1px solid #38bdf8;
     padding: 9px 16px; border-radius: 999px; font-size: 13px; font-weight: 600;
     opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 99;
@@ -396,43 +518,102 @@ object LanPushServer {
 </head>
 <body>
   <div class="header">
-    <div class="brand">J<span>TV</span> 推送控制台</div>
+    <div class="brand">J<span>TV</span> 遥控中心</div>
     <div class="status" id="tvStatus">连接电视端中...</div>
   </div>
 
-  <div class="card">
-    <h3>1. 推送搜片关键词</h3>
-    <input id="kw" type="text" placeholder="输入片名 / 演员 / 动漫，如：名侦探柯南" />
-    <div class="row">
-      <button onclick="pushSearch(true)">推送并立即搜片</button>
-      <button class="secondary" onclick="pushSearch(false)">仅填入搜索框</button>
+  <div class="tabs">
+    <div class="tab active" onclick="switchTab('search', this)">搜片 / 遥控</div>
+    <div class="tab" onclick="switchTab('sources', this)">选源 / 换站</div>
+    <div class="tab" onclick="switchTab('settings', this)">设置 / 直链</div>
+  </div>
+
+  <div id="pane-search" class="pane active">
+    <div class="card">
+      <h3>推送搜片关键词</h3>
+      <input id="kw" type="text" placeholder="输入片名 / 演员 / 动漫，如：名侦探柯南" />
+      <div class="row">
+        <button onclick="pushSearch(true)">推送并立即搜片</button>
+        <button class="secondary" onclick="pushSearch(false)">仅填入搜索框</button>
+      </div>
+      <div class="chips">
+        <span class="chip" onclick="quickSearch('庆余年')">庆余年</span>
+        <span class="chip" onclick="quickSearch('名侦探柯南')">名侦探柯南</span>
+        <span class="chip" onclick="quickSearch('凡人修仙传')">凡人修仙传</span>
+        <span class="chip" onclick="quickSearch('三体')">三体</span>
+        <span class="chip" onclick="quickSearch('繁花')">繁花</span>
+      </div>
     </div>
-    <div class="chips">
-      <span class="chip" onclick="quickSearch('庆余年')">庆余年</span>
-      <span class="chip" onclick="quickSearch('名侦探柯南')">名侦探柯南</span>
-      <span class="chip" onclick="quickSearch('凡人修仙传')">凡人修仙传</span>
-      <span class="chip" onclick="quickSearch('三体')">三体</span>
-      <span class="chip" onclick="quickSearch('繁花')">繁花</span>
+
+    <div class="card">
+      <h3>电视快捷遥控器</h3>
+      <div class="grid3">
+        <button class="secondary" onclick="sendRemote('seek_back')">◀ 快退 10s</button>
+        <button onclick="sendRemote('play_pause')">播放 / 暂停</button>
+        <button class="secondary" onclick="sendRemote('seek_fwd')">快进 10s ▶</button>
+      </div>
+      <div class="grid2">
+        <button class="secondary" onclick="sendRemote('prev_ep')">上一集</button>
+        <button class="secondary" onclick="sendRemote('next_ep')">下一集</button>
+        <button class="secondary" onclick="sendRemote('toggle_fullscreen')">全屏 / 退出全屏</button>
+        <button class="secondary" onclick="sendRemote('toggle_danmaku')">弹幕开 / 关</button>
+      </div>
     </div>
   </div>
 
-  <div class="card">
-    <h3>2. 推送影视源 / 多仓接口 URL</h3>
-    <input id="cfgUrl" type="url" placeholder="粘贴 TVBox 单仓或多仓配置链接 (http/https)" />
-    <div class="row">
-      <button onclick="pushConfig(true)">推送并一键加载</button>
-      <button class="secondary" onclick="pushConfig(false)">仅填入配置框</button>
+  <div id="pane-sources" class="pane">
+    <div class="card">
+      <h3>推送新影视源 / 多仓接口</h3>
+      <input id="cfgUrl" type="url" placeholder="粘贴 TVBox 单仓或多仓配置链接 (http/https)" />
+      <div class="row">
+        <button onclick="pushConfig(true)">推送并一键加载</button>
+        <button class="secondary" onclick="pushConfig(false)">仅添加</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>切换订阅源</h3>
+      <div class="chips" id="subChips">加载中...</div>
+    </div>
+
+    <div class="card" id="repoCard" style="display:none;">
+      <h3>切换多仓线路</h3>
+      <div class="chips" id="repoChips"></div>
+    </div>
+
+    <div class="card">
+      <h3>切换影视站点</h3>
+      <div class="chips" id="siteChips">加载中...</div>
     </div>
   </div>
 
-  <div class="card">
-    <h3>3. 弹幕关键词 / 直链播放</h3>
-    <input id="dmKw" type="text" placeholder="输入弹幕搜索关键词（可选）" />
-    <div class="row" style="margin-bottom: 10px;">
-      <button class="secondary" onclick="pushDanmaku()">推送弹幕关键词</button>
+  <div id="pane-settings" class="pane">
+    <div class="card">
+      <h3>播放增强设置（实时同步电视）</h3>
+      <div class="fieldRow">
+        <label>跳过片头（秒）</label>
+        <input id="skipIntro" type="number" min="0" max="300" value="0" />
+      </div>
+      <div class="fieldRow">
+        <label>跳过片尾（秒）</label>
+        <input id="skipOutro" type="number" min="0" max="300" value="0" />
+      </div>
+      <div class="fieldRow">
+        <label>自动连播下一集</label>
+        <input id="autoNext" type="checkbox" checked style="width:auto;margin:0;" />
+      </div>
+      <div class="fieldRow">
+        <label>优先软件解码（兼容性更强）</label>
+        <input id="preferSw" type="checkbox" style="width:auto;margin:0;" />
+      </div>
+      <button onclick="saveSettings()">保存并同步到电视</button>
     </div>
-    <input id="playUrl" type="url" placeholder="输入 m3u8 / mp4 直链地址直接投屏播放" />
-    <div class="row">
+
+    <div class="card">
+      <h3>弹幕搜索 / 直链投屏</h3>
+      <input id="dmKw" type="text" placeholder="输入弹幕搜索关键词" />
+      <button class="secondary" onclick="pushDanmaku()" style="margin-bottom:12px;">推送弹幕关键词</button>
+      <input id="playUrl" type="url" placeholder="输入 m3u8 / mp4 直链地址直接播放" />
       <button class="secondary" onclick="pushPlay()">推送直链立即播放</button>
     </div>
   </div>
@@ -440,6 +621,14 @@ object LanPushServer {
   <div id="toast">已发送到电视</div>
 
 <script>
+function switchTab(name, el) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
+  el.classList.add('active');
+  document.getElementById('pane-' + name).classList.add('active');
+  if (name === 'sources') refreshSources();
+}
+
 function showToast(msg, ok = true) {
   const t = document.getElementById('toast');
   t.textContent = msg;
@@ -458,6 +647,7 @@ async function postJson(path, body) {
     });
     const d = await r.json();
     showToast(d.message || (d.ok ? '成功' : '失败'), !!d.ok);
+    return d;
   } catch (e) {
     showToast('连接电视失败，请检查同一局域网', false);
   }
@@ -474,10 +664,27 @@ function pushSearch(autoTrigger) {
   postJson('/api/search', { keyword, autoTrigger });
 }
 
+function sendRemote(action) {
+  postJson('/api/remote', { action });
+}
+
 function pushConfig(autoLoad) {
   const url = document.getElementById('cfgUrl').value.trim();
   if (!url) return showToast('请输入配置接口 URL', false);
-  postJson('/api/config', { url, autoLoad });
+  postJson('/api/config', { url, autoLoad }).then(() => setTimeout(refreshSources, 800));
+}
+
+async function selectSource(kind, idOrKey) {
+  await postJson('/api/select_source', { kind, idOrKey });
+  setTimeout(refreshSources, 600);
+}
+
+function saveSettings() {
+  const skipIntroSec = parseInt(document.getElementById('skipIntro').value || '0', 10) || 0;
+  const skipOutroSec = parseInt(document.getElementById('skipOutro').value || '0', 10) || 0;
+  const autoPlayNext = document.getElementById('autoNext').checked;
+  const preferSoftwareDecoder = document.getElementById('preferSw').checked;
+  postJson('/api/settings', { skipIntroSec, skipOutroSec, autoPlayNext, preferSoftwareDecoder });
 }
 
 function pushDanmaku() {
@@ -492,18 +699,48 @@ function pushPlay() {
   postJson('/api/play', { url, title: '手机推送直链' });
 }
 
+async function refreshSources() {
+  try {
+    const r = await fetch('/api/sources');
+    const d = await r.json();
+    const renderChips = (elId, arr, kind, valKey) => {
+      const el = document.getElementById(elId);
+      el.innerHTML = '';
+      (arr || []).forEach(item => {
+        const sp = document.createElement('span');
+        sp.className = 'chip' + (item.active ? ' active' : '');
+        sp.textContent = item.name;
+        sp.onclick = () => selectSource(kind, item[valKey]);
+        el.appendChild(sp);
+      });
+    };
+    renderChips('subChips', d.subs, 'sub', 'id');
+    const repoCard = document.getElementById('repoCard');
+    if (d.repos && d.repos.length > 0) {
+      repoCard.style.display = 'block';
+      renderChips('repoChips', d.repos, 'repo', 'url');
+    } else {
+      repoCard.style.display = 'none';
+    }
+    renderChips('siteChips', d.sites, 'site', 'key');
+  } catch (e) {}
+}
+
 async function refreshStatus() {
   try {
     const r = await fetch('/api/status');
     const d = await r.json();
-    document.getElementById('tvStatus').innerHTML =
-      '当前源: ' + (d.site || '未配置') + '<br/>播放: ' + (d.playing || '暂无');
+    document.getElementById('tvStatus').textContent = (d.site || '未配置') + ' · ' + (d.playing || '浏览中');
+    if (document.activeElement.id !== 'skipIntro') document.getElementById('skipIntro').value = d.skipIntroSec ?? 0;
+    if (document.activeElement.id !== 'skipOutro') document.getElementById('skipOutro').value = d.skipOutroSec ?? 0;
+    document.getElementById('autoNext').checked = d.autoPlayNext !== false;
+    document.getElementById('preferSw').checked = !!d.preferSoftwareDecoder;
   } catch (e) {
     document.getElementById('tvStatus').textContent = '局域网连接中';
   }
 }
 refreshStatus();
-setInterval(refreshStatus, 5000);
+setInterval(refreshStatus, 4000);
 </script>
 </body>
 </html>
