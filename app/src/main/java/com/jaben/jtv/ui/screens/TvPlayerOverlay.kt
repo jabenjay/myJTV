@@ -1,5 +1,12 @@
 package com.jaben.jtv.ui.screens
 
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.graphics.asImageBitmap
+import com.jaben.jtv.tools.qr.QrCodeHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +58,7 @@ import com.jaben.jtv.ui.components.TvSurfaceDark
 @Composable
 fun TvFullscreenControlBar(
     title: String,
+    lanUrl: String = "",
     isPlaying: Boolean,
     progressProvider: () -> Pair<Long, Long>,
     danmakuEnabled: Boolean,
@@ -112,27 +120,57 @@ fun TvFullscreenControlBar(
             )
             .padding(horizontal = 28.dp, vertical = 20.dp)
     ) {
-        // 顶部标题栏
+        var fsQrBmp by androidx.compose.runtime.remember(lanUrl) { androidx.compose.runtime.mutableStateOf<Bitmap?>(null) }
+        LaunchedEffect(lanUrl) {
+            if (lanUrl.isNotBlank()) {
+                fsQrBmp = withContext(Dispatchers.Default) {
+                    QrCodeHelper.generateStyledQrBitmap(
+                        content = lanUrl,
+                        sizePx = 320,
+                        fgColor = android.graphics.Color.BLACK,
+                        bgColor = android.graphics.Color.WHITE,
+                        marginModules = 1,
+                        paddingFraction = 0.015f
+                    )
+                }
+            }
+        }
+        // 顶部标题栏 + 右上角扫码遥控二维码
         Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            TvSingleLineText(
-                text = title.ifBlank { "JTV 播放中" },
-                color = Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.width(12.dp))
-            TvSingleLineText(
-                text = "默认暂停 · 右移下集/换源/选集 · 上移弹幕/设置 · 返回隐藏",
-                color = Color(0xFF94A3B8),
-                fontSize = 12.sp
-            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                TvSingleLineText(
+                    text = title.ifBlank { "JTV 播放中" },
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                TvSingleLineText(
+                    text = "右移下集/换源/选集 · 上移弹幕/设置 · 返回隐藏",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 12.sp
+                )
+            }
+            if (lanUrl.isNotBlank() && fsQrBmp != null) {
+                Spacer(Modifier.width(16.dp))
+                Image(
+                    bitmap = fsQrBmp!!.asImageBitmap(),
+                    contentDescription = "手机扫码遥控",
+                    modifier = Modifier
+                        .size(88.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.White)
+                        .padding(1.dp)
+                )
+            }
         }
 
         // 底部两行遥控器导航面板 + 进度条

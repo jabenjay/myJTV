@@ -167,8 +167,9 @@ fun TvSearchPane(
         )
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isShowingResults) {
         if (!isShowingResults) {
+            kotlinx.coroutines.delay(50L)
             runCatching { firstKeyFocusRequester.requestFocus() }
         }
     }
@@ -381,67 +382,6 @@ fun TvSearchPane(
                 }
             }
 
-            Spacer(Modifier.weight(1f))
-
-            // 手机扫码推送卡片
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(TvSurfaceDark)
-                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
-                    .padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(76.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.White),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val bmp = qrBitmap
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "局域网扫码推送二维码",
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(4.dp)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.QrCode2,
-                            contentDescription = null,
-                            tint = Color.Black,
-                            modifier = Modifier.size(36.dp)
-                        )
-                    }
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    TvSingleLineText(
-                        text = "手机扫码推送搜片",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    TvSingleLineText(
-                        text = lanUrl.ifBlank { "局域网服务启动中..." },
-                        color = TvFocusBorderColor,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    TvSingleLineText(
-                        text = "同一 Wi-Fi 下扫码即可输入片名或源链接",
-                        color = Color(0xFF94A3B8),
-                        fontSize = 11.sp
-                    )
-                }
-            }
         }
 
         }
@@ -458,10 +398,69 @@ fun TvSearchPane(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // 首字母联想区
+                    if (searchHistory.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = 112.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = null,
+                                    tint = TvFocusBorderColor,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                TvSingleLineText(
+                                    text = "历史搜索",
+                                    color = Color.White,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            TvActionButton(
+                                text = "清空历史",
+                                icon = Icons.Rounded.DeleteOutline,
+                                onClick = onClearHistory
+                            )
+                        }
+
+                        searchHistory.take(12).chunked(4).forEach { rowHist ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(end = 112.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowHist.forEach { h ->
+                                    TvActionButton(
+                                        text = h,
+                                        onClick = {
+                                            onSearchQueryChange(h)
+                                            onTriggerSearch(h)
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (rowHist.size < 4) {
+                                    repeat(4 - rowHist.size) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 首字母联想 / 热门推荐区（放在历史搜索下方）
                     Row(
+                        modifier = Modifier.padding(end = 112.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -474,7 +473,7 @@ fun TvSearchPane(
                         TvSingleLineText(
                             text = if (searchQuery.isBlank()) "热搜推荐与首字母联想" else "“$searchQuery” 智能联想结果",
                             color = Color.White,
-                            fontSize = 17.sp,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -512,7 +511,7 @@ fun TvSearchPane(
                                             TvSingleLineText(
                                                 text = word,
                                                 color = if (isFocused) Color.White else Color(0xFFE2E8F0),
-                                                fontSize = 13.sp,
+                                                fontSize = 14.5.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier.weight(1f)
                                             )
@@ -521,7 +520,7 @@ fun TvSearchPane(
                                                 TvSingleLineText(
                                                     text = ini.take(6),
                                                     color = if (isFocused) TvFocusBorderColor else Color(0xFF64748B),
-                                                    fontSize = 11.sp
+                                                    fontSize = 11.5.sp
                                                 )
                                             }
                                         }
@@ -529,61 +528,6 @@ fun TvSearchPane(
                                 }
                                 if (rowSuggestions.size < 3) {
                                     repeat(3 - rowSuggestions.size) {
-                                        Spacer(Modifier.weight(1f))
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (searchHistory.isNotEmpty()) {
-                        Spacer(Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.History,
-                                    contentDescription = null,
-                                    tint = Color(0xFF94A3B8),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                TvSingleLineText(
-                                    text = "历史搜索",
-                                    color = Color.White,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            TvActionButton(
-                                text = "清空历史",
-                                icon = Icons.Rounded.DeleteOutline,
-                                onClick = onClearHistory
-                            )
-                        }
-
-                        searchHistory.take(12).chunked(4).forEach { rowHist ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                rowHist.forEach { h ->
-                                    TvActionButton(
-                                        text = h,
-                                        onClick = {
-                                            onSearchQueryChange(h)
-                                            onTriggerSearch(h)
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                if (rowHist.size < 4) {
-                                    repeat(4 - rowHist.size) {
                                         Spacer(Modifier.weight(1f))
                                     }
                                 }
@@ -606,14 +550,19 @@ fun TvSearchPane(
                 }
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 112.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     TvActionButton(
                         text = "返回键盘",
                         icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        onClick = { onSetShowingResults(false) }
+                        onClick = {
+                            onSearchQueryChange("")
+                            onSetShowingResults(false)
+                        }
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         TvSingleLineText(
@@ -654,7 +603,7 @@ fun TvSearchPane(
                     }
                 }
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(start = 8.dp, end = 112.dp, top = 4.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     item {
@@ -741,7 +690,7 @@ fun TvSearchPane(
                                                 runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
                                             } else {
                                                 spScope.launch {
-                                                    searchGridState.scrollToItem(rowStart)
+                                                    searchGridState.animateScrollToItem(rowStart)
                                                     kotlinx.coroutines.delay(25L)
                                                     runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
                                                 }
@@ -755,7 +704,7 @@ fun TvSearchPane(
                                                 runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
                                             } else {
                                                 spScope.launch {
-                                                    searchGridState.scrollToItem(rowStart)
+                                                    searchGridState.animateScrollToItem(rowStart)
                                                     kotlinx.coroutines.delay(25L)
                                                     runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
                                                 }

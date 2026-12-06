@@ -924,7 +924,7 @@ fun TvBoxScreen(
     var showAppSettingsDialog by remember { mutableStateOf(false) }
     var pendingUpdateInfo by remember { mutableStateOf<UpdateCheckResult.UpdateAvailable?>(null) }
     var pendingRestoreFocus by remember { mutableStateOf<FocusRequester?>(null) }
-    val historyBtnFocus = remember { FocusRequester() }
+    val searchTabBtnFocus = remember { FocusRequester() }
     val sourceConfigBtnFocus = remember { FocusRequester() }
     val appSettingsBtnFocus = remember { FocusRequester() }
     val topQrCardFocus = remember { FocusRequester() }
@@ -2504,6 +2504,7 @@ fun TvBoxScreen(
             selectedDetail != null -> exitDetailPlayer()
             isSearchPage -> {
                 if (isShowingSearchResults) {
+                    searchQuery = ""
                     isShowingSearchResults = false
                 } else {
                     isSearchPage = false
@@ -2570,6 +2571,7 @@ fun TvBoxScreen(
                     isSniffing = sniffingWebUrl != null,
                     initialSeekMs = initialSeekMs,
                     title = "${d.item.vodName} · ${d.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()}",
+                    lanUrl = lanUrl,
                     isFullscreen = fsMode,
                     userPaused = userPaused,
                     onUserPausedChange = { userPaused = it },
@@ -2979,7 +2981,12 @@ fun TvBoxScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color(0xFF0B101B))
-                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                        .padding(
+                            start = 20.dp,
+                            end = if (lanUrl.isNotBlank()) 128.dp else 20.dp,
+                            top = 10.dp,
+                            bottom = 10.dp
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -3089,6 +3096,7 @@ fun TvBoxScreen(
                             text = "搜片",
                             icon = Icons.Rounded.Search,
                             selected = isSearchPage,
+                            focusRequester = searchTabBtnFocus,
                             onClick = {
                                 homeTab = 0
                                 isSearchPage = true
@@ -3098,16 +3106,7 @@ fun TvBoxScreen(
 
                     }
 
-                    TvActionButton(
-                        text = "历史",
-                        icon = Icons.Rounded.History,
-                        focusRequester = historyBtnFocus,
-                        onClick = {
-                            pendingRestoreFocus = historyBtnFocus
-                            watchHistory = repo.getWatchHistory()
-                            showHistoryDialog = true
-                        }
-                    )
+
                     TvActionButton(
                         text = "源配置",
                         icon = Icons.Rounded.Tune,
@@ -3134,10 +3133,14 @@ fun TvBoxScreen(
                         if (!anyTopDialogOpen && pendingRestoreFocus != null) {
                             kotlinx.coroutines.delay(60L)
                             runCatching { pendingRestoreFocus?.requestFocus() }
+                            pendingRestoreFocus = null
                         }
                     }
-                    if (selectedDetail == null && !isSearchPage && lanUrl.isNotBlank()) {
-                        Spacer(Modifier.width(114.dp))
+                    LaunchedEffect(selectedDetail, isSearchPage, anyTopDialogOpen) {
+                        if (selectedDetail == null && !isSearchPage && !anyTopDialogOpen && pendingRestoreFocus == null) {
+                            kotlinx.coroutines.delay(60L)
+                            runCatching { searchTabBtnFocus.requestFocus() }
+                        }
                     }
                     if (showTopQrDialog) {
                         val closeTopQrFocus = remember { FocusRequester() }
@@ -3345,7 +3348,9 @@ fun TvBoxScreen(
 
                             // 右侧：影片介绍与快捷操作按钮
                             Column(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = if (lanUrl.isNotBlank()) 112.dp else 0.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 TvBoxVodMetaCard(detail = detail)
@@ -3494,7 +3499,7 @@ fun TvBoxScreen(
                             Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                 // 顶部横向豆瓣热榜分类：连续剧 / 电影 / 综艺 / 美剧 / 日剧 / 韩剧 / 泰剧
                                 LazyRow(
-                                    contentPadding = PaddingValues(start = 20.dp, end = 128.dp, top = 4.dp, bottom = 4.dp),
+                                    contentPadding = PaddingValues(start = 20.dp, end = 128.dp, top = 6.dp, bottom = 10.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -3527,124 +3532,312 @@ fun TvBoxScreen(
                                 }
 
                                 val displayWallItems = doubanWallItems.ifEmpty { vodItems }
-                                val homeGridState = rememberLazyGridState()
-                                val homeFocusRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
-                                val homeCols = 7
-                                LazyVerticalGrid(
-                                    state = homeGridState,
-                                    columns = GridCells.Fixed(homeCols),
-                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                val wallRows = remember(displayWallItems) { displayWallItems.chunked(7) }
+                                val homeListState = rememberLazyListState()
+                                val historyRowState = rememberLazyListState()
+                                val hasHistoryRow = doubanCategoryId == "all" && watchHistory.isNotEmpty()
+                                val historyFocusReqs = remember { mutableStateMapOf<Int, FocusRequester>() }
+                                val wallFocusRequesters = remember { mutableStateMapOf<Pair<Int, Int>, FocusRequester>() }
+
+                                LazyColumn(
+                                    state = homeListState,
+                                    contentPadding = PaddingValues(top = 4.dp, bottom = 18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    itemsIndexed(displayWallItems, key = { idx, it -> "${idx}_${doubanCategoryId}_${it.vodId}" }) { idx, item ->
-                                        val homeKey = "${doubanCategoryId}_${item.vodId}"
-                                        val cardFocusReq = remember(homeKey) { FocusRequester() }
-                                        DisposableEffect(idx, cardFocusReq) {
-                                            homeFocusRequesters[idx] = cardFocusReq
-                                            onDispose {
-                                                if (homeFocusRequesters[idx] === cardFocusReq) {
-                                                    homeFocusRequesters.remove(idx)
-                                                }
-                                            }
-                                        }
-                                        LaunchedEffect(selectedDetail, isSearchPage) {
-                                            if (selectedDetail == null && !isSearchPage && lastFocusedHomeVodKeyRef[0] == homeKey) {
-                                                kotlinx.coroutines.delay(50L)
-                                                runCatching { cardFocusReq.requestFocus() }
-                                            }
-                                        }
-                                        TvFocusCard(
-                                            onClick = {
-                                                isSearchPage = true
-                                                searchQuery = item.vodName
-                                                performSearch(item.vodName)
-                                            },
-                                            focusScale = 1.0f,
-                                            focusRequester = cardFocusReq,
-                                            onFocused = { lastFocusedHomeVodKeyRef[0] = homeKey },
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.onPreviewKeyEvent { ev ->
-                                                if (ev.type == KeyEventType.KeyDown) {
-                                                    val code = ev.nativeKeyEvent.keyCode
-                                                    val col = idx % homeCols
-                                                    if (code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) {
-                                                        if (col < homeCols - 1 && idx + 1 < displayWallItems.size) {
-                                                            runCatching { homeFocusRequesters[idx + 1]?.requestFocus() }
-                                                        }
-                                                        return@onPreviewKeyEvent true
-                                                    } else if (code == android.view.KeyEvent.KEYCODE_DPAD_LEFT) {
-                                                        if (col > 0) {
-                                                            runCatching { homeFocusRequesters[idx - 1]?.requestFocus() }
-                                                        }
-                                                        return@onPreviewKeyEvent true
-                                                    } else if (code == android.view.KeyEvent.KEYCODE_DPAD_DOWN && idx + homeCols < displayWallItems.size) {
-                                                        val targetIdx = idx + homeCols
-                                                        val rowStart = (targetIdx / homeCols) * homeCols
-                                                        val isVis = homeGridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
-                                                        if (isVis) {
-                                                            runCatching { homeFocusRequesters[targetIdx]?.requestFocus() }
-                                                        } else {
-                                                            scope.launch {
-                                                                homeGridState.scrollToItem(rowStart)
-                                                                kotlinx.coroutines.delay(25L)
-                                                                runCatching { homeFocusRequesters[targetIdx]?.requestFocus() }
+                                    if (hasHistoryRow) {
+                                        item(key = "__watch_history_row__") {
+                                            Column(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                TvSingleLineText(
+                                                    text = "最近观看",
+                                                    color = TvFocusBorderColor,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 20.dp)
+                                                )
+                                                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                                    val cardW = ((maxWidth - 40.dp - 12.dp * 6) / 7f).coerceAtLeast(80.dp)
+                                                    LazyRow(
+                                                        state = historyRowState,
+                                                        contentPadding = PaddingValues(horizontal = 20.dp),
+                                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                    ) {
+                                                        itemsIndexed(
+                                                            items = watchHistory,
+                                                            key = { idx, h -> "hist_${idx}_${h.siteKey}_${h.vodId}" }
+                                                        ) { hIdx, h ->
+                                                            val hReq = remember(h.siteKey, h.vodId, hIdx) { FocusRequester() }
+                                                            DisposableEffect(hIdx, hReq) {
+                                                                historyFocusReqs[hIdx] = hReq
+                                                                onDispose {
+                                                                    if (historyFocusReqs[hIdx] === hReq) historyFocusReqs.remove(hIdx)
+                                                                }
+                                                            }
+                                                            TvFocusCard(
+                                                                onClick = {
+                                                                    openVodItem(
+                                                                        item = VodItem(
+                                                                            vodId = h.vodId,
+                                                                            vodName = h.vodName,
+                                                                            vodPic = h.vodPic,
+                                                                            siteKey = h.siteKey,
+                                                                            siteName = h.siteName
+                                                                        ),
+                                                                        resumeLine = h.lineIndex,
+                                                                        resumeEp = h.episodeIndex,
+                                                                        resumePosMs = h.positionMs
+                                                                    )
+                                                                },
+                                                                focusScale = 1.0f,
+                                                                focusRequester = hReq,
+                                                                shape = RoundedCornerShape(12.dp),
+                                                                modifier = Modifier
+                                                                    .width(cardW)
+                                                                    .onPreviewKeyEvent { ev ->
+                                                                        if (ev.type == KeyEventType.KeyDown) {
+                                                                            when (ev.nativeKeyEvent.keyCode) {
+                                                                                android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                                                    if (hIdx + 1 < watchHistory.size) {
+                                                                                        val nextIdx = hIdx + 1
+                                                                                        val isVis = historyRowState.layoutInfo.visibleItemsInfo.any { it.index == nextIdx }
+                                                                                        if (isVis) {
+                                                                                            runCatching { historyFocusReqs[nextIdx]?.requestFocus() }
+                                                                                        } else {
+                                                                                            scope.launch {
+                                                                                                historyRowState.animateScrollToItem(nextIdx)
+                                                                                                kotlinx.coroutines.delay(25L)
+                                                                                                runCatching { historyFocusReqs[nextIdx]?.requestFocus() }
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                    return@onPreviewKeyEvent true
+                                                                                }
+                                                                                android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                                                    if (hIdx > 0) {
+                                                                                        val prevIdx = hIdx - 1
+                                                                                        val isVis = historyRowState.layoutInfo.visibleItemsInfo.any { it.index == prevIdx }
+                                                                                        if (isVis) {
+                                                                                            runCatching { historyFocusReqs[prevIdx]?.requestFocus() }
+                                                                                        } else {
+                                                                                            scope.launch {
+                                                                                                historyRowState.animateScrollToItem(prevIdx)
+                                                                                                kotlinx.coroutines.delay(25L)
+                                                                                                runCatching { historyFocusReqs[prevIdx]?.requestFocus() }
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                    return@onPreviewKeyEvent true
+                                                                                }
+                                                                                android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                                                                    if (wallRows.isNotEmpty()) {
+                                                                                        val targetCol = (hIdx % 7).coerceAtMost(wallRows[0].lastIndex)
+                                                                                        scope.launch {
+                                                                                            homeListState.animateScrollToItem(1)
+                                                                                            kotlinx.coroutines.delay(30L)
+                                                                                            runCatching { wallFocusRequesters[0 to targetCol]?.requestFocus() }
+                                                                                        }
+                                                                                        return@onPreviewKeyEvent true
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                        false
+                                                                    }
+                                                            ) { isFocused ->
+                                                                Column {
+                                                                    Box(
+                                                                        modifier = Modifier
+                                                                            .fillMaxWidth()
+                                                                            .aspectRatio(0.80f)
+                                                                    ) {
+                                                                        TvBoxPosterImage(
+                                                                            url = h.vodPic,
+                                                                            contentDescription = h.vodName,
+                                                                            modifier = Modifier.fillMaxSize()
+                                                                        )
+                                                                        if (h.episodeName.isNotBlank()) {
+                                                                            Surface(
+                                                                                color = Color(0xA6334155),
+                                                                                shape = RoundedCornerShape(topStart = 8.dp),
+                                                                                modifier = Modifier.align(Alignment.BottomEnd)
+                                                                            ) {
+                                                                                TvSingleLineText(
+                                                                                    text = h.episodeName,
+                                                                                    color = TvFocusBorderColor,
+                                                                                    fontSize = 11.5.sp,
+                                                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                                                )
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    TvSingleLineText(
+                                                                        text = h.vodName,
+                                                                        color = if (isFocused) Color.White else Color(0xFFE2E8F0),
+                                                                        fontSize = 15.sp,
+                                                                        fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
+                                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                                                    )
+                                                                }
                                                             }
                                                         }
-                                                        return@onPreviewKeyEvent true
-                                                    } else if (code == android.view.KeyEvent.KEYCODE_DPAD_UP && idx >= homeCols) {
-                                                        val targetIdx = idx - homeCols
-                                                        val rowStart = (targetIdx / homeCols) * homeCols
-                                                        val isVis = homeGridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
-                                                        if (isVis) {
-                                                            runCatching { homeFocusRequesters[targetIdx]?.requestFocus() }
-                                                        } else {
-                                                            scope.launch {
-                                                                homeGridState.scrollToItem(rowStart)
-                                                                kotlinx.coroutines.delay(25L)
-                                                                runCatching { homeFocusRequesters[targetIdx]?.requestFocus() }
-                                                            }
-                                                        }
-                                                        return@onPreviewKeyEvent true
                                                     }
                                                 }
-                                                false
                                             }
-                                        ) { isFocused ->
-                                            Column {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .aspectRatio(0.80f)
-                                                ) {
-                                                    TvBoxPosterImage(
-                                                        url = item.vodPic,
-                                                        contentDescription = item.vodName,
-                                                        modifier = Modifier.fillMaxSize()
-                                                    )
-                                                    if (item.vodRemarks.isNotBlank()) {
-                                                        Surface(
-                                                            color = Color(0xA6334155),
-                                                            shape = RoundedCornerShape(topStart = 8.dp),
-                                                            modifier = Modifier.align(Alignment.BottomEnd)
-                                                        ) {
+                                        }
+                                    }
+
+                                    itemsIndexed(
+                                        items = wallRows,
+                                        key = { rowIdx, _ -> "wall_row_${doubanCategoryId}_$rowIdx" }
+                                    ) { rowIdx, rowItems ->
+                                        val listItemIdx = if (hasHistoryRow) rowIdx + 1 else rowIdx
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (rowIdx == 0) {
+                                                TvSingleLineText(
+                                                    text = if (doubanCategoryId == "all") "近期热播" else doubanCategories.firstOrNull { it.typeId == doubanCategoryId }?.typeName ?: "影视推荐",
+                                                    color = Color(0xFF94A3B8),
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 20.dp)
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 20.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                rowItems.forEachIndexed { colIdx, item ->
+                                                    val homeKey = "${doubanCategoryId}_${item.vodId}"
+                                                    val cardFocusReq = remember(homeKey) { FocusRequester() }
+                                                    DisposableEffect(rowIdx, colIdx, cardFocusReq) {
+                                                        wallFocusRequesters[rowIdx to colIdx] = cardFocusReq
+                                                        onDispose {
+                                                            if (wallFocusRequesters[rowIdx to colIdx] === cardFocusReq) {
+                                                                wallFocusRequesters.remove(rowIdx to colIdx)
+                                                            }
+                                                        }
+                                                    }
+                                                    TvFocusCard(
+                                                        onClick = {
+                                                            isSearchPage = true
+                                                            searchQuery = item.vodName
+                                                            performSearch(item.vodName)
+                                                        },
+                                                        focusScale = 1.0f,
+                                                        focusRequester = cardFocusReq,
+                                                        onFocused = { lastFocusedHomeVodKeyRef[0] = homeKey },
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .onPreviewKeyEvent { ev ->
+                                                                if (ev.type == KeyEventType.KeyDown) {
+                                                                    when (ev.nativeKeyEvent.keyCode) {
+                                                                        android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                                            if (colIdx + 1 < rowItems.size) {
+                                                                                runCatching { wallFocusRequesters[rowIdx to (colIdx + 1)]?.requestFocus() }
+                                                                            }
+                                                                            return@onPreviewKeyEvent true
+                                                                        }
+                                                                        android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                                            if (colIdx > 0) {
+                                                                                runCatching { wallFocusRequesters[rowIdx to (colIdx - 1)]?.requestFocus() }
+                                                                            }
+                                                                            return@onPreviewKeyEvent true
+                                                                        }
+                                                                        android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                                                            if (rowIdx + 1 < wallRows.size) {
+                                                                                val nextRow = rowIdx + 1
+                                                                                val nextCol = colIdx.coerceAtMost(wallRows[nextRow].lastIndex)
+                                                                                val nextListIdx = if (hasHistoryRow) nextRow + 1 else nextRow
+                                                                                val isVis = homeListState.layoutInfo.visibleItemsInfo.any { it.index == nextListIdx }
+                                                                                if (isVis) {
+                                                                                    runCatching { wallFocusRequesters[nextRow to nextCol]?.requestFocus() }
+                                                                                } else {
+                                                                                    scope.launch {
+                                                                                        homeListState.animateScrollToItem(nextListIdx)
+                                                                                        kotlinx.coroutines.delay(30L)
+                                                                                        runCatching { wallFocusRequesters[nextRow to nextCol]?.requestFocus() }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                            return@onPreviewKeyEvent true
+                                                                        }
+                                                                        android.view.KeyEvent.KEYCODE_DPAD_UP -> {
+                                                                            if (rowIdx > 0) {
+                                                                                val prevRow = rowIdx - 1
+                                                                                val prevCol = colIdx.coerceAtMost(wallRows[prevRow].lastIndex)
+                                                                                val prevListIdx = if (hasHistoryRow) prevRow + 1 else prevRow
+                                                                                val isVis = homeListState.layoutInfo.visibleItemsInfo.any { it.index == prevListIdx }
+                                                                                if (isVis) {
+                                                                                    runCatching { wallFocusRequesters[prevRow to prevCol]?.requestFocus() }
+                                                                                } else {
+                                                                                    scope.launch {
+                                                                                        homeListState.animateScrollToItem(prevListIdx)
+                                                                                        kotlinx.coroutines.delay(30L)
+                                                                                        runCatching { wallFocusRequesters[prevRow to prevCol]?.requestFocus() }
+                                                                                    }
+                                                                                }
+                                                                                return@onPreviewKeyEvent true
+                                                                            } else if (hasHistoryRow) {
+                                                                                val targetH = colIdx.coerceAtMost(watchHistory.lastIndex)
+                                                                                scope.launch {
+                                                                                    homeListState.animateScrollToItem(0)
+                                                                                    kotlinx.coroutines.delay(30L)
+                                                                                    runCatching { historyFocusReqs[targetH]?.requestFocus() }
+                                                                                }
+                                                                                return@onPreviewKeyEvent true
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                                false
+                                                            }
+                                                    ) { isFocused ->
+                                                        Column {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .aspectRatio(0.80f)
+                                                            ) {
+                                                                TvBoxPosterImage(
+                                                                    url = item.vodPic,
+                                                                    contentDescription = item.vodName,
+                                                                    modifier = Modifier.fillMaxSize()
+                                                                )
+                                                                if (item.vodRemarks.isNotBlank()) {
+                                                                    Surface(
+                                                                        color = Color(0xA6334155),
+                                                                        shape = RoundedCornerShape(topStart = 8.dp),
+                                                                        modifier = Modifier.align(Alignment.BottomEnd)
+                                                                    ) {
+                                                                        TvSingleLineText(
+                                                                            text = item.vodRemarks,
+                                                                            color = Color.White,
+                                                                            fontSize = 11.5.sp,
+                                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
                                                             TvSingleLineText(
-                                                                text = item.vodRemarks,
-                                                                color = Color.White,
-                                                                fontSize = 12.sp,
-                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                                text = item.vodName,
+                                                                color = if (isFocused) Color.White else Color(0xFFE2E8F0),
+                                                                fontSize = 15.sp,
+                                                                fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
+                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                                                             )
                                                         }
                                                     }
                                                 }
-                                                TvSingleLineText(
-                                                    text = item.vodName,
-                                                    color = if (isFocused) Color.White else Color(0xFFE2E8F0),
-                                                    fontSize = 15.5.sp,
-                                                    fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
-                                                )
+                                                if (rowItems.size < 7) {
+                                                    repeat(7 - rowItems.size) {
+                                                        Spacer(Modifier.weight(1f))
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -3655,7 +3848,7 @@ fun TvBoxScreen(
                 }
             }
         }
-        if (selectedDetail == null && !isSearchPage && lanUrl.isNotBlank()) {
+        if (lanUrl.isNotBlank()) {
             TvFocusCard(
                 onClick = {
                     pendingRestoreFocus = topQrCardFocus
@@ -3665,14 +3858,14 @@ fun TvBoxScreen(
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 6.dp, end = 20.dp)
+                    .padding(top = 8.dp, end = 20.dp)
             ) { _ ->
                 topQrBmp?.let { bmp ->
                     Image(
                         bitmap = bmp.asImageBitmap(),
                         contentDescription = "手机扫码遥控推送",
                         modifier = Modifier
-                            .size(104.dp)
+                            .size(94.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color.White)
                             .padding(1.dp)
@@ -4091,6 +4284,7 @@ private fun TvBoxPlayerSection(
     isSniffing: Boolean,
     initialSeekMs: Long,
     title: String,
+    lanUrl: String = "",
     isFullscreen: Boolean,
     userPaused: Boolean = false,
     onUserPausedChange: (Boolean) -> Unit = {},
@@ -5021,6 +5215,7 @@ private fun TvBoxPlayerSection(
         if (isFullscreen && showControls) {
             TvFullscreenControlBar(
                 title = title,
+                lanUrl = lanUrl,
                 isPlaying = isPlaying,
                 progressProvider = { currentPosMs to durationMs },
                 danmakuEnabled = danmakuSettings.enabled,
