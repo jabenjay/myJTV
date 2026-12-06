@@ -712,7 +712,19 @@ fun TvBoxScreen(
             .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
         val swFlag = java.util.concurrent.atomic.AtomicBoolean(false)
-        val renderersFactory = androidx.media3.exoplayer.DefaultRenderersFactory(context)
+        val renderersFactory = object : androidx.media3.exoplayer.DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: android.content.Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): androidx.media3.exoplayer.audio.AudioSink {
+                return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                    .setAudioCapabilities(androidx.media3.exoplayer.audio.AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .build()
+            }
+        }
             .setEnableDecoderFallback(true)
             .setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
                 val all = androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT.getDecoderInfos(
@@ -737,6 +749,16 @@ fun TvBoxScreen(
             .apply {
                 tvBoxSoftwareDecoderFlags[this] = swFlag
                 setAudioAttributes(audioAttrs, true)
+                trackSelectionParameters = trackSelectionParameters
+                    .buildUpon()
+                    .setMaxAudioChannelCount(2)
+                    .setPreferredAudioMimeTypes(
+                        androidx.media3.common.MimeTypes.AUDIO_AAC,
+                        androidx.media3.common.MimeTypes.AUDIO_MPEG,
+                        androidx.media3.common.MimeTypes.AUDIO_OPUS,
+                        androidx.media3.common.MimeTypes.AUDIO_VORBIS
+                    )
+                    .build()
                 playWhenReady = true
                 setSeekParameters(SeekParameters.CLOSEST_SYNC)
             }
@@ -837,7 +859,19 @@ fun TvBoxScreen(
             .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
         val swFlag = java.util.concurrent.atomic.AtomicBoolean(false)
-        val renderersFactory = androidx.media3.exoplayer.DefaultRenderersFactory(context)
+        val renderersFactory = object : androidx.media3.exoplayer.DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: android.content.Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): androidx.media3.exoplayer.audio.AudioSink {
+                return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                    .setAudioCapabilities(androidx.media3.exoplayer.audio.AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .build()
+            }
+        }
             .setEnableDecoderFallback(true)
             .setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
                 val all = androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT.getDecoderInfos(
@@ -862,6 +896,16 @@ fun TvBoxScreen(
             .apply {
                 tvBoxSoftwareDecoderFlags[this] = swFlag
                 setAudioAttributes(audioAttrs, true)
+                trackSelectionParameters = trackSelectionParameters
+                    .buildUpon()
+                    .setMaxAudioChannelCount(2)
+                    .setPreferredAudioMimeTypes(
+                        androidx.media3.common.MimeTypes.AUDIO_AAC,
+                        androidx.media3.common.MimeTypes.AUDIO_MPEG,
+                        androidx.media3.common.MimeTypes.AUDIO_OPUS,
+                        androidx.media3.common.MimeTypes.AUDIO_VORBIS
+                    )
+                    .build()
                 playWhenReady = true
                 setSeekParameters(SeekParameters.CLOSEST_SYNC)
             }
@@ -3218,7 +3262,7 @@ fun TvBoxScreen(
                                     color = Color.White,
                                     fontSize = 17.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.widthIn(max = if (selectedDetail != null) 200.dp else 86.dp)
+                                    modifier = if (selectedDetail != null) Modifier.widthIn(max = 260.dp) else Modifier
                                 )
                                 if (selectedDetail == null) {
                                     Icon(
@@ -4881,7 +4925,18 @@ private fun TvBoxPlayerSection(
                     exoPlayer.playWhenReady = !userPaused
                     return
                 }
+                val isAudioTrackFailure = error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ||
+                    (error.message?.contains("AudioTrack", ignoreCase = true) == true) ||
+                    (error.cause?.message?.contains("AudioTrack", ignoreCase = true) == true)
                 isBuffering = false
+                if ((isLocalMedia || isAudioTrackFailure) && !useNativeMediaPlayer && streamUrl.isNotBlank()) {
+                    playerError = null
+                    nativePendingSeekMs = currentPosMs.coerceAtLeast(initialSeekMs)
+                    useNativeMediaPlayer = true
+                    latestOnNativeActivated()
+                    return
+                }
                 if (isLocalMedia && !useNativeMediaPlayer) {
                     playerError = null
                     nativePendingSeekMs = currentPosMs.coerceAtLeast(initialSeekMs)
@@ -4949,7 +5004,9 @@ private fun TvBoxPlayerSection(
                         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
                         .build()
                 )
-                mp.setDataSource(context, android.net.Uri.parse(streamUrl))
+                val hdrs = tvBoxActivePlayHeaders.get()
+                if (hdrs.isNotEmpty()) mp.setDataSource(context, android.net.Uri.parse(streamUrl), hdrs)
+                else mp.setDataSource(context, android.net.Uri.parse(streamUrl))
                 mp.setOnVideoSizeChangedListener { _, w, h ->
                     if (w > 0 && h > 0) {
                         nativeVideoWidth = w
