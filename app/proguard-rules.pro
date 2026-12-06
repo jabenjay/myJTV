@@ -18,3 +18,8 @@
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.jsoup.**
+
+-keep class com.google.zxing.** { *; }
+-dontwarn com.google.zxing.**
+-keep class androidx.preference.** { *; }
+-dontwarn androidx.preference.**

@@ -34,7 +34,11 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -80,6 +84,8 @@ fun TvFullscreenControlBar(
     onCycleSpeed: () -> Unit,
     onCycleAspect: () -> Unit,
     onOpenSkipSettings: () -> Unit,
+    onToggleShowClock: () -> Unit = {},
+    onToggleShowMiniProgress: () -> Unit = {},
     onOpenDownloadDialog: () -> Unit,
     lastFocusedControlKey: String = "play_pause",
     onControlFocusedKey: (String) -> Unit = {},
@@ -95,6 +101,8 @@ fun TvFullscreenControlBar(
             "speed" to FocusRequester(),
             "aspect" to FocusRequester(),
             "skip" to FocusRequester(),
+            "clock" to FocusRequester(),
+            "mini_progress" to FocusRequester(),
             "play_pause" to FocusRequester(),
             "next_ep" to FocusRequester(),
             "source" to FocusRequester(),
@@ -184,8 +192,9 @@ fun TvFullscreenControlBar(
                 .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 上排（按上键落在此排）：搜弹幕 / 弹幕开关 / 弹幕样式 / 倍速 / 画面比例 / 片头片尾
+            // 上排（按上键落在此排）：搜弹幕 / 弹幕开关 / 弹幕样式 / 倍速 / 画面比例 / 片头片尾 / 显示时间 / 显示小进度
             Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -237,6 +246,22 @@ fun TvFullscreenControlBar(
                     focusRequester = focusMap["skip"],
                     onFocused = { onControlFocusedKey("skip"); onAnyControlFocused() },
                     onClick = onOpenSkipSettings
+                )
+                TvActionButton(
+                    text = "显示时间",
+                    icon = Icons.Rounded.Schedule,
+                    selected = playerPrefs.showClockOverlay,
+                    focusRequester = focusMap["clock"],
+                    onFocused = { onControlFocusedKey("clock"); onAnyControlFocused() },
+                    onClick = { onAnyControlFocused(); onToggleShowClock() }
+                )
+                TvActionButton(
+                    text = "显示小进度",
+                    icon = Icons.Rounded.Timer,
+                    selected = playerPrefs.showMiniProgressOverlay,
+                    focusRequester = focusMap["mini_progress"],
+                    onFocused = { onControlFocusedKey("mini_progress"); onAnyControlFocused() },
+                    onClick = { onAnyControlFocused(); onToggleShowMiniProgress() }
                 )
             }
 

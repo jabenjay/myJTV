@@ -1457,17 +1457,23 @@ fun TvBoxScreen(
             ?: knownSitesByKey[detail.item.siteKey]
             ?: activeSite
         tvBoxActivePlayHeaders.set(emptyMap())
+        var isResolvingSpiderPlay = false
         if (detail.item.siteKey == "__local__" || isDirectMediaUrl(rawUrl)) {
             sniffingWebUrl = null
             resolvedStreamUrl = if (rawUrl.startsWith("/")) android.net.Uri.fromFile(java.io.File(rawUrl)).toString() else rawUrl
         } else if (curPlaySite != null && curPlaySite.isSpiderPlugin && !curPlaySite.isHttpDirectSupported) {
+            isResolvingSpiderPlay = true
             sharedExoPlayer.stop()
             sharedExoPlayer.clearMediaItems()
             resolvedStreamUrl = ""
             sniffingWebUrl = null
             val lineFlag = lines[safeLine].flag
             scope.launch {
-                val spRes = repo.resolveSpiderPlayResult(curPlaySite, lineFlag, rawUrl)
+                val spRes = try {
+                    repo.resolveSpiderPlayResult(curPlaySite, lineFlag, rawUrl)
+                } finally {
+                    isResolvingSpiderPlay = false
+                }
                 if (activePlaybackToken == token) {
                     if (spRes != null && spRes.first.isNotBlank()) {
                         tvBoxActivePlayHeaders.set(spRes.second)
@@ -1496,6 +1502,13 @@ fun TvBoxScreen(
         if (detail.item.siteKey == "__local__") {
             failoverJob = null
         } else failoverJob = scope.launch {
+            // 若插件正在等待网盘扫码/解析，额外宽限等待不中途强切
+            var spiderWaitSteps = 0
+            while (isResolvingSpiderPlay && spiderWaitSteps < 150) {
+                kotlinx.coroutines.delay(500L)
+                spiderWaitSteps++
+                if (activePlaybackToken != token || selectedDetail == null || userPaused) return@launch
+            }
             // 未加载出影片时长时 15s 触发换源；若已明确报错（如 403/404）则在 1.5s 后立即自动换源
             for (step in 0 until 30) {
                 kotlinx.coroutines.delay(500L)
@@ -2727,6 +2740,10 @@ fun TvBoxScreen(
                     },
                     suppressRootFocus = showFullscreenEpisodePicker || showFullscreenSourcePicker,
                     playerPrefs = playerPrefs,
+                    onUpdatePlayerPrefs = { updated ->
+                        playerPrefs = updated
+                        TvBoxPlayerPreferences.saveForShow(context, d.item.vodName, updated)
+                    },
                     onOpenSkipSettings = { showSkipSettingsDialog = true },
                     onNextEpisode = {
                         val eps = d.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
@@ -4533,6 +4550,7 @@ private fun TvBoxPlayerSection(
     onNextEpisode: () -> Unit,
     suppressRootFocus: Boolean = false,
     playerPrefs: TvPlayerPrefsState = TvPlayerPrefsState(),
+    onUpdatePlayerPrefs: (TvPlayerPrefsState) -> Unit = {},
     onOpenSkipSettings: () -> Unit = {},
     onPositionUpdate: (Long) -> Unit,
     modifier: Modifier = Modifier
@@ -5228,6 +5246,57 @@ private fun TvBoxPlayerSection(
             )
         }
 
+        if (isFullscreen && playerPrefs.showClockOverlay) {
+            var clockText by remember {
+                mutableStateOf(java.text.SimpleDateFormat("HH:mm", Locale.getDefault()).format(java.util.Date()))
+            }
+            LaunchedEffect(Unit) {
+                while (true) {
+                    clockText = java.text.SimpleDateFormat("HH:mm", Locale.getDefault()).format(java.util.Date())
+                    kotlinx.coroutines.delay(15_000L)
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = Color.Black.copy(alpha = 0.56f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(
+                        top = 18.dp,
+                        end = if (showControls && lanUrl.isNotBlank()) 128.dp else 24.dp
+                    )
+            ) {
+                TvSingleLineText(
+                    text = clockText,
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                )
+            }
+        }
+
+        if (isFullscreen && playerPrefs.showMiniProgressOverlay && (durationMs > 0L || currentPosMs > 0L)) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = Color.Black.copy(alpha = 0.56f),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(
+                        start = 24.dp,
+                        top = if (showControls) 76.dp else 18.dp
+                    )
+            ) {
+                TvSingleLineText(
+                    text = "${formatMs(currentPosMs)} / ${formatMs(durationMs)}",
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                )
+            }
+        }
+
         if (isSniffing || (streamUrl.isBlank() && playerError == null)) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -5482,6 +5551,14 @@ private fun TvBoxPlayerSection(
                 onCycleAspect = {
                     controlTick++
                     fillZoomMode = !fillZoomMode
+                },
+                onToggleShowClock = {
+                    controlTick++
+                    onUpdatePlayerPrefs(playerPrefs.copy(showClockOverlay = !playerPrefs.showClockOverlay))
+                },
+                onToggleShowMiniProgress = {
+                    controlTick++
+                    onUpdatePlayerPrefs(playerPrefs.copy(showMiniProgressOverlay = !playerPrefs.showMiniProgressOverlay))
                 },
                 onOpenSkipSettings = {
                     showControls = false
@@ -5785,6 +5862,40 @@ private fun TvBoxPlayerSection(
                     }
                 }
             }
+        } else if (!isFullscreen) {
+            if (!isSniffing && streamUrl.isNotBlank() && isBuffering && !isPlaying && !userPaused && playerError == null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.52f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+            if (durationMs > 0L || currentPosMs > 0L) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color.Black.copy(alpha = 0.62f),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(10.dp)
+                ) {
+                    TvSingleLineText(
+                        text = "${formatMs(currentPosMs)} / ${formatMs(durationMs)}",
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -5960,7 +6071,7 @@ fun TvBoxDanmakuOverlay(
                 }
                 else -> {
                     val v = (canvasWidthPx + tw + 32f) / scrollDuration
-                    val tailClearT = c.timeSec + (tw + 18f) / v
+                    val tailClearT = c.timeSec + (tw + 42f) / v
                     val exitT = c.timeSec + scrollDuration
                     var chosen = -1
                     if (settings.preventOverlap) {
@@ -5999,7 +6110,7 @@ fun TvBoxDanmakuOverlay(
     ) {
         if (size.width <= 0f || size.height <= 0f || comments.isEmpty()) return@Canvas
         val curSec = smoothPosMs / 1000f + settings.offsetSec
-        val effectiveMaxCount = if (settings.maxCount > 0) settings.maxCount else (maxTracks * 3).coerceIn(12, 48)
+        val effectiveMaxCount = if (settings.maxCount > 0) settings.maxCount else (maxTracks * 6).coerceIn(48, 120)
 
         val minT = curSec - maxOf(scrollDuration, fixedDuration)
         var l = 0
@@ -6040,7 +6151,7 @@ fun TvBoxDanmakuOverlay(
                 if (i !in activeIndices && i in assignedTracks.indices && assignedTracks[i] >= 0) {
                     val c = comments[i]
                     val isFixed = (c.mode == 4 || c.mode == 5)
-                    val entryWindow = if (isFixed) 0.8f else 0.45f
+                    val entryWindow = if (isFixed) 1.0f else 1.2f
                     val age = curSec - c.timeSec
                     if (age in 0f..entryWindow) {
                         activeIndices.add(i)

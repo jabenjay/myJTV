@@ -8,7 +8,9 @@ data class TvPlayerPrefsState(
     val skipOutroSec: Int = 0,
     val autoPlayNext: Boolean = true,
     val aspectModeIndex: Int = 0,
-    val preferSoftwareDecoder: Boolean = false
+    val preferSoftwareDecoder: Boolean = false,
+    val showClockOverlay: Boolean = false,
+    val showMiniProgressOverlay: Boolean = false
 )
 
 object TvBoxPlayerPreferences {
@@ -16,6 +18,8 @@ object TvBoxPlayerPreferences {
     private const val KEY_AUTO_NEXT = "auto_play_next"
     private const val KEY_ASPECT_MODE = "aspect_mode_index"
     private const val KEY_PREFER_SW = "prefer_sw_decoder"
+    private const val KEY_SHOW_CLOCK = "show_clock_overlay"
+    private const val KEY_SHOW_MINI_PROGRESS = "show_mini_progress_overlay"
 
     private fun showKeySuffix(vodName: String): String {
         val clean = vodName.trim()
@@ -37,7 +41,9 @@ object TvBoxPlayerPreferences {
             skipOutroSec = outro,
             autoPlayNext = p.getBoolean(KEY_AUTO_NEXT, true),
             aspectModeIndex = p.getInt(KEY_ASPECT_MODE, 0).coerceIn(0, 4),
-            preferSoftwareDecoder = p.getBoolean(KEY_PREFER_SW, false)
+            preferSoftwareDecoder = p.getBoolean(KEY_PREFER_SW, false),
+            showClockOverlay = p.getBoolean(KEY_SHOW_CLOCK, false),
+            showMiniProgressOverlay = p.getBoolean(KEY_SHOW_MINI_PROGRESS, false)
         )
     }
 
@@ -49,6 +55,8 @@ object TvBoxPlayerPreferences {
             .putBoolean(KEY_AUTO_NEXT, state.autoPlayNext)
             .putInt(KEY_ASPECT_MODE, state.aspectModeIndex.coerceIn(0, 4))
             .putBoolean(KEY_PREFER_SW, state.preferSoftwareDecoder)
+            .putBoolean(KEY_SHOW_CLOCK, state.showClockOverlay)
+            .putBoolean(KEY_SHOW_MINI_PROGRESS, state.showMiniProgressOverlay)
         if (vodName.isNotBlank()) {
             val suffix = showKeySuffix(vodName)
             editor.putInt("skip_intro_$suffix", state.skipIntroSec.coerceIn(0, 300))

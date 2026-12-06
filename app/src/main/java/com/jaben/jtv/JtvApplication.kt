@@ -13,6 +13,17 @@ class JtvApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         AppLogManager.init(this)
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            val isMain = thread == android.os.Looper.getMainLooper().thread
+            val sw = java.io.StringWriter().also { throwable.printStackTrace(java.io.PrintWriter(it)) }.toString()
+            val fromSpider = sw.contains("com.github.catvod.") || sw.contains("tvbox_spiders")
+            if (!isMain && fromSpider && throwable !is OutOfMemoryError) {
+                runCatching { AppLogManager.log("SPIDER-THREAD-ERR", "${thread.name}: ${throwable.javaClass.simpleName}: ${throwable.message}") }
+            } else {
+                prevHandler?.uncaughtException(thread, throwable)
+            }
+        }
         AppCacheCleaner.scheduleAutoCleanup(this)
         LanPushServer.start(this)
     }
