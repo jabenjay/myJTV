@@ -1785,9 +1785,6 @@ fun TvBoxScreen(
     var activeSearchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     fun openVodItem(item: VodItem, resumeLine: Int = 0, resumeEp: Int = 0, resumePosMs: Long = 0L) {
         val openToken = ++detailLoadToken
-        activeSearchJob?.cancel()
-        isSearching = false
-        isProbingMetrics = false
         failoverJob?.cancel()
         activePlaybackToken++
         runCatching {
