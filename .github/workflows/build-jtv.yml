@@ -245,7 +245,7 @@ jobs:
           MAJOR=$(printf '%s' "$CUR_VER" | cut -d. -f1)
           MINOR=$(printf '%s' "$CUR_VER" | cut -d. -f2)
           PATCH=$(printf '%s' "$CUR_VER" | cut -d. -f3)
-          NEXT_VER="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          export NEXT_VER="${MAJOR}.${MINOR}.$((PATCH + 1))"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           python3 - << 'PYEOF'
