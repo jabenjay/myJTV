@@ -829,11 +829,11 @@ fun TvSearchPane(
                     val spScope = rememberCoroutineScope()
                     val spFocusRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(7),
+                        columns = GridCells.Fixed(6),
                         state = searchGridState,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         itemsIndexed(
@@ -859,7 +859,7 @@ fun TvSearchPane(
                                 modifier = Modifier.onPreviewKeyEvent { ev ->
                                     if (ev.type == KeyEventType.KeyDown) {
                                         val code = ev.nativeKeyEvent.keyCode
-                                        val cols = 7
+                                        val cols = 6
                                         val col = idx % cols
                                         if (code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) {
                                             if (col < cols - 1 && idx + 1 < filteredResults.size) {
@@ -1140,7 +1140,7 @@ private fun TvSearchResultCard(
             TvSingleLineText(
                 text = item.vodName,
                 color = if (isFocused) Color.White else Color(0xFFE2E8F0),
-                fontSize = 14.sp,
+                fontSize = 15.5.sp,
                 fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
             )

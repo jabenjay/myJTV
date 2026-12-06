@@ -3659,7 +3659,7 @@ fun TvBoxScreen(
                             }
 
                             val displayWallItems = doubanWallItems.ifEmpty { vodItems }
-                            val wallRows = remember(displayWallItems) { displayWallItems.chunked(7) }
+                            val wallRows = remember(displayWallItems) { displayWallItems.chunked(6) }
                             val homeListState = rememberLazyListState()
                             val historyRowState = rememberLazyListState()
                             val hasHistoryRow = doubanCategoryId == "all" && watchHistory.isNotEmpty()
@@ -3772,11 +3772,11 @@ fun TvBoxScreen(
                                                     modifier = Modifier.padding(horizontal = 20.dp)
                                                 )
                                                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                                                    val cardW = ((maxWidth - 40.dp - 12.dp * 6) / 7f).coerceAtLeast(80.dp)
+                                                    val cardW = ((maxWidth - 40.dp - 14.dp * 5) / 6f).coerceAtLeast(96.dp)
                                                     LazyRow(
                                                         state = historyRowState,
                                                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
-                                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                                                     ) {
                                                         itemsIndexed(
                                                             items = watchHistory,
@@ -3852,7 +3852,7 @@ fun TvBoxScreen(
                                                                                 }
                                                                                 android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
                                                                                     if (wallRows.isNotEmpty()) {
-                                                                                        val targetCol = (hIdx % 7).coerceAtMost(wallRows[0].lastIndex)
+                                                                                        val targetCol = (hIdx % 6).coerceAtMost(wallRows[0].lastIndex)
                                                                                         val targetReq = wallFocusRequesters[0 to targetCol]
                                                                                         if (targetReq != null) {
                                                                                             runCatching { targetReq.requestFocus() }
@@ -3900,7 +3900,7 @@ fun TvBoxScreen(
                                                                     TvSingleLineText(
                                                                         text = h.vodName,
                                                                         color = if (isFocused) Color.White else Color(0xFFE2E8F0),
-                                                                        fontSize = 15.sp,
+                                                                        fontSize = 16.sp,
                                                                         fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
                                                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                                                                     )
@@ -3932,7 +3932,7 @@ fun TvBoxScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .padding(horizontal = 20.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(14.dp)
                                             ) {
                                                 rowItems.forEachIndexed { colIdx, item ->
                                                     val homeKey = "${doubanCategoryId}_${item.vodId}"
@@ -4060,15 +4060,15 @@ fun TvBoxScreen(
                                                             TvSingleLineText(
                                                                 text = item.vodName,
                                                                 color = if (isFocused) Color.White else Color(0xFFE2E8F0),
-                                                                fontSize = 15.sp,
+                                                                fontSize = 16.sp,
                                                                 fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
                                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                                                             )
                                                         }
                                                     }
                                                 }
-                                                if (rowItems.size < 7) {
-                                                    repeat(7 - rowItems.size) {
+                                                if (rowItems.size < 6) {
+                                                    repeat(6 - rowItems.size) {
                                                         Spacer(Modifier.weight(1f))
                                                     }
                                                 }
