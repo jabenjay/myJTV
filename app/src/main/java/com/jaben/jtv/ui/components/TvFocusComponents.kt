@@ -88,11 +88,7 @@ fun TvFocusCard(
     content: @Composable BoxScope.(isFocused: Boolean) -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused && enabled) focusScale else 1f,
-        animationSpec = tween(durationMillis = 140),
-        label = "tv_focus_scale"
-    )
+    val scale = if (isFocused && enabled) focusScale else 1f
     val bg = when {
         isFocused -> focusedContainerColor
         selected -> selectedContainerColor

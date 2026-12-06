@@ -260,6 +260,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
@@ -267,8 +268,9 @@ import java.net.URLEncoder
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val tvBoxImageCache = object : android.util.LruCache<String, Bitmap>(64) {}
-private val tvBoxTitlePosterCache = object : android.util.LruCache<String, Bitmap>(48) {}
+private val tvBoxImageCache = object : android.util.LruCache<String, Bitmap>(120) {}
+private val tvBoxTitlePosterCache = object : android.util.LruCache<String, Bitmap>(80) {}
+private val tvBoxPosterFetchSem = kotlinx.coroutines.sync.Semaphore(6)
 private val tvBoxScrapedUrlCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
 private fun cleanPosterQueryTitle(raw: String?): String {
@@ -303,15 +305,26 @@ private fun scrapePosterUrlMultiChannel(title: String): String? {
         }
     }.getOrNull()
 
+    fun normMatch(s: String): String = s.lowercase(Locale.ROOT).replace(Regex("[\\s\\p{P}·：:]+"), "")
+    val coreNorm = normMatch(baseNoSeason.ifBlank { clean })
+    fun titleMatches(candidateTitle: String): Boolean {
+        val cNorm = normMatch(candidateTitle)
+        if (cNorm.isEmpty() || coreNorm.isEmpty()) return false
+        return cNorm.contains(coreNorm) || (cNorm.length >= 2 && coreNorm.contains(cNorm))
+    }
+
+    // 1. 优先全量尝试豆瓣影视建议（先精确季名，再主片名，避免被其他渠道错配）
     for (q in queries) {
         val enc = java.net.URLEncoder.encode(q, "UTF-8")
-        // 1. 豆瓣影视建议
         val dbRaw = httpText("https://movie.douban.com/j/subject_suggest?q=$enc", "https://movie.douban.com/")
         if (!dbRaw.isNullOrBlank()) {
             val dbUrl = runCatching {
                 val arr = org.json.JSONArray(dbRaw)
                 (0 until arr.length()).firstNotNullOfOrNull { idx ->
-                    arr.optJSONObject(idx)?.optString("img")?.trim()?.takeIf { it.startsWith("http") }
+                    val item = arr.optJSONObject(idx) ?: return@firstNotNullOfOrNull null
+                    val itemTitle = item.optString("title")
+                    if (!titleMatches(itemTitle)) return@firstNotNullOfOrNull null
+                    item.optString("img").trim().takeIf { it.startsWith("http") }
                 }
             }.getOrNull()
             if (!dbUrl.isNullOrBlank()) {
@@ -319,16 +332,23 @@ private fun scrapePosterUrlMultiChannel(title: String): String? {
                 return dbUrl
             }
         }
+    }
 
-        // 2. Bangumi 番剧/动漫库
-        val bgmRaw = httpText("https://api.bgm.tv/search/subject/$enc?type=2&responseGroup=medium&max_results=5")
+    // 2. Bangumi 番剧/动漫库（严格校验片名匹配，防止返回无关动漫海报）
+    for (q in queries) {
+        val enc = java.net.URLEncoder.encode(q, "UTF-8")
+        val bgmRaw = httpText("https://api.bgm.tv/search/subject/$enc?type=2&responseGroup=medium&max_results=8")
         if (!bgmRaw.isNullOrBlank()) {
             val bgmUrl = runCatching {
                 val obj = org.json.JSONObject(bgmRaw)
                 val list = obj.optJSONArray("list")
                 if (list != null && list.length() > 0) {
                     (0 until list.length()).firstNotNullOfOrNull { idx ->
-                        val imgs = list.optJSONObject(idx)?.optJSONObject("images")
+                        val subj = list.optJSONObject(idx) ?: return@firstNotNullOfOrNull null
+                        val nCn = subj.optString("name_cn")
+                        val nOrig = subj.optString("name")
+                        if (!titleMatches(nCn) && !titleMatches(nOrig)) return@firstNotNullOfOrNull null
+                        val imgs = subj.optJSONObject("images")
                         (imgs?.optString("large")?.takeIf { it.startsWith("http") }
                             ?: imgs?.optString("common")?.takeIf { it.startsWith("http") }
                             ?: imgs?.optString("medium")?.takeIf { it.startsWith("http") })
@@ -340,8 +360,10 @@ private fun scrapePosterUrlMultiChannel(title: String): String? {
                 return bgmUrl
             }
         }
+    }
 
-        // 3. Bing 图片海报兜底
+    // 3. Bing 图片海报兜底
+    for (q in queries) {
         val bingEnc = java.net.URLEncoder.encode("$q 海报", "UTF-8")
         val bingHtml = httpText("https://cn.bing.com/images/search?q=$bingEnc&first=1", "https://cn.bing.com/")
         if (!bingHtml.isNullOrBlank()) {
@@ -375,6 +397,7 @@ private fun TvBoxPosterImage(
     LaunchedEffect(cacheKey, cleanTitle) {
         if (bmp == null) {
             val loaded = withContext(Dispatchers.IO) {
+                tvBoxPosterFetchSem.withPermit {
                 fun fetchBmp(raw: String): android.graphics.Bitmap? {
                     var clean = raw.trim()
                     if (clean.isBlank()) return null
@@ -402,7 +425,7 @@ private fun TvBoxPosterImage(
                                         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
                                         var sample = 1
-                                        while (bounds.outWidth / sample > 360 || bounds.outHeight / sample > 540) {
+                                        while (bounds.outWidth / sample > 260 || bounds.outHeight / sample > 390) {
                                             sample *= 2
                                         }
                                         val opts = BitmapFactory.Options().apply {
@@ -431,6 +454,7 @@ private fun TvBoxPosterImage(
                     }
                 }
                 img
+                }
             }
             if (loaded != null) {
                 if (cacheKey.isNotBlank()) tvBoxImageCache.put(cacheKey, loaded)
@@ -3056,7 +3080,7 @@ fun TvBoxScreen(
                                     ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&
                                     selectedDetail == null && !isSearchPage
                                 ) {
-                                    focusCategoryButton("all")
+                                    focusCategoryButton(doubanCategoryId)
                                     true
                                 } else false
                             }
@@ -3160,7 +3184,7 @@ fun TvBoxScreen(
                                     ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&
                                     selectedDetail == null && !isSearchPage
                                 ) {
-                                    focusCategoryButton("all")
+                                    focusCategoryButton(doubanCategoryId)
                                     true
                                 } else false
                             }
@@ -3180,7 +3204,7 @@ fun TvBoxScreen(
                                     ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&
                                     selectedDetail == null && !isSearchPage
                                 ) {
-                                    focusCategoryButton("all")
+                                    focusCategoryButton(doubanCategoryId)
                                     true
                                 } else false
                             }
@@ -3204,7 +3228,7 @@ fun TvBoxScreen(
                                 ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&
                                 selectedDetail == null && !isSearchPage
                             ) {
-                                focusCategoryButton("all")
+                                focusCategoryButton(doubanCategoryId)
                                 true
                             } else false
                         }
@@ -3223,7 +3247,7 @@ fun TvBoxScreen(
                                 ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&
                                 selectedDetail == null && !isSearchPage
                             ) {
-                                focusCategoryButton("all")
+                                focusCategoryButton(doubanCategoryId)
                                 true
                             } else false
                         }
@@ -3778,22 +3802,12 @@ fun TvBoxScreen(
                                                                                 android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
                                                                                     if (wallRows.isNotEmpty()) {
                                                                                         val targetCol = (hIdx % 7).coerceAtMost(wallRows[0].lastIndex)
-                                                                                        val layout = homeListState.layoutInfo
-                                                                                        val itemInfo = layout.visibleItemsInfo.firstOrNull { it.index == 1 }
-                                                                                        val vpStart = layout.viewportStartOffset
-                                                                                        val vpEnd = layout.viewportEndOffset
-                                                                                        if (itemInfo != null && itemInfo.offset >= vpStart && (itemInfo.offset + itemInfo.size) <= vpEnd) {
-                                                                                            runCatching { wallFocusRequesters[0 to targetCol]?.requestFocus() }
+                                                                                        val targetReq = wallFocusRequesters[0 to targetCol]
+                                                                                        if (targetReq != null) {
+                                                                                            runCatching { targetReq.requestFocus() }
                                                                                         } else {
                                                                                             scope.launch {
-                                                                                                if (itemInfo != null) {
-                                                                                                    val delta = (itemInfo.offset + itemInfo.size + 24 - vpEnd).toFloat()
-                                                                                                    if (delta > 0f) {
-                                                                                                        homeListState.animateScrollBy(delta, tween(170, easing = FastOutSlowInEasing))
-                                                                                                    }
-                                                                                                } else {
-                                                                                                    homeListState.animateScrollBy(280f, tween(170, easing = FastOutSlowInEasing))
-                                                                                                }
+                                                                                                homeListState.scrollToItem(1)
                                                                                                 kotlinx.coroutines.delay(16L)
                                                                                                 runCatching { wallFocusRequesters[0 to targetCol]?.requestFocus() }
                                                                                             }
@@ -3914,24 +3928,12 @@ fun TvBoxScreen(
                                                                                 val nextRow = rowIdx + 1
                                                                                 val nextCol = colIdx.coerceAtMost(wallRows[nextRow].lastIndex)
                                                                                 val nextListIdx = if (hasHistoryRow) nextRow + 1 else nextRow
-                                                                                val layout = homeListState.layoutInfo
-                                                                                val itemInfo = layout.visibleItemsInfo.firstOrNull { it.index == nextListIdx }
-                                                                                val vpStart = layout.viewportStartOffset
-                                                                                val vpEnd = layout.viewportEndOffset
-                                                                                if (itemInfo != null && itemInfo.offset >= vpStart && (itemInfo.offset + itemInfo.size) <= vpEnd) {
-                                                                                    runCatching { wallFocusRequesters[nextRow to nextCol]?.requestFocus() }
+                                                                                val targetReq = wallFocusRequesters[nextRow to nextCol]
+                                                                                if (targetReq != null) {
+                                                                                    runCatching { targetReq.requestFocus() }
                                                                                 } else {
                                                                                     scope.launch {
-                                                                                        if (itemInfo != null) {
-                                                                                            val delta = (itemInfo.offset + itemInfo.size + 24 - vpEnd).toFloat()
-                                                                                            if (delta > 0f) {
-                                                                                                homeListState.animateScrollBy(delta, tween(170, easing = FastOutSlowInEasing))
-                                                                                            }
-                                                                                        } else {
-                                                                                            val curInfo = layout.visibleItemsInfo.firstOrNull { it.index == listItemIdx }
-                                                                                            val step = (curInfo?.size ?: 260) + 24
-                                                                                            homeListState.animateScrollBy(step.toFloat(), tween(170, easing = FastOutSlowInEasing))
-                                                                                        }
+                                                                                        homeListState.scrollToItem(nextListIdx)
                                                                                         kotlinx.coroutines.delay(16L)
                                                                                         runCatching { wallFocusRequesters[nextRow to nextCol]?.requestFocus() }
                                                                                     }
@@ -3944,24 +3946,12 @@ fun TvBoxScreen(
                                                                                 val prevRow = rowIdx - 1
                                                                                 val prevCol = colIdx.coerceAtMost(wallRows[prevRow].lastIndex)
                                                                                 val prevListIdx = if (hasHistoryRow) prevRow + 1 else prevRow
-                                                                                val layout = homeListState.layoutInfo
-                                                                                val itemInfo = layout.visibleItemsInfo.firstOrNull { it.index == prevListIdx }
-                                                                                val vpStart = layout.viewportStartOffset
-                                                                                val vpEnd = layout.viewportEndOffset
-                                                                                if (itemInfo != null && itemInfo.offset >= vpStart && (itemInfo.offset + itemInfo.size) <= vpEnd) {
-                                                                                    runCatching { wallFocusRequesters[prevRow to prevCol]?.requestFocus() }
+                                                                                val targetReq = wallFocusRequesters[prevRow to prevCol]
+                                                                                if (targetReq != null) {
+                                                                                    runCatching { targetReq.requestFocus() }
                                                                                 } else {
                                                                                     scope.launch {
-                                                                                        if (itemInfo != null) {
-                                                                                            val delta = (itemInfo.offset - 24 - vpStart).toFloat()
-                                                                                            if (delta < 0f) {
-                                                                                                homeListState.animateScrollBy(delta, tween(170, easing = FastOutSlowInEasing))
-                                                                                            }
-                                                                                        } else {
-                                                                                            val curInfo = layout.visibleItemsInfo.firstOrNull { it.index == listItemIdx }
-                                                                                            val step = -((curInfo?.size ?: 260) + 24)
-                                                                                            homeListState.animateScrollBy(step.toFloat(), tween(170, easing = FastOutSlowInEasing))
-                                                                                        }
+                                                                                        homeListState.scrollToItem(prevListIdx)
                                                                                         kotlinx.coroutines.delay(16L)
                                                                                         runCatching { wallFocusRequesters[prevRow to prevCol]?.requestFocus() }
                                                                                     }
@@ -3969,22 +3959,12 @@ fun TvBoxScreen(
                                                                                 return@onPreviewKeyEvent true
                                                                             } else if (hasHistoryRow) {
                                                                                 val targetH = colIdx.coerceAtMost(watchHistory.lastIndex)
-                                                                                val layout = homeListState.layoutInfo
-                                                                                val itemInfo = layout.visibleItemsInfo.firstOrNull { it.index == 0 }
-                                                                                val vpStart = layout.viewportStartOffset
-                                                                                val vpEnd = layout.viewportEndOffset
-                                                                                if (itemInfo != null && itemInfo.offset >= vpStart && (itemInfo.offset + itemInfo.size) <= vpEnd) {
-                                                                                    runCatching { historyFocusReqs[targetH]?.requestFocus() }
+                                                                                val targetReq = historyFocusReqs[targetH]
+                                                                                if (targetReq != null) {
+                                                                                    runCatching { targetReq.requestFocus() }
                                                                                 } else {
                                                                                     scope.launch {
-                                                                                        if (itemInfo != null) {
-                                                                                            val delta = (itemInfo.offset - 24 - vpStart).toFloat()
-                                                                                            if (delta < 0f) {
-                                                                                                homeListState.animateScrollBy(delta, tween(170, easing = FastOutSlowInEasing))
-                                                                                            }
-                                                                                        } else {
-                                                                                            homeListState.animateScrollBy(-280f, tween(170, easing = FastOutSlowInEasing))
-                                                                                        }
+                                                                                        homeListState.scrollToItem(0)
                                                                                         kotlinx.coroutines.delay(16L)
                                                                                         runCatching { historyFocusReqs[targetH]?.requestFocus() }
                                                                                     }
@@ -4068,7 +4048,7 @@ fun TvBoxScreen(
                             (ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT ||
                                 ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN)
                         ) {
-                            focusCategoryButton("all")
+                            focusCategoryButton(doubanCategoryId)
                             true
                         } else false
                     }
@@ -5002,26 +4982,31 @@ private fun TvBoxPlayerSection(
 
     var introSkippedForUrl by remember(streamUrl) { mutableStateOf(false) }
     var outroTriggeredForUrl by remember(streamUrl) { mutableStateOf(false) }
-    LaunchedEffect(streamUrl, currentPosMs, durationMs, playerPrefs.skipIntroSec, playerPrefs.skipOutroSec, playerPrefs.autoPlayNext, isPlaying) {
+    LaunchedEffect(streamUrl, durationMs, playerPrefs.skipIntroSec, playerPrefs.skipOutroSec, playerPrefs.autoPlayNext, isPlaying) {
         if (streamUrl.isBlank()) return@LaunchedEffect
-        if (!introSkippedForUrl && playerPrefs.skipIntroSec > 0 && initialSeekMs == 0L && durationMs > (playerPrefs.skipIntroSec * 1000L + 15_000L)) {
-            introSkippedForUrl = true
-            val target = playerPrefs.skipIntroSec * 1000L
-            if (currentPosMs < target) {
-                doSeekTo(target)
-                centerToastText = "已跳过片头 ${playerPrefs.skipIntroSec}s"
-                centerToastTick++
+        while (true) {
+            if (!introSkippedForUrl && playerPrefs.skipIntroSec > 0 && initialSeekMs == 0L && durationMs > (playerPrefs.skipIntroSec * 1000L + 15_000L)) {
+                introSkippedForUrl = true
+                val target = playerPrefs.skipIntroSec * 1000L
+                if (currentPosMs < target) {
+                    doSeekTo(target)
+                    centerToastText = "已跳过片头 ${playerPrefs.skipIntroSec}s"
+                    centerToastTick++
+                }
             }
-        }
-        if (!outroTriggeredForUrl && playerPrefs.autoPlayNext && durationMs > 30_000L) {
-            val remaining = durationMs - currentPosMs
-            val outroThreshold = if (playerPrefs.skipOutroSec > 0) playerPrefs.skipOutroSec * 1000L else 1_200L
-            if (currentPosMs > 15_000L && remaining in 0L..outroThreshold) {
-                outroTriggeredForUrl = true
-                centerToastText = "即将自动播放下一集"
-                centerToastTick++
-                onNextEpisode()
+            if (!outroTriggeredForUrl && playerPrefs.autoPlayNext && durationMs > 30_000L) {
+                val remaining = durationMs - currentPosMs
+                val outroThreshold = if (playerPrefs.skipOutroSec > 0) playerPrefs.skipOutroSec * 1000L else 1_200L
+                if (currentPosMs > 15_000L && remaining in 0L..outroThreshold) {
+                    outroTriggeredForUrl = true
+                    centerToastText = "即将自动播放下一集"
+                    centerToastTick++
+                    onNextEpisode()
+                    break
+                }
             }
+            if (!isPlaying) break
+            kotlinx.coroutines.delay(500L)
         }
     }
 

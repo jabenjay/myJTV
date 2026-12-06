@@ -1133,7 +1133,7 @@ class TvBoxRepository(context: Context) {
                 if (part.isNotEmpty()) {
                     collected.addAll(part)
                     val now = System.currentTimeMillis()
-                    if (onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 200L)) {
+                    if (onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 450L)) {
                         lastEmitAt = now
                         onPartialResults.invoke(collected.toList())
                     }
@@ -1561,9 +1561,27 @@ class TvBoxRepository(context: Context) {
             if (merged.isNotEmpty()) doubanHotCache[category] = merged
             return@withContext merged
         }
+        suspend fun fetchChinaHotAndNew(tags: String): List<VodItem> = coroutineScope {
+            val hotDef = async { fetchDoubanNewSearchSubjects(tags, "U") }
+            val newDef = async { fetchDoubanNewSearchSubjects(tags, "T") }
+            val hotList = hotDef.await()
+            val newList = newDef.await()
+            val out = mutableListOf<VodItem>()
+            val seen = mutableSetOf<String>()
+            val maxLen = maxOf(hotList.size, newList.size)
+            for (i in 0 until maxLen) {
+                hotList.getOrNull(i)?.let { if (seen.add(it.vodId)) out.add(it) }
+                newList.getOrNull(i)?.let { if (seen.add(it.vodId)) out.add(it) }
+                if (out.size >= 35) break
+            }
+            out
+        }
         val list = when (category.lowercase()) {
-            "movie" -> fetchDoubanSubjectList("movie", "最新", 30)
-            "show" -> fetchDoubanSubjectList("tv", "综艺", 30)
+            "movie" -> fetchChinaHotAndNew("电影,中国大陆")
+                .ifEmpty { fetchDoubanSubjectList("movie", "华语", 30) }
+            "show" -> fetchChinaHotAndNew("综艺,中国大陆")
+                .ifEmpty { fetchChinaHotAndNew("真人秀,中国大陆") }
+                .ifEmpty { fetchDoubanSubjectList("tv", "综艺", 30) }
             "us" -> fetchDoubanSubjectList("tv", "美剧", 30)
             "us_show" -> fetchDoubanNewSearchSubjects("综艺,美国", "U")
                 .ifEmpty { fetchDoubanNewSearchSubjects("真人秀,美国", "U") }
@@ -1578,7 +1596,8 @@ class TvBoxRepository(context: Context) {
                 .ifEmpty { fetchDoubanSubjectList("tv", "泰剧", 30) }
             "th_show" -> fetchDoubanNewSearchSubjects("综艺,泰国", "U")
                 .ifEmpty { fetchDoubanNewSearchSubjects("真人秀,泰国", "U") }
-            else -> fetchDoubanSubjectList("tv", "热门", 30)
+            else -> fetchChinaHotAndNew("电视剧,中国大陆")
+                .ifEmpty { fetchDoubanSubjectList("tv", "国产剧", 30) }
         }
         if (list.isNotEmpty()) doubanHotCache[category] = list
         list

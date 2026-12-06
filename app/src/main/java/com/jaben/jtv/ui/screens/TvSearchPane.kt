@@ -116,17 +116,26 @@ fun TvSearchPane(
         }
     }
     val firstKeyFocusRequester = remember { FocusRequester() }
+    var lastTypedKeyReq by remember { mutableStateOf<FocusRequester?>(null) }
+    LaunchedEffect(searchQuery) {
+        val req = lastTypedKeyReq
+        if (!isShowingResults && req != null) {
+            lastTypedKeyReq = null
+            kotlinx.coroutines.delay(16L)
+            runCatching { req.requestFocus() }
+        }
+    }
     val firstHistoryFocusRequester = remember { FocusRequester() }
     val firstSuggestionFocusRequester = remember { FocusRequester() }
     val leftPaneScope = rememberCoroutineScope()
     val rightScrollState = rememberScrollState()
     val focusRightFirstItem: () -> Unit = {
         leftPaneScope.launch {
-            if (rightScrollState.value > 0) {
-                rightScrollState.animateScrollTo(0)
-                kotlinx.coroutines.delay(16L)
-            }
-            if (searchHistory.isNotEmpty()) {
+            if (searchQuery.isBlank() && searchHistory.isNotEmpty()) {
+                if (rightScrollState.value > 0) {
+                    rightScrollState.animateScrollTo(0)
+                    kotlinx.coroutines.delay(16L)
+                }
                 runCatching { firstHistoryFocusRequester.requestFocus() }
             } else {
                 runCatching { firstSuggestionFocusRequester.requestFocus() }
@@ -157,7 +166,7 @@ fun TvSearchPane(
             query = searchQuery,
             history = searchHistory,
             extraTitles = extraHintTitles,
-            limit = 20
+            limit = 60
         )
     }
 
@@ -337,11 +346,13 @@ fun TvSearchPane(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             rowKeys.forEachIndexed { colIdx, keyLabel ->
-                                val req = if (rowIdx == 0 && colIdx == 0) firstKeyFocusRequester else null
+                                val req = if (rowIdx == 0 && colIdx == 0) firstKeyFocusRequester else remember(keyLabel) { FocusRequester() }
                                 TvFocusCard(
                                     onClick = {
+                                        lastTypedKeyReq = req
                                         onSearchQueryChange(searchQuery + keyLabel)
                                         onSetShowingResults(false)
+                                        runCatching { req.requestFocus() }
                                     },
                                     focusRequester = req,
                                     shape = RoundedCornerShape(8.dp),
@@ -385,12 +396,14 @@ fun TvSearchPane(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             rowItems.forEachIndexed { colIdx, (digit, letters) ->
-                                val req = if (rowIdx == 0 && colIdx == 0) firstKeyFocusRequester else null
+                                val req = if (rowIdx == 0 && colIdx == 0) firstKeyFocusRequester else remember(digit) { FocusRequester() }
                                 TvFocusCard(
                                     onClick = {
+                                        lastTypedKeyReq = req
                                         val append = if (digit == "0" && letters == "SPACE") " " else digit
                                         onSearchQueryChange(searchQuery + append)
                                         onSetShowingResults(false)
+                                        runCatching { req.requestFocus() }
                                     },
                                     focusRequester = req,
                                     shape = RoundedCornerShape(10.dp),
@@ -748,24 +761,13 @@ fun TvSearchPane(
                                             return@onPreviewKeyEvent true
                                         } else if (code == android.view.KeyEvent.KEYCODE_DPAD_DOWN && idx + cols < filteredResults.size) {
                                             val targetIdx = idx + cols
-                                            val layout = searchGridState.layoutInfo
-                                            val itemInfo = layout.visibleItemsInfo.firstOrNull { it.index == targetIdx }
-                                            val vpStart = layout.viewportStartOffset
-                                            val vpEnd = layout.viewportEndOffset
-                                            if (itemInfo != null && itemInfo.offset.y >= vpStart && (itemInfo.offset.y + itemInfo.size.height) <= vpEnd) {
-                                                runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
+                                            val rowStart = (targetIdx / cols) * cols
+                                            val targetReq = spFocusRequesters[targetIdx]
+                                            if (targetReq != null) {
+                                                runCatching { targetReq.requestFocus() }
                                             } else {
                                                 spScope.launch {
-                                                    if (itemInfo != null) {
-                                                        val delta = (itemInfo.offset.y + itemInfo.size.height + 24 - vpEnd).toFloat()
-                                                        if (delta > 0f) {
-                                                            searchGridState.animateScrollBy(delta, tween(170, easing = FastOutSlowInEasing))
-                                                        }
-                                                    } else {
-                                                        val curInfo = layout.visibleItemsInfo.firstOrNull { it.index == idx }
-                                                        val step = (curInfo?.size?.height ?: 260) + 24
-                                                        searchGridState.animateScrollBy(step.toFloat(), tween(170, easing = FastOutSlowInEasing))
-                                                    }
+                                                    searchGridState.scrollToItem(rowStart)
                                                     kotlinx.coroutines.delay(16L)
                                                     runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
                                                 }
@@ -773,24 +775,13 @@ fun TvSearchPane(
                                             return@onPreviewKeyEvent true
                                         } else if (code == android.view.KeyEvent.KEYCODE_DPAD_UP && idx >= cols) {
                                             val targetIdx = idx - cols
-                                            val layout = searchGridState.layoutInfo
-                                            val itemInfo = layout.visibleItemsInfo.firstOrNull { it.index == targetIdx }
-                                            val vpStart = layout.viewportStartOffset
-                                            val vpEnd = layout.viewportEndOffset
-                                            if (itemInfo != null && itemInfo.offset.y >= vpStart && (itemInfo.offset.y + itemInfo.size.height) <= vpEnd) {
-                                                runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
+                                            val rowStart = (targetIdx / cols) * cols
+                                            val targetReq = spFocusRequesters[targetIdx]
+                                            if (targetReq != null) {
+                                                runCatching { targetReq.requestFocus() }
                                             } else {
                                                 spScope.launch {
-                                                    if (itemInfo != null) {
-                                                        val delta = (itemInfo.offset.y - 24 - vpStart).toFloat()
-                                                        if (delta < 0f) {
-                                                            searchGridState.animateScrollBy(delta, tween(170, easing = FastOutSlowInEasing))
-                                                        }
-                                                    } else {
-                                                        val curInfo = layout.visibleItemsInfo.firstOrNull { it.index == idx }
-                                                        val step = -((curInfo?.size?.height ?: 260) + 24)
-                                                        searchGridState.animateScrollBy(step.toFloat(), tween(170, easing = FastOutSlowInEasing))
-                                                    }
+                                                    searchGridState.scrollToItem(rowStart)
                                                     kotlinx.coroutines.delay(16L)
                                                     runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
                                                 }
