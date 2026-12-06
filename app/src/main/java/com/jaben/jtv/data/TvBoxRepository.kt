@@ -1080,6 +1080,31 @@ class TvBoxRepository(context: Context) {
         ).map { it.first }
     }
 
+    private val siteReputationCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    fun getSiteReputation(siteKey: String): Int {
+        if (siteKey.isBlank()) return 0
+        siteReputationCache[siteKey]?.let { return it }
+        val v = prefs.getInt("site_rep_$siteKey", 0)
+        siteReputationCache[siteKey] = v
+        return v
+    }
+
+    fun recordSitePlayOutcome(siteKey: String, success: Boolean) {
+        if (siteKey.isBlank() || siteKey == "__local__" || siteKey == "__douban_hot__") return
+        val cur = getSiteReputation(siteKey)
+        val next = if (success) (cur + 1).coerceIn(-10, 10) else (cur - 2).coerceIn(-10, 10)
+        siteReputationCache[siteKey] = next
+        prefs.edit().putInt("site_rep_$siteKey", next).apply()
+    }
+
+    private fun siteLaunchPriority(site: TvBoxSite): Int {
+        val rep = getSiteReputation(site.key)
+        val builtinBonus = if (site.key.startsWith("builtin_")) 2 else 0
+        val cloudBonus = if (isCloudDrivePrioritySite(site)) 1 else 0
+        return rep * 10 + builtinBonus + cloudBonus
+    }
+
     private fun isCloudDrivePrioritySite(site: TvBoxSite): Boolean {
         val hint = "${site.name} ${site.api} ${site.key}".lowercase(Locale.ROOT)
         return listOf(
@@ -1096,10 +1121,12 @@ class TvBoxRepository(context: Context) {
         onPartialResults: (suspend (List<VodItem>) -> Unit)? = null
     ): List<VodItem> = withContext(Dispatchers.IO) {
         val allowJar = getEnableJarSpider()
-        val httpAndRuleTargets = sites.filter { (it.isHttpDirectSupported || it.isXbpqOrXyq) && it.searchable }.take(28)
+        val httpAndRuleTargets = sites.filter { (it.isHttpDirectSupported || it.isXbpqOrXyq) && it.searchable }
+            .sortedByDescending { siteLaunchPriority(it) }
+            .take(28)
         val jarTargets = if (allowJar) {
             sites.filter { !it.isHttpDirectSupported && !it.isXbpqOrXyq && it.isSpiderPlugin && it.searchable }
-                .sortedByDescending { isCloudDrivePrioritySite(it) }
+                .sortedByDescending { siteLaunchPriority(it) }
                 .take(8)
         } else emptyList()
         // 直连快站优先起跑出结果，网盘/Jar 插件并发补充
@@ -1120,6 +1147,10 @@ class TvBoxRepository(context: Context) {
         val bgScope = kotlinx.coroutines.CoroutineScope(searchDispatcher + kotlinx.coroutines.SupervisorJob() + errHandler)
         val jobs = targets.map { site ->
             bgScope.launch {
+                // 曾经 403/404/444 失败过的站点稍晚起跑，让高可用站点自然先出结果排在最前面
+                if (getSiteReputation(site.key) < 0) {
+                    kotlinx.coroutines.delay(350L)
+                }
                 val part = runCatching {
                     sem.withPermit {
                         withTimeoutOrNull(if (site.isHttpDirectSupported) 3_800L else 7_500L) {
@@ -1167,9 +1198,38 @@ class TvBoxRepository(context: Context) {
             channel.close()
         }
 
-        // 不重排已有顺序：高相关结果维持先出顺序，低相关结果统一追加到最后
-        val finalOrdered = (highRelList + lowRelList)
-        appendSearchLog("searchDone: received=$receivedCount/${targets.size}, high=${highRelList.size}, low=${lowRelList.size}")
+        fun isAcceptableLowRelevance(item: VodItem, hasExactPool: Boolean): Boolean {
+            if (normKw.length <= 1) return false
+            val normTitle = normalizeSearchText(item.vodName)
+            if (normTitle.isEmpty()) return false
+            // 统计顺序命中字符数与最长连续重合子串长度
+            var ki = 0
+            for (ch in normTitle) {
+                if (ki < normKw.length && ch == normKw[ki]) ki++
+            }
+            var maxRun = 0
+            for (i in normKw.indices) {
+                for (j in normTitle.indices) {
+                    var run = 0
+                    while (i + run < normKw.length && j + run < normTitle.length && normKw[i + run] == normTitle[j + run]) {
+                        run++
+                    }
+                    if (run > maxRun) maxRun = run
+                }
+            }
+            return if (hasExactPool) {
+                val minOrdered = kotlin.math.ceil(normKw.length * 0.75).toInt().coerceAtLeast(2)
+                val minRun = minOf(normKw.length, 3)
+                ki >= minOrdered && maxRun >= minRun
+            } else {
+                val minOrdered = kotlin.math.ceil(normKw.length * 0.6).toInt().coerceAtLeast(2)
+                ki >= minOrdered && maxRun >= 2
+            }
+        }
+        val filteredLowRel = lowRelList.filter { isAcceptableLowRelevance(it, highRelList.isNotEmpty()) }
+        // 不重排已有顺序：高相关结果维持先出顺序，过滤后的相关变体追加到最后
+        val finalOrdered = (highRelList + filteredLowRel)
+        appendSearchLog("searchDone: received=$receivedCount/${targets.size}, high=${highRelList.size}, lowKept=${filteredLowRel.size}/${lowRelList.size}")
         onPartialResults?.invoke(finalOrdered)
         finalOrdered
     }
@@ -1412,6 +1472,9 @@ class TvBoxRepository(context: Context) {
                             val (kbps, res) = runCatching { probeStreamSpeedAndResolution(streamUrl) }.getOrDefault(-1.0 to "")
                             if (kbps > 0.0) {
                                 siteSpeedMap[item.siteKey] = kbps
+                                recordSitePlayOutcome(item.siteKey, true)
+                            } else {
+                                recordSitePlayOutcome(item.siteKey, false)
                             }
                             if (res.isNotEmpty()) {
                                 itemResMap["${item.siteKey}_${item.vodId}"] = res
@@ -1573,6 +1636,52 @@ class TvBoxRepository(context: Context) {
         return emptyList()
     }
 
+    fun getCachedDoubanHot(category: String): List<VodItem> {
+        doubanHotCache[category]?.takeIf { it.isNotEmpty() }?.let { return it }
+        val raw = prefs.getString("douban_disk_cache_$category", null) ?: return emptyList()
+        val list = runCatching {
+            val obj = JSONObject(raw)
+            val savedAt = obj.optLong("ts", 0L)
+            if (System.currentTimeMillis() - savedAt > 6 * 3600_000L) return emptyList()
+            val arr = obj.optJSONArray("items") ?: return emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        VodItem(
+                            vodId = o.optString("id"),
+                            vodName = o.optString("name"),
+                            vodPic = o.optString("pic"),
+                            vodRemarks = o.optString("rem"),
+                            siteKey = "__douban_hot__",
+                            siteName = "近期热播"
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+        if (list.isNotEmpty()) doubanHotCache[category] = list
+        return list
+    }
+
+    private fun saveDoubanDiskCache(category: String, list: List<VodItem>) {
+        if (list.isEmpty()) return
+        runCatching {
+            val arr = JSONArray()
+            list.take(42).forEach { it ->
+                arr.put(
+                    JSONObject()
+                        .put("id", it.vodId)
+                        .put("name", it.vodName)
+                        .put("pic", it.vodPic)
+                        .put("rem", it.vodRemarks)
+                )
+            }
+            val obj = JSONObject().put("ts", System.currentTimeMillis()).put("items", arr)
+            prefs.edit().putString("douban_disk_cache_$category", obj.toString()).apply()
+        }
+    }
+
     suspend fun fetchDoubanHot(category: String = "all"): List<VodItem> = withContext(Dispatchers.IO) {
         doubanHotCache[category]?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
         if (category.equals("all", ignoreCase = true)) {
@@ -1593,7 +1702,10 @@ class TvBoxRepository(context: Context) {
                 }
                 if (merged.size >= 42) break
             }
-            if (merged.isNotEmpty()) doubanHotCache[category] = merged
+            if (merged.isNotEmpty()) {
+                doubanHotCache[category] = merged
+                saveDoubanDiskCache(category, merged)
+            }
             return@withContext merged
         }
         suspend fun fetchChinaHotAndNew(tags: String): List<VodItem> = coroutineScope {
@@ -1634,7 +1746,10 @@ class TvBoxRepository(context: Context) {
             else -> fetchChinaHotAndNew("电视剧,中国大陆")
                 .ifEmpty { fetchDoubanSubjectList("tv", "国产剧", 30) }
         }
-        if (list.isNotEmpty()) doubanHotCache[category] = list
+        if (list.isNotEmpty()) {
+            doubanHotCache[category] = list
+            saveDoubanDiskCache(category, list)
+        }
         list
     }
 

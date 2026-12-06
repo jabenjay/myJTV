@@ -780,11 +780,15 @@ fun TvSearchPane(
 
                 val allSiteBtnFocus = remember { FocusRequester() }
                 var autoFocusedAllKey by remember { mutableStateOf("") }
-                LaunchedEffect(isShowingResults, activeSearchKeyword) {
-                    if (isShowingResults && autoFocusedAllKey != activeSearchKeyword) {
-                        autoFocusedAllKey = activeSearchKeyword
-                        kotlinx.coroutines.delay(50L)
-                        if (lastFocusedVodKey == null) {
+                val spKeyFocusRequesters = remember { mutableStateMapOf<String, FocusRequester>() }
+                LaunchedEffect(isShowingResults, activeSearchKeyword, lastFocusedVodKey) {
+                    if (isShowingResults) {
+                        if (lastFocusedVodKey != null) {
+                            kotlinx.coroutines.delay(60L)
+                            runCatching { spKeyFocusRequesters[lastFocusedVodKey]?.requestFocus() }
+                        } else if (autoFocusedAllKey != activeSearchKeyword) {
+                            autoFocusedAllKey = activeSearchKeyword
+                            kotlinx.coroutines.delay(50L)
                             runCatching { allSiteBtnFocus.requestFocus() }
                         }
                     }
@@ -842,11 +846,15 @@ fun TvSearchPane(
                         ) { idx, item ->
                             val itemKey = "${item.siteKey}_${item.vodId}"
                             val itemFocusReq = remember(itemKey) { FocusRequester() }
-                            DisposableEffect(idx, itemFocusReq) {
+                            DisposableEffect(idx, itemKey, itemFocusReq) {
                                 spFocusRequesters[idx] = itemFocusReq
+                                spKeyFocusRequesters[itemKey] = itemFocusReq
                                 onDispose {
                                     if (spFocusRequesters[idx] === itemFocusReq) {
                                         spFocusRequesters.remove(idx)
+                                    }
+                                    if (spKeyFocusRequesters[itemKey] === itemFocusReq) {
+                                        spKeyFocusRequesters.remove(itemKey)
                                     }
                                 }
                             }

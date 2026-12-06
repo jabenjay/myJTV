@@ -5,7 +5,9 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -151,6 +153,7 @@ fun TvFocusCard(
 /**
  * TV 遥控器单行按钮/标签：确保所有文字严格单行不换行，获焦高亮放大
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TvActionButton(
     text: String,
@@ -163,6 +166,7 @@ fun TvActionButton(
     fontSize: TextUnit = 16.sp,
     contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
     focusRequester: FocusRequester? = null,
+    marqueeWhenFocused: Boolean = false,
     onFocused: (() -> Unit)? = null
 ) {
     val baseBg = when {
@@ -213,7 +217,12 @@ fun TvActionButton(
                 fontWeight = if (isFocused || selected || accent) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (marqueeWhenFocused && isFocused) {
+                    Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 200)
+                } else {
+                    Modifier
+                }
             )
         }
     }

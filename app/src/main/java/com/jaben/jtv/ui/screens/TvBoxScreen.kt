@@ -270,7 +270,16 @@ import kotlin.math.roundToInt
 
 private val tvBoxImageCache = object : android.util.LruCache<String, Bitmap>(120) {}
 private val tvBoxTitlePosterCache = object : android.util.LruCache<String, Bitmap>(80) {}
-private val tvBoxPosterFetchSem = kotlinx.coroutines.sync.Semaphore(3)
+private val tvBoxPosterFetchSem = kotlinx.coroutines.sync.Semaphore(4)
+private val tvBoxPosterOkClient by lazy {
+    okhttp3.OkHttpClient.Builder()
+        .connectionPool(okhttp3.ConnectionPool(12, 30, java.util.concurrent.TimeUnit.SECONDS))
+        .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+}
 private val tvBoxScrapedUrlCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 private val tvBoxActivePlayHeaders = java.util.concurrent.atomic.AtomicReference<Map<String, String>>(emptyMap())
 
@@ -292,17 +301,12 @@ private fun scrapePosterUrlMultiChannel(title: String): String? {
     val queries = listOf(clean, baseNoSeason).filter { it.isNotBlank() }.distinct()
 
     fun httpText(urlStr: String, referer: String? = null): String? = runCatching {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = true
-            connectTimeout = 5_000
-            readTimeout = 6_000
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
-            if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
-        }
-        try {
-            if (conn.responseCode in 200..299) conn.inputStream.bufferedReader().use { it.readText() } else null
-        } finally {
-            conn.disconnect()
+        val rb = okhttp3.Request.Builder()
+            .url(urlStr)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+        if (!referer.isNullOrBlank()) rb.header("Referer", referer)
+        tvBoxPosterOkClient.newCall(rb.build()).execute().use { resp ->
+            if (resp.isSuccessful) resp.body?.string() else null
         }
     }.getOrNull()
 
@@ -399,33 +403,26 @@ private fun TvBoxPosterImage(
                             val parsed = URL(cand)
                             val host = parsed.host.lowercase()
                             val ref = if (host.contains("douban")) "https://movie.douban.com/" else "${parsed.protocol}://${parsed.host}/"
-                            val conn = (parsed.openConnection() as HttpURLConnection).apply {
-                                instanceFollowRedirects = true
-                                connectTimeout = 8_000
-                                readTimeout = 10_000
-                                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
-                                setRequestProperty("Referer", ref)
-                            }
-                            try {
-                                if (conn.responseCode in 200..299) {
-                                    conn.inputStream.use { ins ->
-                                        val bytes = ins.readBytes()
-                                        if (bytes.isEmpty() || bytes.size > 2 * 1024 * 1024) return@use null
-                                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                                        var sample = 1
-                                        while (bounds.outWidth / sample > 260 || bounds.outHeight / sample > 390) {
-                                            sample *= 2
-                                        }
-                                        val opts = BitmapFactory.Options().apply {
-                                            inSampleSize = sample
-                                            inPreferredConfig = Bitmap.Config.RGB_565
-                                        }
-                                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                                    }
-                                } else null
-                            } finally {
-                                conn.disconnect()
+                            val req = okhttp3.Request.Builder()
+                                .url(cand)
+                                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                                .header("Referer", ref)
+                                .build()
+                            tvBoxPosterOkClient.newCall(req).execute().use { resp ->
+                                if (!resp.isSuccessful) return@use null
+                                val bytes = resp.body?.bytes() ?: return@use null
+                                if (bytes.isEmpty() || bytes.size > 2 * 1024 * 1024) return@use null
+                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                                var sample = 1
+                                while (bounds.outWidth / sample > 260 || bounds.outHeight / sample > 390) {
+                                    sample *= 2
+                                }
+                                val opts = BitmapFactory.Options().apply {
+                                    inSampleSize = sample
+                                    inPreferredConfig = Bitmap.Config.RGB_565
+                                }
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
                             }
                         }.getOrNull()
                         if (b != null && b.width >= 16 && b.height >= 16) return b
@@ -532,8 +529,8 @@ fun TvBoxScreen(
         }
         val okClientBuilder = okhttp3.OkHttpClient.Builder()
             .dns(safeDns)
-            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -560,18 +557,45 @@ fun TvBoxScreen(
                     transferInitializing(dataSpec)
                     val urlStr = dataSpec.uri.toString()
                     val playHeaders = tvBoxActivePlayHeaders.get()
+                    val lowerUrl = urlStr.lowercase(Locale.ROOT)
+                    val hasExplicitCookie = dataSpec.httpRequestHeaders.keys.any { it.equals("Cookie", ignoreCase = true) } ||
+                        playHeaders.keys.any { it.equals("Cookie", ignoreCase = true) }
+                    val hasExplicitRef = dataSpec.httpRequestHeaders.keys.any { it.equals("Referer", ignoreCase = true) } ||
+                        playHeaders.keys.any { it.equals("Referer", ignoreCase = true) }
+                    val autoDriveCookie = if (!hasExplicitCookie) {
+                        when {
+                            lowerUrl.contains("quark.cn") -> TvBoxCloudDriveAuthManager.getCredential(context, CloudDriveType.QUARK)
+                            lowerUrl.contains("uc.cn") -> TvBoxCloudDriveAuthManager.getCredential(context, CloudDriveType.UC)
+                            lowerUrl.contains("baidupcs.com") || lowerUrl.contains("baidu.com") -> TvBoxCloudDriveAuthManager.getCredential(context, CloudDriveType.BAIDU)
+                            else -> ""
+                        }
+                    } else ""
+                    val autoDriveRef = if (!hasExplicitRef) {
+                        when {
+                            lowerUrl.contains("quark.cn") -> "https://pan.quark.cn/"
+                            lowerUrl.contains("uc.cn") -> "https://drive.uc.cn/"
+                            lowerUrl.contains("aliyundrive.com") || lowerUrl.contains("alipan.com") -> "https://www.aliyundrive.com/"
+                            lowerUrl.contains("baidupcs.com") || lowerUrl.contains("baidu.com") -> "https://pan.baidu.com/"
+                            else -> ""
+                        }
+                    } else ""
                     fun buildReq(customUa: String, addOriginReferer: Boolean): okhttp3.Request {
                         val rb = okhttp3.Request.Builder()
                             .url(urlStr)
                             .header("User-Agent", customUa)
                             .header("Accept", "*/*")
-                        if (addOriginReferer) {
+                        if (autoDriveRef.isNotBlank()) {
+                            rb.header("Referer", autoDriveRef)
+                        } else if (addOriginReferer) {
                             runCatching {
                                 val u = java.net.URL(urlStr)
                                 val origin = "${u.protocol}://${u.authority}"
                                 rb.header("Referer", "$origin/")
                                 rb.header("Origin", origin)
                             }
+                        }
+                        if (autoDriveCookie.isNotBlank()) {
+                            rb.header("Cookie", autoDriveCookie)
                         }
                         playHeaders.forEach { (k, v) ->
                             rb.header(k, v)
@@ -588,22 +612,20 @@ fun TvBoxScreen(
                         return rb.build()
                     }
 
-                    val hasExplicitRef = dataSpec.httpRequestHeaders.keys.any { it.equals("Referer", ignoreCase = true) } ||
-                        playHeaders.keys.any { it.equals("Referer", ignoreCase = true) }
                     var resp = okClient.newCall(buildReq(ua, addOriginReferer = false)).execute()
-                    if (resp.code == 403 && !hasExplicitRef) {
+                    if ((resp.code == 403 || resp.code == 444) && !hasExplicitRef) {
                         resp.close()
                         resp = okClient.newCall(buildReq(ua, addOriginReferer = true)).execute()
                     }
-                    if (resp.code == 403) {
+                    if (resp.code == 403 || resp.code == 444) {
                         resp.close()
                         resp = okClient.newCall(buildReq("okhttp/3.12.11", addOriginReferer = false)).execute()
                     }
-                    if (resp.code == 403) {
+                    if (resp.code == 403 || resp.code == 444) {
                         resp.close()
                         resp = okClient.newCall(buildReq("Lavf/58.76.100", addOriginReferer = false)).execute()
                     }
-                    if (resp.code == 403) {
+                    if (resp.code == 403 || resp.code == 444) {
                         resp.close()
                         resp = okClient.newCall(buildReq("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36", addOriginReferer = !hasExplicitRef)).execute()
                     }
@@ -1015,6 +1037,8 @@ fun TvBoxScreen(
     }
     val lastFocusedHomeVodKeyRef = remember { arrayOfNulls<String>(1) }
     val lastFocusedSearchVodKeyRef = remember { arrayOfNulls<String>(1) }
+    val homePosterKeyFocusRequesters = remember { mutableStateMapOf<String, FocusRequester>() }
+    var returningFromDetail by remember { mutableStateOf(false) }
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
     val lanUrl by LanPushServer.serverUrl.collectAsState()
 
@@ -1502,6 +1526,7 @@ fun TvBoxScreen(
         if (detail.item.siteKey == "__local__") {
             failoverJob = null
         } else failoverJob = scope.launch {
+            try {
             // 若插件正在等待网盘扫码/解析，额外宽限等待不中途强切
             var spiderWaitSteps = 0
             while (isResolvingSpiderPlay && spiderWaitSteps < 150) {
@@ -1514,9 +1539,11 @@ fun TvBoxScreen(
                 kotlinx.coroutines.delay(500L)
                 if (activePlaybackToken != token || selectedDetail == null || userPaused) return@launch
                 if (sharedExoPlayer.isPlaying || (sharedExoPlayer.playbackState == Player.STATE_READY && sharedExoPlayer.currentPosition > 300L)) {
+                    repo.recordSitePlayOutcome(detail.item.siteKey, true)
                     return@launch
                 }
                 if (step >= 3 && sharedExoPlayer.playerError != null) {
+                    repo.recordSitePlayOutcome(detail.item.siteKey, false)
                     break
                 }
             }
@@ -1608,6 +1635,10 @@ fun TvBoxScreen(
                         }
                     }
                 }
+            }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
             }
         }
 
@@ -2396,6 +2427,7 @@ fun TvBoxScreen(
     }
 
     fun exitDetailPlayer() {
+        returningFromDetail = true
         failoverJob?.cancel()
         failoverJob = null
         activePlaybackToken++
@@ -3312,7 +3344,14 @@ fun TvBoxScreen(
                     LaunchedEffect(selectedDetail, isSearchPage, anyTopDialogOpen) {
                         if (selectedDetail == null && !isSearchPage && !anyTopDialogOpen && pendingRestoreFocus == null) {
                             kotlinx.coroutines.delay(60L)
-                            runCatching { searchTabBtnFocus.requestFocus() }
+                            val targetKey = if (returningFromDetail) lastFocusedHomeVodKeyRef[0] else null
+                            returningFromDetail = false
+                            val posterReq = if (targetKey != null) homePosterKeyFocusRequesters[targetKey] else null
+                            if (posterReq != null) {
+                                runCatching { posterReq.requestFocus() }
+                            } else {
+                                runCatching { searchTabBtnFocus.requestFocus() }
+                            }
                         }
                     }
                     if (showTopQrDialog) {
@@ -3649,7 +3688,13 @@ fun TvBoxScreen(
                             var isLoadingDoubanWall by remember { mutableStateOf(false) }
 
                             LaunchedEffect(doubanCategoryId) {
-                                kotlinx.coroutines.delay(120L)
+                                val cached = repo.getCachedDoubanHot(doubanCategoryId)
+                                if (cached.isNotEmpty()) {
+                                    doubanWallItems = cached
+                                    isLoadingDoubanWall = false
+                                    return@LaunchedEffect
+                                }
+                                kotlinx.coroutines.delay(100L)
                                 isLoadingDoubanWall = true
                                 val fetched = runCatching { repo.fetchDoubanHot(doubanCategoryId) }.getOrDefault(emptyList())
                                 if (fetched.isNotEmpty()) {
@@ -3782,11 +3827,14 @@ fun TvBoxScreen(
                                                             items = watchHistory,
                                                             key = { idx, h -> "hist_${idx}_${h.siteKey}_${h.vodId}" }
                                                         ) { hIdx, h ->
+                                                            val histItemKey = "hist_${hIdx}_${h.siteKey}_${h.vodId}"
                                                             val hReq = remember(h.siteKey, h.vodId, hIdx) { FocusRequester() }
-                                                            DisposableEffect(hIdx, hReq) {
+                                                            DisposableEffect(hIdx, histItemKey, hReq) {
                                                                 historyFocusReqs[hIdx] = hReq
+                                                                homePosterKeyFocusRequesters[histItemKey] = hReq
                                                                 onDispose {
                                                                     if (historyFocusReqs[hIdx] === hReq) historyFocusReqs.remove(hIdx)
+                                                                    if (homePosterKeyFocusRequesters[histItemKey] === hReq) homePosterKeyFocusRequesters.remove(histItemKey)
                                                                 }
                                                             }
                                                             TvFocusCard(
@@ -3808,6 +3856,7 @@ fun TvBoxScreen(
                                                                 focusedBorderColor = TvFocusBorderColor.copy(alpha = 0.55f),
                                                                 focusedBorderWidth = 2.dp,
                                                                 focusRequester = hReq,
+                                                                onFocused = { lastFocusedHomeVodKeyRef[0] = histItemKey },
                                                                 shape = RoundedCornerShape(12.dp),
                                                                 modifier = Modifier
                                                                     .width(cardW)
@@ -3937,11 +3986,15 @@ fun TvBoxScreen(
                                                 rowItems.forEachIndexed { colIdx, item ->
                                                     val homeKey = "${doubanCategoryId}_${item.vodId}"
                                                     val cardFocusReq = remember(homeKey) { FocusRequester() }
-                                                    DisposableEffect(rowIdx, colIdx, cardFocusReq) {
+                                                    DisposableEffect(rowIdx, colIdx, homeKey, cardFocusReq) {
                                                         wallFocusRequesters[rowIdx to colIdx] = cardFocusReq
+                                                        homePosterKeyFocusRequesters[homeKey] = cardFocusReq
                                                         onDispose {
                                                             if (wallFocusRequesters[rowIdx to colIdx] === cardFocusReq) {
                                                                 wallFocusRequesters.remove(rowIdx to colIdx)
+                                                            }
+                                                            if (homePosterKeyFocusRequesters[homeKey] === cardFocusReq) {
+                                                                homePosterKeyFocusRequesters.remove(homeKey)
                                                             }
                                                         }
                                                     }
@@ -6379,6 +6432,7 @@ private fun TvBoxEpisodeRows(
                         fontSize = if (darkOverlay) 13.5.sp else 14.5.sp,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         focusRequester = epFocusReq,
+                        marqueeWhenFocused = true,
                         onClick = { onSelectEpisode(eIdx) },
                         modifier = Modifier.weight(1f)
                     )

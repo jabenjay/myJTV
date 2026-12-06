@@ -2,5 +2,12 @@
     <style name="Theme.JTV" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#090C14</item>
         <item name="android:colorBackground">#090C14</item>
+        <item name="android:alertDialogTheme">@style/Theme.JTV.LightDialog</item>
+        <item name="android:dialogTheme">@style/Theme.JTV.LightDialog</item>
+    </style>
+
+    <style name="Theme.JTV.LightDialog" parent="android:Theme.Material.Light.Dialog.Alert">
+        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:colorBackground">@android:color/white</item>
     </style>
 </resources>
