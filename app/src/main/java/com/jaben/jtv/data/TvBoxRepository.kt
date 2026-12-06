@@ -82,7 +82,7 @@ class TvBoxRepository(context: Context) {
     private val tvBoxHostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
 
     private val searchDispatcher by lazy {
-        java.util.concurrent.Executors.newFixedThreadPool(16).asCoroutineDispatcher()
+        java.util.concurrent.Executors.newFixedThreadPool(10).asCoroutineDispatcher()
     }
 
 
@@ -1096,17 +1096,24 @@ class TvBoxRepository(context: Context) {
         onPartialResults: (suspend (List<VodItem>) -> Unit)? = null
     ): List<VodItem> = withContext(Dispatchers.IO) {
         val allowJar = getEnableJarSpider()
-        val httpAndRuleTargets = sites.filter { (it.isHttpDirectSupported || it.isXbpqOrXyq) && it.searchable }.take(56)
+        val httpAndRuleTargets = sites.filter { (it.isHttpDirectSupported || it.isXbpqOrXyq) && it.searchable }.take(28)
         val jarTargets = if (allowJar) {
             sites.filter { !it.isHttpDirectSupported && !it.isXbpqOrXyq && it.isSpiderPlugin && it.searchable }
                 .sortedByDescending { isCloudDrivePrioritySite(it) }
-                .take(24)
+                .take(8)
         } else emptyList()
-        val targets = (jarTargets + httpAndRuleTargets).take(80)
-        val effectiveThreads = threads.coerceIn(8, 16)
+        // 直连快站优先起跑出结果，网盘/Jar 插件并发补充
+        val targets = (httpAndRuleTargets + jarTargets).take(36)
+        val effectiveThreads = threads.coerceIn(6, 10)
         appendSearchLog("searchStart: kw=\"$keyword\", totalSites=${sites.size}, targets=${targets.size}, threads=$effectiveThreads")
         if (targets.isEmpty()) return@withContext emptyList()
         val normKw = normalizeSearchText(keyword)
+        fun isHighRelevance(item: VodItem): Boolean {
+            if (normKw.isEmpty()) return true
+            val normTitle = normalizeSearchText(item.vodName)
+            return normTitle == normKw || normTitle.startsWith(normKw) || normTitle.contains(normKw)
+        }
+
         val sem = Semaphore(effectiveThreads)
         val channel = Channel<List<VodItem>>(Channel.UNLIMITED)
         val errHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
@@ -1115,7 +1122,7 @@ class TvBoxRepository(context: Context) {
             bgScope.launch {
                 val part = runCatching {
                     sem.withPermit {
-                        withTimeoutOrNull(if (site.isHttpDirectSupported) 4_500L else 9_000L) {
+                        withTimeoutOrNull(if (site.isHttpDirectSupported) 3_800L else 7_500L) {
                             searchSite(site, keyword)
                         }.orEmpty()
                     }
@@ -1124,20 +1131,32 @@ class TvBoxRepository(context: Context) {
             }
         }
 
-        val collected = mutableListOf<VodItem>()
+        val highRelList = mutableListOf<VodItem>()
+        val lowRelList = mutableListOf<VodItem>()
+        val seenKeys = mutableSetOf<String>()
         var lastEmitAt = 0L
         var receivedCount = 0
         try {
-            withTimeoutOrNull(14_000L) {
+            withTimeoutOrNull(10_000L) {
                 while (receivedCount < targets.size) {
                     val part = channel.receive()
                     receivedCount++
                     if (part.isNotEmpty()) {
-                        collected.addAll(part)
+                        var addedHigh = false
+                        for (item in part) {
+                            val k = "${item.siteKey}_${item.vodId}"
+                            if (!seenKeys.add(k)) continue
+                            if (isHighRelevance(item)) {
+                                highRelList.add(item)
+                                addedHigh = true
+                            } else {
+                                lowRelList.add(item)
+                            }
+                        }
                         val now = System.currentTimeMillis()
-                        if (onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 450L)) {
+                        if (addedHigh && onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 600L)) {
                             lastEmitAt = now
-                            onPartialResults.invoke(collected.toList())
+                            onPartialResults.invoke(highRelList.toList())
                         }
                     }
                 }
@@ -1148,10 +1167,11 @@ class TvBoxRepository(context: Context) {
             channel.close()
         }
 
-        val finalRanked = rankSearchResults(collected, normKw)
-        appendSearchLog("searchDone: received=$receivedCount/${targets.size}, raw=${collected.size}, ranked=${finalRanked.size}")
-        onPartialResults?.invoke(finalRanked)
-        finalRanked
+        // 不重排已有顺序：高相关结果维持先出顺序，低相关结果统一追加到最后
+        val finalOrdered = (highRelList + lowRelList)
+        appendSearchLog("searchDone: received=$receivedCount/${targets.size}, high=${highRelList.size}, low=${lowRelList.size}")
+        onPartialResults?.invoke(finalOrdered)
+        finalOrdered
     }
 
     suspend fun searchSite(site: TvBoxSite, keyword: String, page: Int = 1): List<VodItem> {
@@ -1200,8 +1220,14 @@ class TvBoxRepository(context: Context) {
             appendSearchLog("[OK] ${site.name} -> ${items.size}条 (${ms}ms)")
             return items.map { it.copy(latencyMs = ms) }
         }
+        val trimmedRaw = raw.trim()
+        if (trimmedRaw.startsWith("{") || trimmedRaw.startsWith("<")) {
+            val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
+            appendSearchLog("[EMPTY] ${site.name} (${ms}ms) listLen=${raw.length}")
+            return emptyList()
+        }
         val vlRes = runCatching {
-            httpGetText(appendQuery(site.effectiveApi, "ac=videolist&wd=$wd&pg=$page"), 3_000, 3_500, allowSchemeFallback = true)
+            httpGetText(appendQuery(site.effectiveApi, "ac=videolist&wd=$wd&pg=$page"), 2_500, 3_000, allowSchemeFallback = true)
         }
         val vlRaw = vlRes.getOrNull().orEmpty()
         val vlItems = parseVodList(vlRaw, site)
@@ -1326,13 +1352,13 @@ class TvBoxRepository(context: Context) {
         val nonDouban = initial.filter { it.siteKey != "__douban_hot__" && !it.vodId.startsWith("douban_") }
         val bySite = nonDouban.distinctBy { it.siteKey }
         val extra = nonDouban.filter { item -> bySite.none { it.siteKey == item.siteKey && it.vodId == item.vodId } }
-        val candidates = (bySite + extra).distinctBy { "${it.siteKey}_${it.vodId}" }.take(16)
+        val candidates = (bySite + extra).distinctBy { "${it.siteKey}_${it.vodId}" }.take(10)
         if (candidates.isEmpty()) return@withContext initial
 
         val siteSpeedMap = java.util.concurrent.ConcurrentHashMap<String, Double>()
         val itemResMap = java.util.concurrent.ConcurrentHashMap<String, String>()
         val itemEpCountMap = java.util.concurrent.ConcurrentHashMap<String, Int>()
-        val sem = Semaphore(5)
+        val sem = Semaphore(4)
         val lastEmitMs = java.util.concurrent.atomic.AtomicLong(0L)
         val emitMutex = kotlinx.coroutines.sync.Mutex()
 
@@ -1351,7 +1377,7 @@ class TvBoxRepository(context: Context) {
         suspend fun maybeEmitIncremental() {
             val now = System.currentTimeMillis()
             val prev = lastEmitMs.get()
-            if (now - prev < 250L) return
+            if (now - prev < 1200L) return
             if (!lastEmitMs.compareAndSet(prev, now)) return
             emitMutex.lock()
             try {
@@ -1402,10 +1428,14 @@ class TvBoxRepository(context: Context) {
         ranked
     }
 
-    suspend fun resolveSpiderPlayUrl(site: TvBoxSite, flag: String, id: String): String? {
+    suspend fun resolveSpiderPlayResult(site: TvBoxSite, flag: String, id: String): Pair<String, Map<String, String>>? {
         if (site.isHttpDirectSupported || !getEnableJarSpider()) return null
         val jarUrl = site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() }
-        return spiderManager.playerContent(site, jarUrl, flag, id)
+        return spiderManager.playerContentWithHeaders(site, jarUrl, flag, id)
+    }
+
+    suspend fun resolveSpiderPlayUrl(site: TvBoxSite, flag: String, id: String): String? {
+        return resolveSpiderPlayResult(site, flag, id)?.first
     }
 
     suspend fun fetchVodDetail(site: TvBoxSite, vodId: String): VodDetail {

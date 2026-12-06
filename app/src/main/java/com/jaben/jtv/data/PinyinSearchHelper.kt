@@ -170,11 +170,17 @@ object PinyinSearchHelper {
         val historySet = history.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()
         val pool = LinkedHashSet<String>()
         BUILTIN_HOT_TITLES.forEach { t ->
-            if (t.trim().lowercase(Locale.ROOT) !in historySet) pool.add(t)
+            if (q.isNotEmpty() || t.trim().lowercase(Locale.ROOT) !in historySet) pool.add(t)
         }
         extraTitles.forEach { t ->
             val clean = t.trim()
-            if (clean.isNotBlank() && clean.lowercase(Locale.ROOT) !in historySet) pool.add(clean)
+            if (clean.isNotBlank() && (q.isNotEmpty() || clean.lowercase(Locale.ROOT) !in historySet)) pool.add(clean)
+        }
+        if (q.isNotEmpty()) {
+            history.forEach { t ->
+                val clean = t.trim()
+                if (clean.isNotBlank()) pool.add(clean)
+            }
         }
 
         if (q.isEmpty()) {

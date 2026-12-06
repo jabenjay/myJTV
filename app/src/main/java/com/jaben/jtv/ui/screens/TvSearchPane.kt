@@ -201,14 +201,13 @@ fun TvSearchPane(
             limit = 60
         )
     }
-    val suggestions = remember(searchQuery, localSuggestions, onlineSuggestions, searchHistory) {
+    val suggestions = remember(searchQuery, localSuggestions, onlineSuggestions) {
         if (searchQuery.isBlank()) {
             localSuggestions
         } else {
-            val histSet = searchHistory.map { it.trim().lowercase(java.util.Locale.ROOT) }.toSet()
             (localSuggestions + onlineSuggestions)
                 .map { it.trim() }
-                .filter { it.isNotBlank() && it.lowercase(java.util.Locale.ROOT) !in histSet }
+                .filter { it.isNotBlank() }
                 .distinct()
                 .take(60)
         }

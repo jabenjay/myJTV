@@ -54,7 +54,7 @@ object LanPushServer {
     private var serverSocket: ServerSocket? = null
 
     @Volatile
-    private var boundPort: Int = 9978
+    private var boundPort: Int = 9988
 
     @Volatile
     private var running = false
@@ -100,7 +100,7 @@ object LanPushServer {
         running = true
         scope.launch {
             var ss: ServerSocket? = null
-            for (port in 9978..9985) {
+            for (port in 9988..9995) {
                 val created = runCatching {
                     ServerSocket(port, 32, InetAddress.getByName("0.0.0.0")).apply {
                         reuseAddress = true

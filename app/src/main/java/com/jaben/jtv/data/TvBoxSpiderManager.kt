@@ -44,7 +44,7 @@ class TvBoxSpiderManager(
         failedJarCooldown.clear()
     }
     private val spiderInstances = ConcurrentHashMap<String, Any>()
-    private val spiderSearchSem = Semaphore(3)
+    private val spiderSearchSem = Semaphore(2)
 
     private val sslFactory by lazy {
         runCatching {
@@ -408,38 +408,57 @@ class TvBoxSpiderManager(
             null
         }
 
-    suspend fun playerContent(site: TvBoxSite, configSpiderUrl: String, flag: String, id: String): String? =
-        withContext(Dispatchers.IO) {
-            val inst = getSpiderInstance(site, configSpiderUrl) ?: return@withContext null
-            val raw = runCatching {
-                inst.javaClass.getMethod(
-                    "playerContent",
-                    String::class.java,
-                    String::class.java,
-                    List::class.java
-                ).invoke(inst, flag, id, emptyList<String>()) as? String
-            }.getOrNull().orEmpty()
-            if (raw.isBlank()) return@withContext null
-            runCatching {
-                val o = JSONObject(raw)
-                val urlVal = o.opt("url")
-                when (urlVal) {
-                    is String -> urlVal.trim().takeIf { it.startsWith("http://") || it.startsWith("https://") }
-                    is JSONArray -> {
-                        var found: String? = null
-                        for (i in 0 until urlVal.length()) {
-                            val cand = urlVal.optString(i).trim()
-                            if (cand.startsWith("http://") || cand.startsWith("https://")) {
-                                found = cand
-                                break
-                            }
+    suspend fun playerContentWithHeaders(
+        site: TvBoxSite,
+        configSpiderUrl: String,
+        flag: String,
+        id: String
+    ): Pair<String, Map<String, String>>? = withContext(Dispatchers.IO) {
+        val inst = getSpiderInstance(site, configSpiderUrl) ?: return@withContext null
+        val raw = runCatching {
+            inst.javaClass.getMethod(
+                "playerContent",
+                String::class.java,
+                String::class.java,
+                List::class.java
+            ).invoke(inst, flag, id, emptyList<String>()) as? String
+        }.getOrNull().orEmpty()
+        if (raw.isBlank()) return@withContext null
+        runCatching {
+            val o = JSONObject(raw)
+            val urlVal = o.opt("url")
+            val resolvedUrl = when (urlVal) {
+                is String -> urlVal.trim().takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                is JSONArray -> {
+                    var found: String? = null
+                    for (i in 0 until urlVal.length()) {
+                        val cand = urlVal.optString(i).trim()
+                        if (cand.startsWith("http://") || cand.startsWith("https://")) {
+                            found = cand
+                            break
                         }
-                        found
                     }
-                    else -> null
+                    found
                 }
-            }.getOrNull()
-        }
+                else -> null
+            } ?: return@runCatching null
+
+            val headers = mutableMapOf<String, String>()
+            val hdrObj = when (val hVal = o.opt("header")) {
+                is JSONObject -> hVal
+                is String -> runCatching { JSONObject(hVal) }.getOrNull()
+                else -> null
+            }
+            hdrObj?.keys()?.forEach { k ->
+                val v = hdrObj.optString(k).trim()
+                if (k.isNotBlank() && v.isNotBlank()) headers[k] = v
+            }
+            resolvedUrl to headers
+        }.getOrNull()
+    }
+
+    suspend fun playerContent(site: TvBoxSite, configSpiderUrl: String, flag: String, id: String): String? =
+        playerContentWithHeaders(site, configSpiderUrl, flag, id)?.first
 
     // ==================== TVBox Result JSON 解析 ====================
 

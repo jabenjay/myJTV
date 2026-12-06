@@ -270,8 +270,9 @@ import kotlin.math.roundToInt
 
 private val tvBoxImageCache = object : android.util.LruCache<String, Bitmap>(120) {}
 private val tvBoxTitlePosterCache = object : android.util.LruCache<String, Bitmap>(80) {}
-private val tvBoxPosterFetchSem = kotlinx.coroutines.sync.Semaphore(6)
+private val tvBoxPosterFetchSem = kotlinx.coroutines.sync.Semaphore(3)
 private val tvBoxScrapedUrlCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+private val tvBoxActivePlayHeaders = java.util.concurrent.atomic.AtomicReference<Map<String, String>>(emptyMap())
 
 private fun cleanPosterQueryTitle(raw: String?): String {
     if (raw.isNullOrBlank()) return ""
@@ -362,19 +363,7 @@ private fun scrapePosterUrlMultiChannel(title: String): String? {
         }
     }
 
-    // 3. Bing 图片海报兜底
-    for (q in queries) {
-        val bingEnc = java.net.URLEncoder.encode("$q 海报", "UTF-8")
-        val bingHtml = httpText("https://cn.bing.com/images/search?q=$bingEnc&first=1", "https://cn.bing.com/")
-        if (!bingHtml.isNullOrBlank()) {
-            val m = Regex("https://tse[0-9]+\\.mm\\.bing\\.net/th/id/[^\"'&\\s<>]+").find(bingHtml)
-            val bingUrl = m?.value?.replace("&amp;", "&")
-            if (!bingUrl.isNullOrBlank()) {
-                tvBoxScrapedUrlCache[clean] = bingUrl
-                return bingUrl
-            }
-        }
-    }
+
 
     tvBoxScrapedUrlCache[clean] = ""
     return null
@@ -570,6 +559,7 @@ fun TvBoxScreen(
                 override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
                     transferInitializing(dataSpec)
                     val urlStr = dataSpec.uri.toString()
+                    val playHeaders = tvBoxActivePlayHeaders.get()
                     fun buildReq(customUa: String, addOriginReferer: Boolean): okhttp3.Request {
                         val rb = okhttp3.Request.Builder()
                             .url(urlStr)
@@ -583,6 +573,9 @@ fun TvBoxScreen(
                                 rb.header("Origin", origin)
                             }
                         }
+                        playHeaders.forEach { (k, v) ->
+                            rb.header(k, v)
+                        }
                         dataSpec.httpRequestHeaders.forEach { (k, v) ->
                             rb.header(k, v)
                         }
@@ -595,7 +588,8 @@ fun TvBoxScreen(
                         return rb.build()
                     }
 
-                    val hasExplicitRef = dataSpec.httpRequestHeaders.keys.any { it.equals("Referer", ignoreCase = true) }
+                    val hasExplicitRef = dataSpec.httpRequestHeaders.keys.any { it.equals("Referer", ignoreCase = true) } ||
+                        playHeaders.keys.any { it.equals("Referer", ignoreCase = true) }
                     var resp = okClient.newCall(buildReq(ua, addOriginReferer = false)).execute()
                     if (resp.code == 403 && !hasExplicitRef) {
                         resp.close()
@@ -603,7 +597,15 @@ fun TvBoxScreen(
                     }
                     if (resp.code == 403) {
                         resp.close()
+                        resp = okClient.newCall(buildReq("okhttp/3.12.11", addOriginReferer = false)).execute()
+                    }
+                    if (resp.code == 403) {
+                        resp.close()
                         resp = okClient.newCall(buildReq("Lavf/58.76.100", addOriginReferer = false)).execute()
+                    }
+                    if (resp.code == 403) {
+                        resp.close()
+                        resp = okClient.newCall(buildReq("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36", addOriginReferer = !hasExplicitRef)).execute()
                     }
                     response = resp
                     if (!resp.isSuccessful) {
@@ -620,7 +622,7 @@ fun TvBoxScreen(
                     }
                     val body = resp.body ?: throw java.io.IOException("Empty body")
                     stream = body.byteStream()
-                    openedUri = dataSpec.uri
+                    openedUri = runCatching { android.net.Uri.parse(resp.request.url.toString()) }.getOrDefault(dataSpec.uri)
                     val contentLen = body.contentLength()
                     bytesRemaining = if (dataSpec.length != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
                         dataSpec.length
@@ -1454,6 +1456,7 @@ fun TvBoxScreen(
         val curPlaySite = parsedConfig?.sites?.firstOrNull { it.key == detail.item.siteKey }
             ?: knownSitesByKey[detail.item.siteKey]
             ?: activeSite
+        tvBoxActivePlayHeaders.set(emptyMap())
         if (detail.item.siteKey == "__local__" || isDirectMediaUrl(rawUrl)) {
             sniffingWebUrl = null
             resolvedStreamUrl = if (rawUrl.startsWith("/")) android.net.Uri.fromFile(java.io.File(rawUrl)).toString() else rawUrl
@@ -1464,10 +1467,11 @@ fun TvBoxScreen(
             sniffingWebUrl = null
             val lineFlag = lines[safeLine].flag
             scope.launch {
-                val spUrl = repo.resolveSpiderPlayUrl(curPlaySite, lineFlag, rawUrl)
+                val spRes = repo.resolveSpiderPlayResult(curPlaySite, lineFlag, rawUrl)
                 if (activePlaybackToken == token) {
-                    if (!spUrl.isNullOrBlank()) {
-                        resolvedStreamUrl = spUrl
+                    if (spRes != null && spRes.first.isNotBlank()) {
+                        tvBoxActivePlayHeaders.set(spRes.second)
+                        resolvedStreamUrl = spRes.first
                     } else {
                         val parsePrefix = parsedConfig?.parses?.firstOrNull { it.type == 0 || it.type == 1 }?.url
                             ?: curPlaySite.playUrl.takeIf { it.isNotBlank() }
@@ -1710,8 +1714,12 @@ fun TvBoxScreen(
         }
     }
 
+    var activeSearchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     fun openVodItem(item: VodItem, resumeLine: Int = 0, resumeEp: Int = 0, resumePosMs: Long = 0L) {
         val openToken = ++detailLoadToken
+        activeSearchJob?.cancel()
+        isSearching = false
+        isProbingMetrics = false
         failoverJob?.cancel()
         activePlaybackToken++
         runCatching {
@@ -1825,7 +1833,6 @@ fun TvBoxScreen(
         }
     }
 
-    var activeSearchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     fun performSearch(query: String) {
         val q = query.trim()
         if (q.isEmpty()) return
@@ -2638,11 +2645,21 @@ fun TvBoxScreen(
                                 return super.shouldInterceptRequest(view, request)
                             }
                         }
-                        loadUrl(targetSniff)
+                        tag = targetSniff
+                        runCatching { loadUrl(targetSniff) }
                     }
                 },
                 update = { wv ->
-                    if (wv.url != targetSniff) wv.loadUrl(targetSniff)
+                    if (wv.tag != targetSniff) {
+                        wv.tag = targetSniff
+                        runCatching { wv.loadUrl(targetSniff) }
+                    }
+                },
+                onRelease = { wv ->
+                    runCatching {
+                        wv.stopLoading()
+                        wv.destroy()
+                    }
                 }
             )
         }
@@ -5477,7 +5494,7 @@ private fun TvBoxPlayerSection(
                 onAnyControlFocused = { controlTick++ },
                 formatTime = ::formatMs
             )
-        } else if (showControls) {
+        } else if (false && showControls) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -6994,7 +7011,11 @@ private fun TvBoxCloudDriveLoginDialog(
         if (res.isSuccess) {
             val s = res.getOrThrow()
             session = s
-            qrBitmap = com.jaben.jtv.tools.qr.QrCodeHelper.generateStyledQrBitmap(content = s.qrContent, sizePx = 560)
+            qrBitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                runCatching {
+                    com.jaben.jtv.tools.qr.QrCodeHelper.generateStyledQrBitmap(content = s.qrContent, sizePx = 420)
+                }.getOrNull()
+            }
             statusText = selectedDrive.appHint
         } else {
             statusText = "获取二维码失败：${res.exceptionOrNull()?.message ?: "请检查网络"}"
@@ -7030,7 +7051,130 @@ private fun TvBoxCloudDriveLoginDialog(
         }
     }
 
-    AlertDialog(
+    val closeCloudFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(60L)
+        runCatching { closeCloudFocus.requestFocus() }
+    }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = TvSurfaceDark,
+            modifier = Modifier
+                .width(540.dp)
+                .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(22.dp)
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TvSingleLineText("网盘扫码登录", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    if (isLoggedIn) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color(0xFF22C55E).copy(alpha = 0.20f)
+                        ) {
+                            TvSingleLineText(
+                                text = "已登录",
+                                fontSize = 12.sp,
+                                color = Color(0xFF4ADE80),
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    com.jaben.jtv.data.CloudDriveType.entries.forEach { drive ->
+                        val active = selectedDrive == drive
+                        val logged = com.jaben.jtv.data.TvBoxCloudDriveAuthManager.isLoggedIn(context, drive)
+                        TvActionButton(
+                            text = if (logged) "✓ ${drive.displayName}" else drive.displayName,
+                            selected = active,
+                            accent = active,
+                            fontSize = 14.sp,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            onClick = { selectedDrive = drive },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.White,
+                    modifier = Modifier.size(210.dp)
+                ) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        if (isLoadingQr) {
+                            CircularProgressIndicator(modifier = Modifier.size(32.dp), color = TvFocusBorderColor)
+                        } else if (qrBitmap != null) {
+                            androidx.compose.foundation.Image(
+                                bitmap = qrBitmap!!.asImageBitmap(),
+                                contentDescription = selectedDrive.displayName,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(10.dp)
+                            )
+                        } else {
+                            TvSingleLineText("暂无二维码", color = Color.Gray, fontSize = 13.sp)
+                        }
+                    }
+                }
+                Text(
+                    text = statusText,
+                    fontSize = 13.5.sp,
+                    color = Color(0xFFCBD5E1),
+                    textAlign = TextAlign.Center
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    TvActionButton(
+                        text = "刷新二维码",
+                        onClick = { refreshTrigger++ },
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isLoggedIn) {
+                        TvActionButton(
+                            text = "清除凭证",
+                            onClick = {
+                                com.jaben.jtv.data.TvBoxCloudDriveAuthManager.clearCredential(context, selectedDrive)
+                                isLoggedIn = false
+                                manualDraft = ""
+                                onCredentialChanged()
+                                Toast.makeText(context, "已清除${selectedDrive.displayName}登录凭证", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    TvActionButton(
+                        text = "完成",
+                        accent = true,
+                        focusRequester = closeCloudFocus,
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+    if (false) AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(
