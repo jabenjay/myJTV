@@ -44,7 +44,7 @@ class TvBoxSpiderManager(
         failedJarCooldown.clear()
     }
     private val spiderInstances = ConcurrentHashMap<String, Any>()
-    private val spiderSearchSem = Semaphore(8)
+    private val spiderSearchSem = Semaphore(3)
 
     private val sslFactory by lazy {
         runCatching {
@@ -134,6 +134,9 @@ class TvBoxSpiderManager(
                 val jarFile = File(jarCacheDir, "$hash.jar")
                 if (!jarFile.exists() || jarFile.length() < 1024L) {
                     val bytes = downloadBytes(url, 12_000)
+                    if (bytes.size > 40 * 1024 * 1024) {
+                        throw IllegalStateException("插件包体积过大 (${bytes.size / (1024 * 1024)}MB)")
+                    }
                     val pkIdx = findZipMagic(bytes)
                     val dexBytes = if (pkIdx > 0) bytes.copyOfRange(pkIdx, bytes.size) else bytes
                     if (jarFile.exists()) {

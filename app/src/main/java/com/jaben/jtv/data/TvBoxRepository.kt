@@ -81,7 +81,7 @@ class TvBoxRepository(context: Context) {
     private val tvBoxHostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
 
     private val searchDispatcher by lazy {
-        java.util.concurrent.Executors.newFixedThreadPool(48).asCoroutineDispatcher()
+        java.util.concurrent.Executors.newFixedThreadPool(16).asCoroutineDispatcher()
     }
 
 
@@ -430,7 +430,7 @@ class TvBoxRepository(context: Context) {
                 cached.repos.take(6).forEach { r -> multiRepoTargets.add(sub to r) }
             }
         }
-        if (uncachedSubs.isNotEmpty() && result.size < 240) {
+        if (uncachedSubs.isNotEmpty() && result.size < 20) {
             val ch = Channel<Pair<TvBoxSubscription, TvBoxParsedConfig>>(Channel.UNLIMITED)
             val bg = kotlinx.coroutines.CoroutineScope(searchDispatcher)
             val jobs = uncachedSubs.map { sub ->
@@ -458,7 +458,7 @@ class TvBoxRepository(context: Context) {
                 if (result.size >= 240) break
             }
         }
-        if (multiRepoTargets.isNotEmpty() && result.size < 240) {
+        if (multiRepoTargets.isNotEmpty() && result.size < 20) {
             val uniqueRepos = multiRepoTargets.distinctBy { it.second.url }.take(12)
             val ch = Channel<TvBoxParsedConfig>(Channel.UNLIMITED)
             val bg = kotlinx.coroutines.CoroutineScope(searchDispatcher)
@@ -484,7 +484,7 @@ class TvBoxRepository(context: Context) {
                 if (result.size >= 240) break
             }
         }
-        val finalSites = result.take(240)
+        val finalSites = result.take(100)
         appendSearchLog("collectSites: current=${currentSites.size}, subs=${subs.size}, uncached=${uncachedSubs.size}, multiRepo=${multiRepoTargets.size} -> 收集=${finalSites.size}")
         finalSites
     }
@@ -1095,16 +1095,16 @@ class TvBoxRepository(context: Context) {
         onPartialResults: (suspend (List<VodItem>) -> Unit)? = null
     ): List<VodItem> = withContext(Dispatchers.IO) {
         val allowJar = getEnableJarSpider()
-        val httpAndRuleTargets = sites.filter { (it.isHttpDirectSupported || it.isXbpqOrXyq) && it.searchable }
+        val httpAndRuleTargets = sites.filter { (it.isHttpDirectSupported || it.isXbpqOrXyq) && it.searchable }.take(56)
         val jarTargets = if (allowJar) {
             sites.filter { !it.isHttpDirectSupported && !it.isXbpqOrXyq && it.isSpiderPlugin && it.searchable }
                 .sortedByDescending { isCloudDrivePrioritySite(it) }
-                .take(90)
+                .take(24)
         } else emptyList()
-        val targets = (jarTargets + httpAndRuleTargets).take(260)
-        appendSearchLog("searchStart: kw=\"$keyword\", totalSites=${sites.size}, targets=${targets.size}, threads=${threads.coerceIn(32, 64)}")
+        val targets = (jarTargets + httpAndRuleTargets).take(80)
+        val effectiveThreads = threads.coerceIn(8, 16)
+        appendSearchLog("searchStart: kw=\"$keyword\", totalSites=${sites.size}, targets=${targets.size}, threads=$effectiveThreads")
         if (targets.isEmpty()) return@withContext emptyList()
-        val effectiveThreads = threads.coerceIn(32, 64)
         val normKw = normalizeSearchText(keyword)
         val sem = Semaphore(effectiveThreads)
         val channel = Channel<List<VodItem>>(Channel.UNLIMITED)
@@ -1114,7 +1114,7 @@ class TvBoxRepository(context: Context) {
             bgScope.launch {
                 val part = runCatching {
                     sem.withPermit {
-                        withTimeoutOrNull(if (site.isHttpDirectSupported) 5_000L else 12_000L) {
+                        withTimeoutOrNull(if (site.isHttpDirectSupported) 4_500L else 9_000L) {
                             searchSite(site, keyword)
                         }.orEmpty()
                     }
@@ -1126,22 +1126,26 @@ class TvBoxRepository(context: Context) {
         val collected = mutableListOf<VodItem>()
         var lastEmitAt = 0L
         var receivedCount = 0
-        withTimeoutOrNull(22_000L) {
-            while (receivedCount < targets.size) {
-                val part = channel.receive()
-                receivedCount++
-                if (part.isNotEmpty()) {
-                    collected.addAll(part)
-                    val now = System.currentTimeMillis()
-                    if (onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 450L)) {
-                        lastEmitAt = now
-                        onPartialResults.invoke(collected.toList())
+        try {
+            withTimeoutOrNull(14_000L) {
+                while (receivedCount < targets.size) {
+                    val part = channel.receive()
+                    receivedCount++
+                    if (part.isNotEmpty()) {
+                        collected.addAll(part)
+                        val now = System.currentTimeMillis()
+                        if (onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 450L)) {
+                            lastEmitAt = now
+                            onPartialResults.invoke(collected.toList())
+                        }
                     }
                 }
             }
+        } finally {
+            jobs.forEach { it.cancel() }
+            bgScope.cancel()
+            channel.close()
         }
-        jobs.forEach { it.cancel() }
-        channel.close()
 
         val finalRanked = rankSearchResults(collected, normKw)
         appendSearchLog("searchDone: received=$receivedCount/${targets.size}, raw=${collected.size}, ranked=${finalRanked.size}")
@@ -1321,13 +1325,13 @@ class TvBoxRepository(context: Context) {
         val nonDouban = initial.filter { it.siteKey != "__douban_hot__" && !it.vodId.startsWith("douban_") }
         val bySite = nonDouban.distinctBy { it.siteKey }
         val extra = nonDouban.filter { item -> bySite.none { it.siteKey == item.siteKey && it.vodId == item.vodId } }
-        val candidates = (bySite + extra).distinctBy { "${it.siteKey}_${it.vodId}" }.take(28)
+        val candidates = (bySite + extra).distinctBy { "${it.siteKey}_${it.vodId}" }.take(16)
         if (candidates.isEmpty()) return@withContext initial
 
         val siteSpeedMap = java.util.concurrent.ConcurrentHashMap<String, Double>()
         val itemResMap = java.util.concurrent.ConcurrentHashMap<String, String>()
         val itemEpCountMap = java.util.concurrent.ConcurrentHashMap<String, Int>()
-        val sem = Semaphore(10)
+        val sem = Semaphore(5)
         val lastEmitMs = java.util.concurrent.atomic.AtomicLong(0L)
         val emitMutex = kotlinx.coroutines.sync.Mutex()
 

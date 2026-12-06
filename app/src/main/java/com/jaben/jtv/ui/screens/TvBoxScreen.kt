@@ -3660,6 +3660,10 @@ fun TvBoxScreen(
                                             modifier = Modifier.onPreviewKeyEvent { ev ->
                                                 if (ev.type == KeyEventType.KeyDown) {
                                                     when (ev.nativeKeyEvent.keyCode) {
+                                                        android.view.KeyEvent.KEYCODE_DPAD_UP -> {
+                                                            runCatching { searchTabBtnFocus.requestFocus() }
+                                                            return@onPreviewKeyEvent true
+                                                        }
                                                         android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
                                                             if (cIdx + 1 < doubanCategories.size) {
                                                                 focusCategoryButton(doubanCategories[cIdx + 1].typeId)
