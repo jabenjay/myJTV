@@ -113,6 +113,7 @@ class TvBoxRepository(context: Context) {
         private const val KEY_SEEDED_V2 = "tvbox_seeded_v3"
         private const val KEY_ACTIVE_SUB_ID = "tvbox_active_sub_id"
         private const val KEY_CACHED_CONFIG_PREFIX = "tvbox_cached_cfg_"
+        private const val KEY_CACHED_CONFIG_BASE_PREFIX = "tvbox_cached_cfg_base_"
         private const val KEY_HISTORY = "tvbox_watch_history"
         private const val KEY_ACTIVE_SITE_KEY = "tvbox_active_site_key"
         private const val KEY_ACTIVE_REPO_URL = "tvbox_active_repo_url"
@@ -490,7 +491,9 @@ class TvBoxRepository(context: Context) {
 
     fun getCachedConfig(subId: String): TvBoxParsedConfig? {
         val raw = prefs.getString(KEY_CACHED_CONFIG_PREFIX + subId, null) ?: return null
-        return runCatching { parseTvBoxJson(raw) }.getOrNull()
+        val base = prefs.getString(KEY_CACHED_CONFIG_BASE_PREFIX + subId, null)
+            ?: getSubscriptions().firstOrNull { it.id == subId }?.url.orEmpty()
+        return runCatching { parseTvBoxJson(raw, base) }.getOrNull()
     }
 
     suspend fun loadConfig(sub: TvBoxSubscription, overrideUrl: String? = null): TvBoxParsedConfig {
@@ -509,12 +512,15 @@ class TvBoxRepository(context: Context) {
             val res = runCatching {
                 val rawBytes = httpGetBytes(candidate)
                 val jsonText = decodeTvBoxConfig(rawBytes)
-                val parsed = parseTvBoxJson(jsonText)
+                val parsed = parseTvBoxJson(jsonText, candidate)
                 if (parsed.sites.isEmpty() && parsed.repos.isEmpty()) {
                     throw IllegalStateException("配置中未找到有效站点或仓库")
                 }
                 if (overrideUrl == null) {
-                    prefs.edit().putString(KEY_CACHED_CONFIG_PREFIX + sub.id, jsonText).apply()
+                    prefs.edit()
+                        .putString(KEY_CACHED_CONFIG_PREFIX + sub.id, jsonText)
+                        .putString(KEY_CACHED_CONFIG_BASE_PREFIX + sub.id, candidate)
+                        .apply()
                 }
                 parsed
             }
@@ -801,7 +807,30 @@ class TvBoxRepository(context: Context) {
         return sb.toString()
     }
 
-    private fun parseTvBoxJson(jsonText: String): TvBoxParsedConfig {
+    private fun resolveConfigRelativeUrl(baseUrl: String, rawSpec: String): String {
+        val t = rawSpec.trim()
+        if (t.isEmpty() || baseUrl.isBlank()) return t
+        if (t.startsWith("http://", ignoreCase = true) ||
+            t.startsWith("https://", ignoreCase = true) ||
+            t.startsWith("assets://", ignoreCase = true) ||
+            t.startsWith("file://", ignoreCase = true) ||
+            t.startsWith("{") || t.startsWith("[")
+        ) {
+            return t
+        }
+        val semiIdx = t.indexOf(';')
+        val pathPart = if (semiIdx >= 0) t.substring(0, semiIdx).trim() else t
+        val suffixPart = if (semiIdx >= 0) t.substring(semiIdx) else ""
+        if (pathPart.contains(" ") || pathPart.contains("\n")) return t
+        val resolved = runCatching {
+            if (baseUrl.startsWith("http://", ignoreCase = true) || baseUrl.startsWith("https://", ignoreCase = true)) {
+                URI(baseUrl).resolve(pathPart).toString()
+            } else pathPart
+        }.getOrDefault(pathPart)
+        return resolved + suffixPart
+    }
+
+    private fun parseTvBoxJson(jsonText: String, baseUrl: String = ""): TvBoxParsedConfig {
         var sanitized = stripJsonComments(jsonText).trim()
         if (!sanitized.startsWith("{")) {
             val firstBrace = sanitized.indexOf('{')
@@ -838,12 +867,18 @@ class TvBoxRepository(context: Context) {
                         ca.optString(j).takeIf { it.isNotBlank() }?.let { cats.add(it) }
                     }
                 }
-                val extStr = when (val extVal = so.opt("ext")) {
+                val rawExtStr = when (val extVal = so.opt("ext")) {
                     is String -> extVal
                     is JSONObject -> extVal.toString()
                     else -> ""
                 }
-                val jar = so.optString("jar").trim()
+                val extStr = if (rawExtStr.trim().startsWith("./") || rawExtStr.trim().startsWith("../") ||
+                    (rawExtStr.trim().startsWith("/") && !rawExtStr.trim().startsWith("//"))
+                ) {
+                    resolveConfigRelativeUrl(baseUrl, rawExtStr)
+                } else rawExtStr
+                val rawJar = so.optString("jar").trim()
+                val jar = if (rawJar.isNotBlank()) resolveConfigRelativeUrl(baseUrl, rawJar) else ""
                 val siteKey = key.ifBlank { "site_$i" }
                 sites.add(
                     TvBoxSite(
@@ -886,16 +921,23 @@ class TvBoxRepository(context: Context) {
             }
         }
 
-        val spider = obj.optString("spider").trim()
-        if (spider.isNotBlank()) {
-            sites.forEach { s ->
+        val rawSpider = obj.optString("spider").trim()
+        val spider = if (rawSpider.isNotBlank()) resolveConfigRelativeUrl(baseUrl, rawSpider) else ""
+        val resolvedSites = if (spider.isNotBlank()) {
+            sites.map { s ->
                 val effectiveJar = s.jar.ifBlank { spider }
                 if (effectiveJar.isNotBlank()) siteSpiderJarMap[s.key] = effectiveJar
+                if (s.jar.isBlank()) s.copy(jar = effectiveJar) else s
             }
+        } else {
+            sites.forEach { s ->
+                if (s.jar.isNotBlank()) siteSpiderJarMap[s.key] = s.jar
+            }
+            sites
         }
         return TvBoxParsedConfig(
             repos = repos,
-            sites = sites,
+            sites = resolvedSites,
             parses = parses,
             lives = lives,
             wallpaper = obj.optString("wallpaper").trim(),
@@ -1037,6 +1079,15 @@ class TvBoxRepository(context: Context) {
         ).map { it.first }
     }
 
+    private fun isCloudDrivePrioritySite(site: TvBoxSite): Boolean {
+        val hint = "${site.name} ${site.api} ${site.key}".lowercase(Locale.ROOT)
+        return listOf(
+            "玩偶", "四盘", "网盘", "木偶", "蜡笔", "闪电", "二小", "虎斑", "雷鲸",
+            "欧哥", "至臻", "多多", "天翼", "夸克", "阿里", "百度", "云盘",
+            "wogg", "fourpan", "pansou", "pansearch", "quark", "alipan", "yunpan"
+        ).any { hint.contains(it) }
+    }
+
     suspend fun searchSitesConcurrently(
         sites: List<TvBoxSite>,
         keyword: String,
@@ -1046,9 +1097,11 @@ class TvBoxRepository(context: Context) {
         val allowJar = getEnableJarSpider()
         val httpAndRuleTargets = sites.filter { (it.isHttpDirectSupported || it.isXbpqOrXyq) && it.searchable }
         val jarTargets = if (allowJar) {
-            sites.filter { !it.isHttpDirectSupported && !it.isXbpqOrXyq && it.isSpiderPlugin && it.searchable }.take(60)
+            sites.filter { !it.isHttpDirectSupported && !it.isXbpqOrXyq && it.isSpiderPlugin && it.searchable }
+                .sortedByDescending { isCloudDrivePrioritySite(it) }
+                .take(90)
         } else emptyList()
-        val targets = (httpAndRuleTargets + jarTargets).take(240)
+        val targets = (jarTargets + httpAndRuleTargets).take(260)
         appendSearchLog("searchStart: kw=\"$keyword\", totalSites=${sites.size}, targets=${targets.size}, threads=${threads.coerceIn(32, 64)}")
         if (targets.isEmpty()) return@withContext emptyList()
         val effectiveThreads = threads.coerceIn(32, 64)
@@ -1073,7 +1126,7 @@ class TvBoxRepository(context: Context) {
         val collected = mutableListOf<VodItem>()
         var lastEmitAt = 0L
         var receivedCount = 0
-        withTimeoutOrNull(18_000L) {
+        withTimeoutOrNull(22_000L) {
             while (receivedCount < targets.size) {
                 val part = channel.receive()
                 receivedCount++

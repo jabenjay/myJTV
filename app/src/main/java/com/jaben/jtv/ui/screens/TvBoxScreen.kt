@@ -546,26 +546,41 @@ fun TvBoxScreen(
                 override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
                     transferInitializing(dataSpec)
                     val urlStr = dataSpec.uri.toString()
-                    val reqBuilder = okhttp3.Request.Builder()
-                        .url(urlStr)
-                        .header("User-Agent", ua)
-                        .header("Accept", "*/*")
-                    runCatching {
-                        val u = java.net.URL(urlStr)
-                        val origin = "${u.protocol}://${u.authority}"
-                        reqBuilder.header("Referer", "$origin/")
-                        reqBuilder.header("Origin", origin)
+                    fun buildReq(customUa: String, addOriginReferer: Boolean): okhttp3.Request {
+                        val rb = okhttp3.Request.Builder()
+                            .url(urlStr)
+                            .header("User-Agent", customUa)
+                            .header("Accept", "*/*")
+                        if (addOriginReferer) {
+                            runCatching {
+                                val u = java.net.URL(urlStr)
+                                val origin = "${u.protocol}://${u.authority}"
+                                rb.header("Referer", "$origin/")
+                                rb.header("Origin", origin)
+                            }
+                        }
+                        dataSpec.httpRequestHeaders.forEach { (k, v) ->
+                            rb.header(k, v)
+                        }
+                        if (dataSpec.position > 0L || dataSpec.length != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
+                            val end = if (dataSpec.length != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
+                                (dataSpec.position + dataSpec.length - 1).toString()
+                            } else ""
+                            rb.header("Range", "bytes=${dataSpec.position}-$end")
+                        }
+                        return rb.build()
                     }
-                    dataSpec.httpRequestHeaders.forEach { (k, v) ->
-                        reqBuilder.header(k, v)
+
+                    val hasExplicitRef = dataSpec.httpRequestHeaders.keys.any { it.equals("Referer", ignoreCase = true) }
+                    var resp = okClient.newCall(buildReq(ua, addOriginReferer = false)).execute()
+                    if (resp.code == 403 && !hasExplicitRef) {
+                        resp.close()
+                        resp = okClient.newCall(buildReq(ua, addOriginReferer = true)).execute()
                     }
-                    if (dataSpec.position > 0L || dataSpec.length != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
-                        val end = if (dataSpec.length != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
-                            (dataSpec.position + dataSpec.length - 1).toString()
-                        } else ""
-                        reqBuilder.header("Range", "bytes=${dataSpec.position}-$end")
+                    if (resp.code == 403) {
+                        resp.close()
+                        resp = okClient.newCall(buildReq("Lavf/58.76.100", addOriginReferer = false)).execute()
                     }
-                    val resp = okClient.newCall(reqBuilder.build()).execute()
                     response = resp
                     if (!resp.isSuccessful) {
                         val code = resp.code
@@ -1453,12 +1468,15 @@ fun TvBoxScreen(
         if (detail.item.siteKey == "__local__") {
             failoverJob = null
         } else failoverJob = scope.launch {
-            // 未加载出影片时长时 15s 触发换源；若已解析出影片时长或已有缓冲进度，额外宽限至最多 35s 等待起播
+            // 未加载出影片时长时 15s 触发换源；若已明确报错（如 403/404）则在 1.5s 后立即自动换源
             for (step in 0 until 30) {
                 kotlinx.coroutines.delay(500L)
                 if (activePlaybackToken != token || selectedDetail == null || userPaused) return@launch
                 if (sharedExoPlayer.isPlaying || (sharedExoPlayer.playbackState == Player.STATE_READY && sharedExoPlayer.currentPosition > 300L)) {
                     return@launch
+                }
+                if (step >= 3 && sharedExoPlayer.playerError != null) {
+                    break
                 }
             }
             if (activePlaybackToken != token || selectedDetail == null || userPaused) return@launch
@@ -3391,7 +3409,7 @@ fun TvBoxScreen(
                             var isPlayerFocused by remember { mutableStateOf(false) }
                             Box(
                                 modifier = Modifier
-                                    .height(215.dp)
+                                    .height(275.dp)
                                     .aspectRatio(16f / 9f)
                                     .clip(RoundedCornerShape(16.dp))
                                     .border(
@@ -3424,7 +3442,7 @@ fun TvBoxScreen(
                                             TvSingleLineText(
                                                 text = "按确认键全屏播放",
                                                 color = TvFocusBorderColor,
-                                                fontSize = 12.sp,
+                                                fontSize = 14.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                         }
@@ -3441,51 +3459,55 @@ fun TvBoxScreen(
                                 TvBoxVodMetaCard(detail = detail)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     TvActionButton(
                                         text = "全屏播放",
                                         icon = Icons.Rounded.Fullscreen,
                                         accent = true,
-                                        onClick = { isFullscreen = true },
-                                        modifier = Modifier.weight(1f)
+                                        fontSize = 18.sp,
+                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                                        onClick = { isFullscreen = true }
                                     )
                                     if (detail.item.siteKey != "__local__") {
                                         TvActionButton(
                                             text = "换源",
                                             icon = Icons.Rounded.SwapHoriz,
-                                            onClick = { openFullscreenSourcePicker(detail) },
-                                            modifier = Modifier.weight(1f)
+                                            fontSize = 18.sp,
+                                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                                            onClick = { openFullscreenSourcePicker(detail) }
                                         )
-
                                     }
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     TvActionButton(
                                         text = if (danmakuSettings.enabled) "弹幕开" else "弹幕关",
                                         icon = Icons.Rounded.Subtitles,
                                         selected = danmakuSettings.enabled,
+                                        fontSize = 18.sp,
+                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
                                         onClick = {
                                             val updated = danmakuSettings.copy(enabled = !danmakuSettings.enabled)
                                             danmakuSettings = updated
                                             danmakuMgr.saveSettings(updated)
-                                        },
-                                        modifier = Modifier.weight(1f)
+                                        }
                                     )
                                     TvActionButton(
                                         text = "搜弹幕",
                                         icon = Icons.Rounded.Search,
-                                        onClick = { showDanmakuSearchDialog = true },
-                                        modifier = Modifier.weight(1f)
+                                        fontSize = 18.sp,
+                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                                        onClick = { showDanmakuSearchDialog = true }
                                     )
                                     TvActionButton(
                                         text = "片头片尾",
                                         icon = Icons.Rounded.Tune,
-                                        onClick = { showSkipSettingsDialog = true },
-                                        modifier = Modifier.weight(1f)
+                                        fontSize = 18.sp,
+                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                                        onClick = { showSkipSettingsDialog = true }
                                     )
                                 }
                             }
@@ -6048,19 +6070,19 @@ private fun TvBoxVodMetaCard(detail: VodDetail) {
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(detail.item.vodName, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Text(detail.item.vodName, fontWeight = FontWeight.Bold, fontSize = 20.sp)
             val meta = listOf(detail.item.typeName, detail.item.vodYear, detail.item.vodArea, detail.item.vodRemarks)
                 .filter { it.isNotBlank() }
                 .joinToString(" · ")
             if (meta.isNotBlank()) {
-                Text(meta, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                Text(meta, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
             }
             if (detail.item.vodActor.isNotBlank()) {
-                Text("主演：${detail.item.vodActor}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("主演：${detail.item.vodActor}", fontSize = 14.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             if (detail.item.vodContent.isNotBlank()) {
-                Text(detail.item.vodContent, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                Text(detail.item.vodContent, fontSize = 14.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -6082,7 +6104,7 @@ private fun TvBoxEpisodeSelectorPane(
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (detail.item.siteKey != "__local__") {
-                Text("播放线路", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text("播放线路", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -6098,7 +6120,7 @@ private fun TvBoxEpisodeSelectorPane(
                 }
             }
             val episodes = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
-            Text("选集（共 ${episodes.size} 集）", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text("选集（共 ${episodes.size} 集）", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

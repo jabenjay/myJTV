@@ -37,13 +37,14 @@ class TvBoxSpiderManager(
     private val optDir = File(appContext.codeCacheDir, "tvbox_spiders_opt").apply { mkdirs() }
     private val loaderMutex = Mutex()
     private val classLoaders = ConcurrentHashMap<String, DexClassLoader>()
-    private val failedJarUrls = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val failedJarCooldown = ConcurrentHashMap<String, Long>()
 
     fun clearInstances() {
         spiderInstances.clear()
+        failedJarCooldown.clear()
     }
     private val spiderInstances = ConcurrentHashMap<String, Any>()
-    private val spiderSearchSem = Semaphore(2)
+    private val spiderSearchSem = Semaphore(8)
 
     private val sslFactory by lazy {
         runCatching {
@@ -121,10 +122,12 @@ class TvBoxSpiderManager(
         if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
             return@withContext null
         }
-        if (url in failedJarUrls) return@withContext null
+        val failAt = failedJarCooldown[url]
+        if (failAt != null && System.currentTimeMillis() - failAt < 60_000L) return@withContext null
         classLoaders[url]?.let { return@withContext it }
         loaderMutex.withLock {
-            if (url in failedJarUrls) return@withLock null
+            val failAtLocked = failedJarCooldown[url]
+            if (failAtLocked != null && System.currentTimeMillis() - failAtLocked < 60_000L) return@withLock null
             classLoaders[url]?.let { return@withLock it }
             val loaded = runCatching {
                 val hash = md5Hex(url)
@@ -158,7 +161,7 @@ class TvBoxSpiderManager(
             }
             if (loaded.isFailure) {
                 val err = loaded.exceptionOrNull()
-                failedJarUrls.add(url)
+                failedJarCooldown[url] = System.currentTimeMillis()
                 onLog?.invoke("[JAR-ERR] $url -> ${err?.javaClass?.simpleName}: ${err?.message}")
                 return@withLock null
             }
@@ -168,7 +171,12 @@ class TvBoxSpiderManager(
             withContext(Dispatchers.Main) {
                 runCatching {
                     val initCls = loader.loadClass("com.github.catvod.spider.Init")
-                    initCls.getMethod("init", Context::class.java).invoke(null, appContext)
+                    val mCtx = runCatching { initCls.getMethod("init", Context::class.java) }.getOrNull()
+                    if (mCtx != null) {
+                        mCtx.invoke(null, appContext)
+                    } else if (appContext is android.app.Application) {
+                        initCls.getMethod("init", android.app.Application::class.java).invoke(null, appContext)
+                    }
                 }
             }
             onLog?.invoke("[JAR-OK] 加载成功: $url (${sizeBytes / 1024}KB)")
@@ -178,7 +186,7 @@ class TvBoxSpiderManager(
     }
 
     private fun findZipMagic(bytes: ByteArray): Int {
-        val limit = (bytes.size - 4).coerceAtMost(262144)
+        val limit = (bytes.size - 4).coerceAtMost(4 * 1024 * 1024)
         for (i in 0..limit) {
             if (bytes[i] == 0x50.toByte() && bytes[i + 1] == 0x4B.toByte() &&
                 bytes[i + 2] == 0x03.toByte() && bytes[i + 3] == 0x04.toByte()
@@ -411,7 +419,22 @@ class TvBoxSpiderManager(
             if (raw.isBlank()) return@withContext null
             runCatching {
                 val o = JSONObject(raw)
-                o.optString("url").trim().takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                val urlVal = o.opt("url")
+                when (urlVal) {
+                    is String -> urlVal.trim().takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                    is JSONArray -> {
+                        var found: String? = null
+                        for (i in 0 until urlVal.length()) {
+                            val cand = urlVal.optString(i).trim()
+                            if (cand.startsWith("http://") || cand.startsWith("https://")) {
+                                found = cand
+                                break
+                            }
+                        }
+                        found
+                    }
+                    else -> null
+                }
             }.getOrNull()
         }
 
