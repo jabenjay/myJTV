@@ -421,7 +421,7 @@ private fun TvBoxPosterImage(
                                 if (conn.responseCode in 200..299) {
                                     conn.inputStream.use { ins ->
                                         val bytes = ins.readBytes()
-                                        if (bytes.isEmpty() || bytes.size > 4 * 1024 * 1024) return@use null
+                                        if (bytes.isEmpty() || bytes.size > 2 * 1024 * 1024) return@use null
                                         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
                                         var sample = 1
@@ -1825,6 +1825,7 @@ fun TvBoxScreen(
         }
     }
 
+    var activeSearchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     fun performSearch(query: String) {
         val q = query.trim()
         if (q.isEmpty()) return
@@ -1839,62 +1840,73 @@ fun TvBoxScreen(
         isShowingSearchResults = true
         lastFocusedSearchVodKeyRef[0] = null
         searchResultItems = emptyList()
-        scope.launch {
-            isSearching = true
-            repo.clearSearchLogs()
-            repo.appendSearchLog("UI发起搜索: \"$q\", activeSub=${activeSubId}, parsedSites=${parsedConfig?.sites?.size ?: 0}")
-            val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
-            httpSites.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
-            val cur = activeSite
-            val orderedSites = if (cur != null && cur.isAnySupported) {
-                listOf(cur) + httpSites.filterNot { it.key == cur.key }
-            } else {
-                httpSites
-            }
-            val results = repo.searchSitesConcurrently(
-                sites = orderedSites,
-                keyword = q,
-                threads = tvSearchThreads,
-                onPartialResults = { partial ->
-                    withContext(Dispatchers.Main) {
-                        if (activeSearchKeyword == q && partial.isNotEmpty()) {
-                            searchResultItems = partial
-                        }
-                    }
+        activeSearchJob?.cancel()
+        activeSearchJob = scope.launch {
+            try {
+                isSearching = true
+                repo.clearSearchLogs()
+                repo.appendSearchLog("UI发起搜索: \"$q\", activeSub=${activeSubId}, parsedSites=${parsedConfig?.sites?.size ?: 0}")
+                val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
+                httpSites.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
+                val cur = activeSite
+                val orderedSites = if (cur != null && cur.isAnySupported) {
+                    listOf(cur) + httpSites.filterNot { it.key == cur.key }
+                } else {
+                    httpSites
                 }
-            )
-            val finalResults = if (results.isEmpty()) {
-                repo.appendSearchLog("CMS结果为空，回退至豆瓣搜索")
-                val db = repo.searchDoubanSuggest(q)
-                repo.appendSearchLog("豆瓣搜索返回 ${db.size} 条")
-                db
-            } else results
-            if (activeSearchKeyword == q) {
-                searchResultItems = finalResults
-            }
-            isSearching = false
-            if (results.isNotEmpty() && activeSearchKeyword == q) {
-                isProbingMetrics = true
-                try {
-                    repo.probeSearchResultsMetrics(
-                        items = finalResults,
-                        sites = orderedSites,
-                        keyword = q,
-                        onUpdated = { enriched ->
-                            withContext(Dispatchers.Main) {
-                                if (activeSearchKeyword == q) {
-                                    searchResultItems = enriched
-                                }
+                val results = repo.searchSitesConcurrently(
+                    sites = orderedSites,
+                    keyword = q,
+                    threads = tvSearchThreads,
+                    onPartialResults = { partial ->
+                        withContext(Dispatchers.Main) {
+                            if (activeSearchKeyword == q && partial.isNotEmpty()) {
+                                searchResultItems = partial
                             }
                         }
-                    )
-                } finally {
-                    if (activeSearchKeyword == q) {
-                        isProbingMetrics = false
                     }
+                )
+                val finalResults = if (results.isEmpty()) {
+                    repo.appendSearchLog("CMS结果为空，回退至豆瓣搜索")
+                    val db = repo.searchDoubanSuggest(q)
+                    repo.appendSearchLog("豆瓣搜索返回 ${db.size} 条")
+                    db
+                } else results
+                if (activeSearchKeyword == q) {
+                    searchResultItems = finalResults
                 }
-            } else {
-                isProbingMetrics = false
+                isSearching = false
+                if (results.isNotEmpty() && activeSearchKeyword == q) {
+                    isProbingMetrics = true
+                    try {
+                        repo.probeSearchResultsMetrics(
+                            items = finalResults,
+                            sites = orderedSites,
+                            keyword = q,
+                            onUpdated = { enriched ->
+                                withContext(Dispatchers.Main) {
+                                    if (activeSearchKeyword == q) {
+                                        searchResultItems = enriched
+                                    }
+                                }
+                            }
+                        )
+                    } finally {
+                        if (activeSearchKeyword == q) {
+                            isProbingMetrics = false
+                        }
+                    }
+                } else {
+                    isProbingMetrics = false
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                repo.appendSearchLog("[SEARCH-ERR] ${t.javaClass.simpleName}: ${t.message}")
+                if (activeSearchKeyword == q) {
+                    isSearching = false
+                    isProbingMetrics = false
+                }
             }
         }
     }
@@ -3558,8 +3570,8 @@ fun TvBoxScreen(
                     // TV 浏览主界面：左侧站点栏 + 右侧上方横向分类条 + 5列海报网格
                     Column(modifier = Modifier.fillMaxSize()) {
                         if (isSearchPage) {
-                            val extraHints = remember(vodItems, watchHistory) {
-                                (vodItems.map { it.vodName } + watchHistory.map { it.vodName }).distinct()
+                            val extraHints = remember(vodItems, watchHistory, isSearchPage) {
+                                (repo.getAllCachedDoubanTitles() + vodItems.map { it.vodName } + watchHistory.map { it.vodName }).distinct()
                             }
                             TvSearchPane(
                                 searchQuery = searchQuery,
@@ -3575,6 +3587,7 @@ fun TvBoxScreen(
                                     tvSearchHistory = emptyList()
                                 },
                                 extraHintTitles = extraHints,
+                                onFetchOnlineSuggestions = { q -> repo.fetchOnlineTitleSuggestions(q) },
                                 lanUrl = lanUrl,
                                 isShowingResults = isShowingSearchResults,
                                 onSetShowingResults = { isShowingSearchResults = it },

@@ -29,7 +29,20 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import com.jaben.jtv.ui.components.isDpadConfirmKey
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Backspace
@@ -92,6 +105,7 @@ fun TvSearchPane(
     searchHistory: List<String>,
     onClearHistory: () -> Unit,
     extraHintTitles: List<String>,
+    onFetchOnlineSuggestions: suspend (String) -> List<String> = { emptyList() },
     lanUrl: String,
     isShowingResults: Boolean,
     onSetShowingResults: (Boolean) -> Unit,
@@ -115,6 +129,10 @@ fun TvSearchPane(
             showQrPushDialog = false
         }
     }
+    val searchInputFocusRequester = remember { FocusRequester() }
+    val textFieldFocusRequester = remember { FocusRequester() }
+    val searchActionBtnFocus = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
     val firstKeyFocusRequester = remember { FocusRequester() }
     var lastTypedKeyReq by remember { mutableStateOf<FocusRequester?>(null) }
     LaunchedEffect(searchQuery) {
@@ -161,13 +179,38 @@ fun TvSearchPane(
         state
     }
 
-    val suggestions = remember(searchQuery, searchHistory, extraHintTitles) {
+    var onlineSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            onlineSuggestions = emptyList()
+        } else {
+            kotlinx.coroutines.delay(180L)
+            val fetched = runCatching { onFetchOnlineSuggestions(q) }.getOrDefault(emptyList())
+            if (searchQuery.trim() == q) {
+                onlineSuggestions = fetched
+            }
+        }
+    }
+    val localSuggestions = remember(searchQuery, searchHistory, extraHintTitles) {
         PinyinSearchHelper.suggest(
             query = searchQuery,
             history = searchHistory,
             extraTitles = extraHintTitles,
             limit = 60
         )
+    }
+    val suggestions = remember(searchQuery, localSuggestions, onlineSuggestions, searchHistory) {
+        if (searchQuery.isBlank()) {
+            localSuggestions
+        } else {
+            val histSet = searchHistory.map { it.trim().lowercase(java.util.Locale.ROOT) }.toSet()
+            (localSuggestions + onlineSuggestions)
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it.lowercase(java.util.Locale.ROOT) !in histSet }
+                .distinct()
+                .take(60)
+        }
     }
 
     val fullKeys = remember {
@@ -197,9 +240,11 @@ fun TvSearchPane(
     }
 
     LaunchedEffect(isShowingResults) {
-        if (!isShowingResults) {
+        if (isShowingResults) {
+            runCatching { keyboardController?.hide() }
+        } else {
             kotlinx.coroutines.delay(50L)
-            runCatching { firstKeyFocusRequester.requestFocus() }
+            runCatching { searchInputFocusRequester.requestFocus() }
         }
     }
 
@@ -254,13 +299,49 @@ fun TvSearchPane(
                 )
             }
 
-            // 输入预览框
+            // 搜索输入框（默认获焦，按确认键唤醒系统输入法直接输入）
+            var isInputFocused by remember { mutableStateOf(false) }
+            var allowTextFieldFocus by remember { mutableStateOf(false) }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(TvSurfaceDark)
-                    .border(1.dp, TvFocusBorderColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .background(if (isInputFocused) TvSurfaceElevated else TvSurfaceDark)
+                    .border(
+                        width = if (isInputFocused) 2.5.dp else 1.dp,
+                        color = if (isInputFocused) TvFocusBorderColor else TvFocusBorderColor.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    .focusRequester(searchInputFocusRequester)
+                    .onFocusChanged {
+                        val f = it.isFocused || it.hasFocus
+                        isInputFocused = f
+                        if (!f) allowTextFieldFocus = false
+                    }
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyUp && isDpadConfirmKey(ev.nativeKeyEvent.keyCode)) {
+                            allowTextFieldFocus = true
+                            runCatching { textFieldFocusRequester.requestFocus() }
+                            keyboardController?.show()
+                            true
+                        } else if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
+                            keyboardController?.hide()
+                            runCatching { searchActionBtnFocus.requestFocus() }
+                            true
+                        } else if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) {
+                            focusRightFirstItem()
+                            true
+                        } else false
+                    }
+                    .focusable()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        allowTextFieldFocus = true
+                        runCatching { textFieldFocusRequester.requestFocus() }
+                        keyboardController?.show()
+                    }
                     .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
                 Row(
@@ -273,16 +354,46 @@ fun TvSearchPane(
                         tint = TvFocusBorderColor,
                         modifier = Modifier.size(20.dp)
                     )
-                    Text(
-                        text = if (searchQuery.isEmpty()) "输入片名或拼音首字母（如 MZTK）" else searchQuery,
-                        color = if (searchQuery.isEmpty()) Color(0xFF64748B) else Color.White,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "按确认键输入片名或拼音首字母",
+                                color = Color(0xFF64748B),
+                                fontSize = 16.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = {
+                                onSearchQueryChange(it)
+                                onSetShowingResults(false)
+                            },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = Color.White,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            cursorBrush = SolidColor(TvFocusBorderColor),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    if (searchQuery.isNotBlank()) {
+                                        keyboardController?.hide()
+                                        onTriggerSearch(searchQuery)
+                                    }
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusProperties { canFocus = allowTextFieldFocus }
+                                .focusRequester(textFieldFocusRequester)
+                        )
+                    }
                 }
             }
 
@@ -318,6 +429,7 @@ fun TvSearchPane(
                     icon = Icons.Rounded.Search,
                     accent = true,
                     fontSize = 17.5.sp,
+                    focusRequester = searchActionBtnFocus,
                     onClick = {
                         if (searchQuery.isNotBlank()) {
                             onTriggerSearch(searchQuery)

@@ -1378,7 +1378,7 @@ class TvBoxRepository(context: Context) {
                                 maybeEmitIncremental()
                                 return@withPermit
                             }
-                            val (kbps, res) = probeStreamSpeedAndResolution(streamUrl)
+                            val (kbps, res) = runCatching { probeStreamSpeedAndResolution(streamUrl) }.getOrDefault(-1.0 to "")
                             if (kbps > 0.0) {
                                 siteSpeedMap[item.siteKey] = kbps
                             }
@@ -1601,6 +1601,87 @@ class TvBoxRepository(context: Context) {
         }
         if (list.isNotEmpty()) doubanHotCache[category] = list
         list
+    }
+
+    private val onlineSuggestCache = android.util.LruCache<String, List<String>>(120)
+
+    fun getAllCachedDoubanTitles(): List<String> {
+        return doubanHotCache.values.flatten().map { it.vodName }.filter { it.isNotBlank() }.distinct()
+    }
+
+    suspend fun fetchOnlineTitleSuggestions(query: String): List<String> = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.isEmpty()) return@withContext emptyList()
+        onlineSuggestCache.get(q.lowercase(Locale.ROOT))?.let { return@withContext it }
+
+        val enc = URLEncoder.encode(q, "UTF-8")
+        fun getText(url: String, referer: String? = null): String? = runCatching {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                connectTimeout = 3_000
+                readTimeout = 3_500
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+                if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
+            }
+            try {
+                if (conn.responseCode in 200..299) conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } else null
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+
+        val results = coroutineScope {
+            val iqiyiDef = async {
+                runCatching {
+                    val raw = getText("https://suggest.video.iqiyi.com/?key=$enc&platform=11&r=1", "https://www.iqiyi.com/") ?: return@runCatching emptyList()
+                    val arr = JSONObject(raw).optJSONArray("data") ?: return@runCatching emptyList()
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val name = arr.optJSONObject(i)?.optString("name")?.trim().orEmpty()
+                            if (name.isNotBlank()) add(name)
+                        }
+                    }
+                }.getOrDefault(emptyList())
+            }
+            val qqDef = async {
+                runCatching {
+                    val raw = getText("https://s.video.qq.com/smartbox?plat=2&ver=0&num=20&otype=json&query=$enc", "https://v.qq.com/") ?: return@runCatching emptyList()
+                    val jsonStr = raw.trim().removePrefix("QZOutputJson=").trimEnd(';', ' ')
+                    val arr = JSONObject(jsonStr).optJSONArray("item") ?: return@runCatching emptyList()
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val w = arr.optJSONObject(i)?.optString("word")?.trim().orEmpty()
+                            if (w.isNotBlank()) add(w)
+                        }
+                    }
+                }.getOrDefault(emptyList())
+            }
+            val dbDef = async {
+                runCatching {
+                    val raw = getText("https://movie.douban.com/j/subject_suggest?q=$enc", "https://movie.douban.com/") ?: return@runCatching emptyList()
+                    val arr = JSONArray(raw)
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val t = arr.optJSONObject(i)?.optString("title")?.trim().orEmpty()
+                            if (t.isNotBlank()) add(t)
+                        }
+                    }
+                }.getOrDefault(emptyList())
+            }
+            val l1 = iqiyiDef.await()
+            val l2 = qqDef.await()
+            val l3 = dbDef.await()
+            (l3 + l1 + l2)
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it.length <= 36 }
+                .distinct()
+                .take(45)
+        }
+        if (results.isNotEmpty()) {
+            onlineSuggestCache.put(q.lowercase(Locale.ROOT), results)
+        }
+        results
     }
 
     suspend fun searchDoubanSuggest(query: String): List<VodItem> = withContext(Dispatchers.IO) {
