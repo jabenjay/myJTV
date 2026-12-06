@@ -37,7 +37,10 @@ import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -120,7 +123,7 @@ fun TvFullscreenControlBar(
             )
             .padding(horizontal = 28.dp, vertical = 20.dp)
     ) {
-        var fsQrBmp by androidx.compose.runtime.remember(lanUrl) { androidx.compose.runtime.mutableStateOf<Bitmap?>(null) }
+        var fsQrBmp by remember(lanUrl) { mutableStateOf<Bitmap?>(null) }
         LaunchedEffect(lanUrl) {
             if (lanUrl.isNotBlank()) {
                 fsQrBmp = withContext(Dispatchers.Default) {
@@ -159,10 +162,11 @@ fun TvFullscreenControlBar(
                     fontSize = 12.sp
                 )
             }
-            if (lanUrl.isNotBlank() && fsQrBmp != null) {
+            val bmp = fsQrBmp
+            if (lanUrl.isNotBlank() && bmp != null) {
                 Spacer(Modifier.width(16.dp))
                 Image(
-                    bitmap = fsQrBmp!!.asImageBitmap(),
+                    bitmap = bmp.asImageBitmap(),
                     contentDescription = "手机扫码遥控",
                     modifier = Modifier
                         .size(88.dp)

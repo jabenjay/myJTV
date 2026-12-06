@@ -206,6 +206,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download JTV Release APK Artifact
         uses: actions/download-artifact@v4
         with:
@@ -232,3 +235,31 @@ jobs:
           files: release_files/*
           prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
+
+      - name: Update Next Default Version in Workflow
+        if: needs.prepare.outputs.build_type == 'release'
+        env:
+          CUR_VER: ${{ needs.prepare.outputs.version_name }}
+          CUR_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          MAJOR=$(printf '%s' "$CUR_VER" | cut -d. -f1)
+          MINOR=$(printf '%s' "$CUR_VER" | cut -d. -f2)
+          PATCH=$(printf '%s' "$CUR_VER" | cut -d. -f3)
+          NEXT_VER="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          python3 - << 'PYEOF'
+          import re, os
+          p = ".github/workflows/build-jtv.yml"
+          txt = open(p, encoding="utf-8").read()
+          cur_tag = os.environ["CUR_TAG"]
+          next_ver = os.environ["NEXT_VER"]
+          pat = re.compile(r"(release_version:\n\s*description:\s*)'[^']*'(\n\s*required:\s*false\n\s*default:\s*)'[^']*'")
+          txt = pat.sub(rf"\1'发布版本号（上次 Release: {cur_tag}，默认自动 +0.0.1）'\2'{next_ver}'", txt, count=1)
+          open(p, "w", encoding="utf-8").write(txt)
+          PYEOF
+          if ! git diff --quiet .github/workflows/build-jtv.yml; then
+            git add .github/workflows/build-jtv.yml
+            git commit -m "chore: bump default version to ${NEXT_VER} [skip ci]" || true
+            git push || true
+          fi
