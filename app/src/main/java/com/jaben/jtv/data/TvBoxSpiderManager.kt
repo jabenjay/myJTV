@@ -200,6 +200,14 @@ class TvBoxSpiderManager(
                         initCls.getMethod("init", android.app.Application::class.java).invoke(null, appContext)
                     }
                 }
+                runCatching {
+                    val proxyCls = runCatching { loader.loadClass("com.github.catvod.spider.Proxy") }.getOrNull()
+                        ?: runCatching { loader.loadClass("com.github.catvod.Proxy") }.getOrNull()
+                    proxyCls?.let { cls ->
+                        runCatching { cls.getMethod("init").invoke(null) }
+                            .onFailure { runCatching { cls.getMethod("init", Context::class.java).invoke(null, appContext) } }
+                    }
+                }
             }
             onLog?.invoke("[JAR-OK] 加载成功: $url (${sizeBytes / 1024}KB)")
             classLoaders[url] = loader

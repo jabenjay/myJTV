@@ -547,6 +547,9 @@ fun TvBoxScreen(
             okClientBuilder.sslSocketFactory(sslFactory, tm)
         }
         val okClient = okClientBuilder.build()
+        val okHttp11Client = okClient.newBuilder()
+            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+            .build()
         val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
         val httpFactory = androidx.media3.datasource.DataSource.Factory {
             object : androidx.media3.datasource.BaseDataSource(true) {
@@ -554,8 +557,10 @@ fun TvBoxScreen(
                 private var stream: java.io.InputStream? = null
                 private var openedUri: android.net.Uri? = null
                 private var bytesRemaining: Long = 0L
+                private var started: Boolean = false
 
                 override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
+                    started = false
                     transferInitializing(dataSpec)
                     val urlStr = dataSpec.uri.toString()
                     val playHeaders = tvBoxActivePlayHeaders.get()
@@ -619,17 +624,17 @@ fun TvBoxScreen(
                         resp.close()
                         resp = okClient.newCall(buildReq(ua, addOriginReferer = true)).execute()
                     }
-                    if (resp.code == 403 || resp.code == 444) {
+                    if (resp.code == 403 || resp.code == 444 || resp.code == 404) {
                         resp.close()
-                        resp = okClient.newCall(buildReq("okhttp/3.12.11", addOriginReferer = false)).execute()
+                        resp = okHttp11Client.newCall(buildReq("okhttp/3.12.11", addOriginReferer = false)).execute()
                     }
                     if (resp.code == 403 || resp.code == 444) {
                         resp.close()
-                        resp = okClient.newCall(buildReq("Lavf/58.76.100", addOriginReferer = false)).execute()
+                        resp = okHttp11Client.newCall(buildReq("Lavf/58.76.100", addOriginReferer = false)).execute()
                     }
                     if (resp.code == 403 || resp.code == 444) {
                         resp.close()
-                        resp = okClient.newCall(buildReq("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36", addOriginReferer = !hasExplicitRef)).execute()
+                        resp = okHttp11Client.newCall(buildReq("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36", addOriginReferer = !hasExplicitRef)).execute()
                     }
                     response = resp
                     if (!resp.isSuccessful) {
@@ -656,6 +661,7 @@ fun TvBoxScreen(
                         androidx.media3.common.C.LENGTH_UNSET.toLong()
                     }
                     transferStarted(dataSpec)
+                    started = true
                     return bytesRemaining
                 }
 
@@ -684,7 +690,10 @@ fun TvBoxScreen(
                     runCatching { response?.close() }
                     stream = null
                     response = null
-                    transferEnded()
+                    if (started) {
+                        started = false
+                        transferEnded()
+                    }
                 }
             }
         }
@@ -1502,7 +1511,9 @@ fun TvBoxScreen(
             val lineFlag = lines[safeLine].flag
             scope.launch {
                 val spRes = try {
-                    repo.resolveSpiderPlayResult(curPlaySite, lineFlag, rawUrl)
+                    kotlinx.coroutines.withTimeoutOrNull(18_000L) {
+                        repo.resolveSpiderPlayResult(curPlaySite, lineFlag, rawUrl)
+                    }
                 } finally {
                     isResolvingSpiderPlay = false
                 }
@@ -1513,7 +1524,12 @@ fun TvBoxScreen(
                     } else {
                         val parsePrefix = parsedConfig?.parses?.firstOrNull { it.type == 0 || it.type == 1 }?.url
                             ?: curPlaySite.playUrl.takeIf { it.isNotBlank() }
-                        sniffingWebUrl = if (!parsePrefix.isNullOrBlank() && !rawUrl.startsWith(parsePrefix)) "$parsePrefix$rawUrl" else rawUrl
+                        val candidateSniff = if (!parsePrefix.isNullOrBlank() && !rawUrl.startsWith(parsePrefix)) "$parsePrefix$rawUrl" else rawUrl
+                        if (candidateSniff.startsWith("http://", ignoreCase = true) || candidateSniff.startsWith("https://", ignoreCase = true)) {
+                            sniffingWebUrl = candidateSniff
+                        } else {
+                            sniffingWebUrl = null
+                        }
                     }
                 }
             }
@@ -2687,9 +2703,23 @@ fun TvBoxScreen(
                             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                                 val u = request?.url?.toString().orEmpty()
                                 val lower = u.lowercase(Locale.ROOT)
-                                if (lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".flv")) {
+                                val cleanPath = lower.substringBefore('?').substringBefore('#')
+                                val isMediaPath = cleanPath.endsWith(".m3u8") || cleanPath.endsWith(".mp4") || cleanPath.endsWith(".flv") ||
+                                    lower.contains("/m3u8") || lower.contains(".m3u8?")
+                                val isNoise = cleanPath.endsWith(".jpg") || cleanPath.endsWith(".png") || cleanPath.endsWith(".js") ||
+                                    cleanPath.endsWith(".css") || lower.contains("tongji") || lower.contains("analytics")
+                                if (isMediaPath && !isNoise && (lower.startsWith("http://") || lower.startsWith("https://"))) {
+                                    val wvHeaders = buildMap {
+                                        put("Referer", targetSniff)
+                                        val ck = runCatching { android.webkit.CookieManager.getInstance().getCookie(u) }.getOrNull().orEmpty()
+                                        if (ck.isNotBlank()) put("Cookie", ck)
+                                        request?.requestHeaders?.forEach { (k, v) ->
+                                            if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+                                        }
+                                    }
                                     post {
                                         if (sniffingWebUrl == targetSniff) {
+                                            tvBoxActivePlayHeaders.set(wvHeaders)
                                             sniffingWebUrl = null
                                             resolvedStreamUrl = u
                                         }

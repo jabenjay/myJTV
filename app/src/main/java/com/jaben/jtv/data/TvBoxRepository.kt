@@ -409,14 +409,38 @@ class TvBoxRepository(context: Context) {
         prefs.edit().remove(KEY_SEARCH_HISTORY).apply()
     }
 
+    private fun normalizeUrlForDedupe(raw: String): String {
+        val t = raw.trim().lowercase(Locale.ROOT)
+        return t
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .removePrefix("www.")
+            .trimEnd('/')
+    }
+
+    private fun siteDedupeSignature(site: TvBoxSite): String {
+        return if (site.isHttpDirectSupported) {
+            "http:${normalizeUrlForDedupe(site.effectiveApi)}"
+        } else {
+            val apiNorm = site.api.trim().lowercase(Locale.ROOT)
+            val extTrim = site.ext.trim()
+            val extNorm = if (extTrim.startsWith("http://", ignoreCase = true) || extTrim.startsWith("https://", ignoreCase = true)) {
+                normalizeUrlForDedupe(extTrim)
+            } else {
+                extTrim.take(120)
+            }
+            "plugin:$apiNorm|$extNorm"
+        }
+    }
+
     suspend fun collectHttpDirectSites(currentSites: List<TvBoxSite>): List<TvBoxSite> = withContext(Dispatchers.IO) {
         val result = mutableListOf<TvBoxSite>()
         val seenKeys = mutableSetOf<String>()
         currentSites.filter { it.isAnySupported && it.searchable }.forEach { s ->
-            if (seenKeys.add("${s.key}|${s.effectiveApi}|${s.ext.take(48)}")) result.add(s)
+            if (seenKeys.add(siteDedupeSignature(s))) result.add(s)
         }
         BUILTIN_DIRECT_CMS_SITES.forEach { s ->
-            if (seenKeys.add("${s.key}|${s.effectiveApi}|${s.ext.take(48)}")) result.add(s)
+            if (seenKeys.add(siteDedupeSignature(s))) result.add(s)
         }
         val subs = getSubscriptions()
         val uncachedSubs = mutableListOf<TvBoxSubscription>()
@@ -429,7 +453,7 @@ class TvBoxRepository(context: Context) {
                 null
             }
             cfg?.sites?.filter { it.isAnySupported && it.searchable }?.forEach { s ->
-                if (seenKeys.add("${s.key}|${s.effectiveApi}|${s.ext.take(48)}")) {
+                if (seenKeys.add(siteDedupeSignature(s))) {
                     result.add(s)
                 }
             }
@@ -464,7 +488,7 @@ class TvBoxRepository(context: Context) {
             ch.close()
             for ((sub, cfg) in loadedPairs) {
                 cfg.sites.filter { it.isAnySupported && it.searchable }.forEach { s ->
-                    if (seenKeys.add("${s.key}|${s.effectiveApi}|${s.ext.take(48)}")) result.add(s)
+                    if (seenKeys.add(siteDedupeSignature(s))) result.add(s)
                 }
                 cfg.repos.take(6).forEach { r -> multiRepoTargets.add(sub to r) }
                 if (result.size >= 240) break
@@ -491,7 +515,7 @@ class TvBoxRepository(context: Context) {
             ch.close()
             for (cfg in innerConfigs) {
                 cfg.sites.filter { it.isAnySupported && it.searchable }.forEach { s ->
-                    if (seenKeys.add("${s.key}|${s.effectiveApi}|${s.ext.take(48)}")) result.add(s)
+                    if (seenKeys.add(siteDedupeSignature(s))) result.add(s)
                 }
                 if (result.size >= 240) break
             }
@@ -1132,11 +1156,12 @@ class TvBoxRepository(context: Context) {
         onPartialResults: (suspend (List<VodItem>) -> Unit)? = null
     ): List<VodItem> = withContext(Dispatchers.IO) {
         val allowJar = getEnableJarSpider()
-        val httpAndRuleTargets = sites.filter { (it.isHttpDirectSupported || it.isXbpqOrXyq) && it.searchable }
+        val dedupedSites = sites.distinctBy { siteDedupeSignature(it) }
+        val httpAndRuleTargets = dedupedSites.filter { (it.isHttpDirectSupported || it.isXbpqOrXyq) && it.searchable }
             .sortedByDescending { siteLaunchPriority(it) }
             .take(28)
         val jarTargets = if (allowJar) {
-            sites.filter { !it.isHttpDirectSupported && !it.isXbpqOrXyq && it.isSpiderPlugin && it.searchable }
+            dedupedSites.filter { !it.isHttpDirectSupported && !it.isXbpqOrXyq && it.isSpiderPlugin && it.searchable }
                 .sortedByDescending { siteLaunchPriority(it) }
                 .take(8)
         } else emptyList()
