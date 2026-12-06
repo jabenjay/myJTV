@@ -4,6 +4,8 @@ import com.jaben.jtv.data.LanPushEvent
 import com.jaben.jtv.data.AppUpdateChecker
 import com.jaben.jtv.data.LanPushServer
 import com.jaben.jtv.data.UpdateCheckResult
+import com.jaben.jtv.data.CloudDriveType
+import com.jaben.jtv.data.TvBoxCloudDriveAuthManager
 import com.jaben.jtv.data.TvBoxPlayerPreferences
 import com.jaben.jtv.data.TvPlayerPrefsState
 import com.jaben.jtv.tools.qr.QrCodeHelper
