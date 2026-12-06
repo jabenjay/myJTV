@@ -1,7 +1,10 @@
 package com.jaben.jtv.ui.screens
 
 import android.graphics.Bitmap
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -113,6 +116,23 @@ fun TvSearchPane(
         }
     }
     val firstKeyFocusRequester = remember { FocusRequester() }
+    val firstHistoryFocusRequester = remember { FocusRequester() }
+    val firstSuggestionFocusRequester = remember { FocusRequester() }
+    val leftPaneScope = rememberCoroutineScope()
+    val rightScrollState = rememberScrollState()
+    val focusRightFirstItem: () -> Unit = {
+        leftPaneScope.launch {
+            if (rightScrollState.value > 0) {
+                rightScrollState.animateScrollTo(0)
+                kotlinx.coroutines.delay(16L)
+            }
+            if (searchHistory.isNotEmpty()) {
+                runCatching { firstHistoryFocusRequester.requestFocus() }
+            } else {
+                runCatching { firstSuggestionFocusRequester.requestFocus() }
+            }
+        }
+    }
 
     val qrBitmap by remember(lanUrl) {
         mutableStateOf<Bitmap?>(null)
@@ -197,6 +217,7 @@ fun TvSearchPane(
                 TvActionButton(
                     text = "返回",
                     icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    fontSize = 17.sp,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     onClick = onBackHome
                 )
@@ -204,6 +225,7 @@ fun TvSearchPane(
                     text = "扫码输入",
                     icon = Icons.Rounded.QrCode2,
                     selected = showQrPushDialog,
+                    fontSize = 17.sp,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     onClick = { showQrPushDialog = true }
                 )
@@ -211,9 +233,15 @@ fun TvSearchPane(
                 TvActionButton(
                     text = if (useT9Mode) "全字母" else "T9九宫格",
                     icon = Icons.Rounded.Keyboard,
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    onClick = { useT9Mode = !useT9Mode }
+                    onClick = { useT9Mode = !useT9Mode },
+                    modifier = Modifier.onPreviewKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) {
+                            focusRightFirstItem()
+                            true
+                        } else false
+                    }
                 )
             }
 
@@ -234,12 +262,12 @@ fun TvSearchPane(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = null,
                         tint = TvFocusBorderColor,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                     Text(
                         text = if (searchQuery.isEmpty()) "输入片名或拼音首字母（如 MZTK）" else searchQuery,
                         color = if (searchQuery.isEmpty()) Color(0xFF64748B) else Color.White,
-                        fontSize = 15.sp,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         softWrap = false,
@@ -257,6 +285,7 @@ fun TvSearchPane(
                 TvActionButton(
                     text = "退格",
                     icon = Icons.AutoMirrored.Rounded.Backspace,
+                    fontSize = 17.5.sp,
                     onClick = {
                         if (searchQuery.isNotEmpty()) {
                             onSearchQueryChange(searchQuery.dropLast(1))
@@ -268,6 +297,7 @@ fun TvSearchPane(
                 TvActionButton(
                     text = "清空",
                     icon = Icons.Rounded.Clear,
+                    fontSize = 17.5.sp,
                     onClick = {
                         onSearchQueryChange("")
                         onSetShowingResults(false)
@@ -278,12 +308,20 @@ fun TvSearchPane(
                     text = "搜片",
                     icon = Icons.Rounded.Search,
                     accent = true,
+                    fontSize = 17.5.sp,
                     onClick = {
                         if (searchQuery.isNotBlank()) {
                             onTriggerSearch(searchQuery)
                         }
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) {
+                                focusRightFirstItem()
+                                true
+                            } else false
+                        }
                 )
             }
 
@@ -309,7 +347,16 @@ fun TvSearchPane(
                                     shape = RoundedCornerShape(8.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(36.dp)
+                                        .height(40.dp)
+                                        .onPreviewKeyEvent { ev ->
+                                            if (colIdx == rowKeys.lastIndex &&
+                                                ev.type == KeyEventType.KeyDown &&
+                                                ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                                            ) {
+                                                focusRightFirstItem()
+                                                true
+                                            } else false
+                                        }
                                 ) { isFocused ->
                                     Box(
                                         modifier = Modifier.fillMaxSize(),
@@ -318,7 +365,7 @@ fun TvSearchPane(
                                         TvSingleLineText(
                                             text = keyLabel,
                                             color = if (isFocused) Color.White else Color(0xFFE2E8F0),
-                                            fontSize = 14.sp,
+                                            fontSize = 17.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
@@ -349,7 +396,16 @@ fun TvSearchPane(
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(48.dp)
+                                        .height(52.dp)
+                                        .onPreviewKeyEvent { ev ->
+                                            if (colIdx == rowItems.lastIndex &&
+                                                ev.type == KeyEventType.KeyDown &&
+                                                ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                                            ) {
+                                                focusRightFirstItem()
+                                                true
+                                            } else false
+                                        }
                                 ) { isFocused ->
                                     Column(
                                         modifier = Modifier.fillMaxSize(),
@@ -359,14 +415,14 @@ fun TvSearchPane(
                                         TvSingleLineText(
                                             text = digit,
                                             color = if (isFocused) Color.White else Color(0xFFF8FAFC),
-                                            fontSize = 15.sp,
+                                            fontSize = 17.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                         if (letters.isNotEmpty()) {
                                             TvSingleLineText(
                                                 text = letters,
                                                 color = if (isFocused) TvFocusBorderColor else Color(0xFF94A3B8),
-                                                fontSize = 9.sp
+                                                fontSize = 10.5.sp
                                             )
                                         }
                                     }
@@ -397,7 +453,7 @@ fun TvSearchPane(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(rightScrollState),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     if (searchHistory.isNotEmpty()) {
@@ -421,27 +477,30 @@ fun TvSearchPane(
                                 TvSingleLineText(
                                     text = "历史搜索",
                                     color = Color.White,
-                                    fontSize = 16.sp,
+                                    fontSize = 18.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                             TvActionButton(
                                 text = "清空历史",
                                 icon = Icons.Rounded.DeleteOutline,
+                                fontSize = 17.sp,
                                 onClick = onClearHistory
                             )
                         }
 
-                        searchHistory.take(12).chunked(4).forEach { rowHist ->
+                        searchHistory.take(12).chunked(4).forEachIndexed { hRowIdx, rowHist ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(end = 112.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                rowHist.forEach { h ->
+                                rowHist.forEachIndexed { hColIdx, h ->
                                     TvActionButton(
                                         text = h,
+                                        fontSize = 17.sp,
+                                        focusRequester = if (hRowIdx == 0 && hColIdx == 0) firstHistoryFocusRequester else null,
                                         onClick = {
                                             onSearchQueryChange(h)
                                             onTriggerSearch(h)
@@ -473,7 +532,7 @@ fun TvSearchPane(
                         TvSingleLineText(
                             text = if (searchQuery.isBlank()) "热搜推荐与首字母联想" else "“$searchQuery” 智能联想结果",
                             color = Color.White,
-                            fontSize = 16.sp,
+                            fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -483,21 +542,23 @@ fun TvSearchPane(
                             text = "直接全网聚合搜索「$searchQuery」",
                             icon = Icons.Rounded.Search,
                             accent = true,
+                            focusRequester = firstSuggestionFocusRequester,
                             onClick = { onTriggerSearch(searchQuery) }
                         )
                     } else {
-                        suggestions.chunked(3).forEach { rowSuggestions ->
+                        suggestions.chunked(3).forEachIndexed { sRowIdx, rowSuggestions ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                rowSuggestions.forEach { word ->
+                                rowSuggestions.forEachIndexed { sColIdx, word ->
                                     val ini = remember(word) { PinyinSearchHelper.toInitials(word) }
                                     TvFocusCard(
                                         onClick = {
                                             onSearchQueryChange(word)
                                             onTriggerSearch(word)
                                         },
+                                        focusRequester = if (sRowIdx == 0 && sColIdx == 0) firstSuggestionFocusRequester else null,
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.weight(1f)
                                     ) { isFocused ->
@@ -511,7 +572,7 @@ fun TvSearchPane(
                                             TvSingleLineText(
                                                 text = word,
                                                 color = if (isFocused) Color.White else Color(0xFFE2E8F0),
-                                                fontSize = 14.5.sp,
+                                                fontSize = 16.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier.weight(1f)
                                             )
@@ -520,7 +581,7 @@ fun TvSearchPane(
                                                 TvSingleLineText(
                                                     text = ini.take(6),
                                                     color = if (isFocused) TvFocusBorderColor else Color(0xFF64748B),
-                                                    fontSize = 11.5.sp
+                                                    fontSize = 13.sp
                                                 )
                                             }
                                         }
@@ -559,6 +620,7 @@ fun TvSearchPane(
                     TvActionButton(
                         text = "返回键盘",
                         icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        fontSize = 17.sp,
                         onClick = {
                             onSearchQueryChange("")
                             onSetShowingResults(false)
@@ -568,7 +630,7 @@ fun TvSearchPane(
                         TvSingleLineText(
                             text = "“$activeSearchKeyword” 搜到 ${searchResultItems.size} 条结果",
                             color = Color.White,
-                            fontSize = 17.sp,
+                            fontSize = 18.5.sp,
                             fontWeight = FontWeight.Bold
                         )
                         TvSingleLineText(
@@ -578,7 +640,7 @@ fun TvSearchPane(
                                 else -> "测速完成（顺序已固定，请自行选源播放）"
                             },
                             color = TvFocusBorderColor,
-                            fontSize = 13.5.sp
+                            fontSize = 14.5.sp
                         )
                     }
                     if (isSearching || isProbingMetrics) {
@@ -611,6 +673,7 @@ fun TvSearchPane(
                             text = "全部 (${searchResultItems.size})",
                             selected = selectedSiteKey.isBlank(),
                             accent = selectedSiteKey.isBlank(),
+                            fontSize = 17.sp,
                             focusRequester = allSiteBtnFocus,
                             onClick = { onSelectSiteKey("") }
                         )
@@ -620,6 +683,7 @@ fun TvSearchPane(
                             text = "$sName ($count)",
                             selected = selectedSiteKey == sKey,
                             accent = selectedSiteKey == sKey,
+                            fontSize = 17.sp,
                             onClick = { onSelectSiteKey(sKey) }
                         )
                     }
@@ -642,9 +706,9 @@ fun TvSearchPane(
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(7),
                         state = searchGridState,
-                        contentPadding = PaddingValues(vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         itemsIndexed(
@@ -684,28 +748,50 @@ fun TvSearchPane(
                                             return@onPreviewKeyEvent true
                                         } else if (code == android.view.KeyEvent.KEYCODE_DPAD_DOWN && idx + cols < filteredResults.size) {
                                             val targetIdx = idx + cols
-                                            val rowStart = (targetIdx / cols) * cols
-                                            val isVis = searchGridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
-                                            if (isVis) {
+                                            val layout = searchGridState.layoutInfo
+                                            val itemInfo = layout.visibleItemsInfo.firstOrNull { it.index == targetIdx }
+                                            val vpStart = layout.viewportStartOffset
+                                            val vpEnd = layout.viewportEndOffset
+                                            if (itemInfo != null && itemInfo.offset.y >= vpStart && (itemInfo.offset.y + itemInfo.size.height) <= vpEnd) {
                                                 runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
                                             } else {
                                                 spScope.launch {
-                                                    searchGridState.animateScrollToItem(rowStart)
-                                                    kotlinx.coroutines.delay(25L)
+                                                    if (itemInfo != null) {
+                                                        val delta = (itemInfo.offset.y + itemInfo.size.height + 24 - vpEnd).toFloat()
+                                                        if (delta > 0f) {
+                                                            searchGridState.animateScrollBy(delta, tween(170, easing = FastOutSlowInEasing))
+                                                        }
+                                                    } else {
+                                                        val curInfo = layout.visibleItemsInfo.firstOrNull { it.index == idx }
+                                                        val step = (curInfo?.size?.height ?: 260) + 24
+                                                        searchGridState.animateScrollBy(step.toFloat(), tween(170, easing = FastOutSlowInEasing))
+                                                    }
+                                                    kotlinx.coroutines.delay(16L)
                                                     runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
                                                 }
                                             }
                                             return@onPreviewKeyEvent true
                                         } else if (code == android.view.KeyEvent.KEYCODE_DPAD_UP && idx >= cols) {
                                             val targetIdx = idx - cols
-                                            val rowStart = (targetIdx / cols) * cols
-                                            val isVis = searchGridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
-                                            if (isVis) {
+                                            val layout = searchGridState.layoutInfo
+                                            val itemInfo = layout.visibleItemsInfo.firstOrNull { it.index == targetIdx }
+                                            val vpStart = layout.viewportStartOffset
+                                            val vpEnd = layout.viewportEndOffset
+                                            if (itemInfo != null && itemInfo.offset.y >= vpStart && (itemInfo.offset.y + itemInfo.size.height) <= vpEnd) {
                                                 runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
                                             } else {
                                                 spScope.launch {
-                                                    searchGridState.animateScrollToItem(rowStart)
-                                                    kotlinx.coroutines.delay(25L)
+                                                    if (itemInfo != null) {
+                                                        val delta = (itemInfo.offset.y - 24 - vpStart).toFloat()
+                                                        if (delta < 0f) {
+                                                            searchGridState.animateScrollBy(delta, tween(170, easing = FastOutSlowInEasing))
+                                                        }
+                                                    } else {
+                                                        val curInfo = layout.visibleItemsInfo.firstOrNull { it.index == idx }
+                                                        val step = -((curInfo?.size?.height ?: 260) + 24)
+                                                        searchGridState.animateScrollBy(step.toFloat(), tween(170, easing = FastOutSlowInEasing))
+                                                    }
+                                                    kotlinx.coroutines.delay(16L)
                                                     runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
                                                 }
                                             }
@@ -807,7 +893,9 @@ private fun TvSearchResultCard(
 ) {
     TvFocusCard(
         onClick = onClick,
-        focusScale = 1.0f,
+        focusScale = 1.05f,
+        focusedBorderColor = TvFocusBorderColor.copy(alpha = 0.55f),
+        focusedBorderWidth = 2.dp,
         focusRequester = focusRequester,
         onFocused = onFocused,
         shape = RoundedCornerShape(12.dp),

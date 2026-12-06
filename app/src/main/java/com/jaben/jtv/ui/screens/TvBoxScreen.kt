@@ -38,7 +38,10 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
@@ -928,6 +931,38 @@ fun TvBoxScreen(
     val sourceConfigBtnFocus = remember { FocusRequester() }
     val appSettingsBtnFocus = remember { FocusRequester() }
     val topQrCardFocus = remember { FocusRequester() }
+    val doubanCategories = remember {
+        listOf(
+            VodCategory("all", "综合"),
+            VodCategory("tv", "连续剧"),
+            VodCategory("movie", "电影"),
+            VodCategory("show", "综艺"),
+            VodCategory("us", "美剧"),
+            VodCategory("us_show", "美综"),
+            VodCategory("jp", "日剧"),
+            VodCategory("jp_show", "日综"),
+            VodCategory("kr", "韩剧"),
+            VodCategory("kr_show", "韩综"),
+            VodCategory("th", "泰剧"),
+            VodCategory("th_show", "泰综")
+        )
+    }
+    var doubanCategoryId by remember { mutableStateOf("all") }
+    val catFocusRequesters = remember { mutableStateMapOf<String, FocusRequester>() }
+    val catRowState = rememberLazyListState()
+    val focusCategoryButton: (String) -> Unit = { targetTypeId ->
+        val targetIdx = doubanCategories.indexOfFirst { it.typeId == targetTypeId }.coerceAtLeast(0)
+        val isVis = catRowState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
+        if (isVis) {
+            runCatching { catFocusRequesters[targetTypeId]?.requestFocus() }
+        } else {
+            scope.launch {
+                catRowState.animateScrollToItem(targetIdx)
+                kotlinx.coroutines.delay(30L)
+                runCatching { catFocusRequesters[targetTypeId]?.requestFocus() }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         val res = runCatching {
@@ -2997,7 +3032,16 @@ fun TvBoxScreen(
                                 if (selectedDetail != null) exitDetailPlayer()
                                 else showTopRepoMenu = true
                             },
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown &&
+                                    ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&
+                                    selectedDetail == null && !isSearchPage
+                                ) {
+                                    focusCategoryButton("all")
+                                    true
+                                } else false
+                            }
                         ) { _ ->
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -3007,7 +3051,7 @@ fun TvBoxScreen(
                                 TvSingleLineText(
                                     text = "JTV",
                                     color = TvFocusBorderColor,
-                                    fontSize = 22.sp,
+                                    fontSize = 24.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                                 TvSingleLineText(
@@ -3017,9 +3061,9 @@ fun TvBoxScreen(
                                         activeRepoEntry?.let { "${activeSub.name}·${it.name}" } ?: activeSub.name
                                     },
                                     color = Color.White,
-                                    fontSize = 16.sp,
+                                    fontSize = 17.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.widthIn(max = if (selectedDetail != null) 200.dp else 72.dp)
+                                    modifier = Modifier.widthIn(max = if (selectedDetail != null) 200.dp else 86.dp)
                                 )
                                 if (selectedDetail == null) {
                                     Icon(
@@ -3079,6 +3123,7 @@ fun TvBoxScreen(
                         TvActionButton(
                             text = "返回列表",
                             icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                            fontSize = 17.5.sp,
                             onClick = { exitDetailPlayer() }
                         )
                     } else {
@@ -3086,20 +3131,40 @@ fun TvBoxScreen(
                             text = "影视库",
                             icon = Icons.Rounded.Movie,
                             selected = !isSearchPage && homeTab == 0,
+                            fontSize = 17.5.sp,
                             onClick = {
                                 isSearchPage = false
                                 isShowingSearchResults = false
                                 homeTab = 0
+                            },
+                            modifier = Modifier.onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown &&
+                                    ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&
+                                    selectedDetail == null && !isSearchPage
+                                ) {
+                                    focusCategoryButton("all")
+                                    true
+                                } else false
                             }
                         )
                         TvActionButton(
                             text = "搜片",
                             icon = Icons.Rounded.Search,
                             selected = isSearchPage,
+                            fontSize = 17.5.sp,
                             focusRequester = searchTabBtnFocus,
                             onClick = {
                                 homeTab = 0
                                 isSearchPage = true
+                            },
+                            modifier = Modifier.onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown &&
+                                    ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&
+                                    selectedDetail == null && !isSearchPage
+                                ) {
+                                    focusCategoryButton("all")
+                                    true
+                                } else false
                             }
                         )
 
@@ -3110,19 +3175,39 @@ fun TvBoxScreen(
                     TvActionButton(
                         text = "源配置",
                         icon = Icons.Rounded.Tune,
+                        fontSize = 17.5.sp,
                         focusRequester = sourceConfigBtnFocus,
                         onClick = {
                             pendingRestoreFocus = sourceConfigBtnFocus
                             showSettingsDialog = true
+                        },
+                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown &&
+                                ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&
+                                selectedDetail == null && !isSearchPage
+                            ) {
+                                focusCategoryButton("all")
+                                true
+                            } else false
                         }
                     )
                     TvActionButton(
                         text = "设置",
                         icon = Icons.Rounded.Settings,
+                        fontSize = 17.5.sp,
                         focusRequester = appSettingsBtnFocus,
                         onClick = {
                             pendingRestoreFocus = appSettingsBtnFocus
                             showAppSettingsDialog = true
+                        },
+                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown &&
+                                ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&
+                                selectedDetail == null && !isSearchPage
+                            ) {
+                                focusCategoryButton("all")
+                                true
+                            } else false
                         }
                     )
 
@@ -3467,27 +3552,11 @@ fun TvBoxScreen(
                                 modifier = Modifier.weight(1f).fillMaxWidth()
                             )
                         } else {
-                            val doubanCategories = remember {
-                                listOf(
-                                    VodCategory("all", "综合"),
-                                    VodCategory("tv", "连续剧"),
-                                    VodCategory("movie", "电影"),
-                                    VodCategory("show", "综艺"),
-                                    VodCategory("us", "美剧"),
-                                    VodCategory("us_show", "美综"),
-                                    VodCategory("jp", "日剧"),
-                                    VodCategory("jp_show", "日综"),
-                                    VodCategory("kr", "韩剧"),
-                                    VodCategory("kr_show", "韩综"),
-                                    VodCategory("th", "泰剧"),
-                                    VodCategory("th_show", "泰综")
-                                )
-                            }
-                            var doubanCategoryId by remember { mutableStateOf("all") }
                             var doubanWallItems by remember { mutableStateOf<List<VodItem>>(emptyList()) }
                             var isLoadingDoubanWall by remember { mutableStateOf(false) }
 
                             LaunchedEffect(doubanCategoryId) {
+                                kotlinx.coroutines.delay(120L)
                                 isLoadingDoubanWall = true
                                 val fetched = runCatching { repo.fetchDoubanHot(doubanCategoryId) }.getOrDefault(emptyList())
                                 if (fetched.isNotEmpty()) {
@@ -3496,20 +3565,75 @@ fun TvBoxScreen(
                                 isLoadingDoubanWall = false
                             }
 
+                            val displayWallItems = doubanWallItems.ifEmpty { vodItems }
+                            val wallRows = remember(displayWallItems) { displayWallItems.chunked(7) }
+                            val homeListState = rememberLazyListState()
+                            val historyRowState = rememberLazyListState()
+                            val hasHistoryRow = doubanCategoryId == "all" && watchHistory.isNotEmpty()
+                            val historyFocusReqs = remember { mutableStateMapOf<Int, FocusRequester>() }
+                            val wallFocusRequesters = remember { mutableStateMapOf<Pair<Int, Int>, FocusRequester>() }
+
                             Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                // 顶部横向豆瓣热榜分类：连续剧 / 电影 / 综艺 / 美剧 / 日剧 / 韩剧 / 泰剧
+                                // 顶部横向豆瓣热榜分类：获焦即自动切换海报墙
                                 LazyRow(
+                                    state = catRowState,
                                     contentPadding = PaddingValues(start = 20.dp, end = 128.dp, top = 6.dp, bottom = 10.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    items(doubanCategories, key = { it.typeId }) { cat ->
+                                    itemsIndexed(doubanCategories, key = { _, it -> it.typeId }) { cIdx, cat ->
                                         val sel = doubanCategoryId == cat.typeId
+                                        val cReq = remember(cat.typeId) { FocusRequester() }
+                                        DisposableEffect(cat.typeId, cReq) {
+                                            catFocusRequesters[cat.typeId] = cReq
+                                            onDispose {
+                                                if (catFocusRequesters[cat.typeId] === cReq) catFocusRequesters.remove(cat.typeId)
+                                            }
+                                        }
                                         TvActionButton(
                                             text = cat.typeName,
                                             selected = sel,
                                             accent = sel,
-                                            onClick = { doubanCategoryId = cat.typeId }
+                                            fontSize = 17.5.sp,
+                                            focusRequester = cReq,
+                                            onFocused = { doubanCategoryId = cat.typeId },
+                                            onClick = { doubanCategoryId = cat.typeId },
+                                            modifier = Modifier.onPreviewKeyEvent { ev ->
+                                                if (ev.type == KeyEventType.KeyDown) {
+                                                    when (ev.nativeKeyEvent.keyCode) {
+                                                        android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                            if (cIdx + 1 < doubanCategories.size) {
+                                                                focusCategoryButton(doubanCategories[cIdx + 1].typeId)
+                                                                return@onPreviewKeyEvent true
+                                                            }
+                                                        }
+                                                        android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                            if (cIdx > 0) {
+                                                                focusCategoryButton(doubanCategories[cIdx - 1].typeId)
+                                                                return@onPreviewKeyEvent true
+                                                            }
+                                                        }
+                                                        android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                                            if (hasHistoryRow && watchHistory.isNotEmpty()) {
+                                                                scope.launch {
+                                                                    homeListState.animateScrollToItem(0)
+                                                                    kotlinx.coroutines.delay(25L)
+                                                                    runCatching { historyFocusReqs[0]?.requestFocus() }
+                                                                }
+                                                                return@onPreviewKeyEvent true
+                                                            } else if (wallRows.isNotEmpty()) {
+                                                                scope.launch {
+                                                                    homeListState.animateScrollToItem(0)
+                                                                    kotlinx.coroutines.delay(25L)
+                                                                    runCatching { wallFocusRequesters[0 to 0]?.requestFocus() }
+                                                                }
+                                                                return@onPreviewKeyEvent true
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                false
+                                            }
                                         )
                                     }
                                 }
@@ -3531,18 +3655,10 @@ fun TvBoxScreen(
                                     }
                                 }
 
-                                val displayWallItems = doubanWallItems.ifEmpty { vodItems }
-                                val wallRows = remember(displayWallItems) { displayWallItems.chunked(7) }
-                                val homeListState = rememberLazyListState()
-                                val historyRowState = rememberLazyListState()
-                                val hasHistoryRow = doubanCategoryId == "all" && watchHistory.isNotEmpty()
-                                val historyFocusReqs = remember { mutableStateMapOf<Int, FocusRequester>() }
-                                val wallFocusRequesters = remember { mutableStateMapOf<Pair<Int, Int>, FocusRequester>() }
-
                                 LazyColumn(
                                     state = homeListState,
-                                    contentPadding = PaddingValues(top = 4.dp, bottom = 18.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    contentPadding = PaddingValues(top = 6.dp, bottom = 22.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     if (hasHistoryRow) {
@@ -3562,7 +3678,7 @@ fun TvBoxScreen(
                                                     val cardW = ((maxWidth - 40.dp - 12.dp * 6) / 7f).coerceAtLeast(80.dp)
                                                     LazyRow(
                                                         state = historyRowState,
-                                                        contentPadding = PaddingValues(horizontal = 20.dp),
+                                                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
                                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                                     ) {
                                                         itemsIndexed(
@@ -3591,7 +3707,9 @@ fun TvBoxScreen(
                                                                         resumePosMs = h.positionMs
                                                                     )
                                                                 },
-                                                                focusScale = 1.0f,
+                                                                focusScale = 1.05f,
+                                                                focusedBorderColor = TvFocusBorderColor.copy(alpha = 0.55f),
+                                                                focusedBorderWidth = 2.dp,
                                                                 focusRequester = hReq,
                                                                 shape = RoundedCornerShape(12.dp),
                                                                 modifier = Modifier
@@ -3631,13 +3749,32 @@ fun TvBoxScreen(
                                                                                     }
                                                                                     return@onPreviewKeyEvent true
                                                                                 }
+                                                                                android.view.KeyEvent.KEYCODE_DPAD_UP -> {
+                                                                                    focusCategoryButton(doubanCategoryId)
+                                                                                    return@onPreviewKeyEvent true
+                                                                                }
                                                                                 android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
                                                                                     if (wallRows.isNotEmpty()) {
                                                                                         val targetCol = (hIdx % 7).coerceAtMost(wallRows[0].lastIndex)
-                                                                                        scope.launch {
-                                                                                            homeListState.animateScrollToItem(1)
-                                                                                            kotlinx.coroutines.delay(30L)
+                                                                                        val layout = homeListState.layoutInfo
+                                                                                        val itemInfo = layout.visibleItemsInfo.firstOrNull { it.index == 1 }
+                                                                                        val vpStart = layout.viewportStartOffset
+                                                                                        val vpEnd = layout.viewportEndOffset
+                                                                                        if (itemInfo != null && itemInfo.offset >= vpStart && (itemInfo.offset + itemInfo.size) <= vpEnd) {
                                                                                             runCatching { wallFocusRequesters[0 to targetCol]?.requestFocus() }
+                                                                                        } else {
+                                                                                            scope.launch {
+                                                                                                if (itemInfo != null) {
+                                                                                                    val delta = (itemInfo.offset + itemInfo.size + 24 - vpEnd).toFloat()
+                                                                                                    if (delta > 0f) {
+                                                                                                        homeListState.animateScrollBy(delta, tween(170, easing = FastOutSlowInEasing))
+                                                                                                    }
+                                                                                                } else {
+                                                                                                    homeListState.animateScrollBy(280f, tween(170, easing = FastOutSlowInEasing))
+                                                                                                }
+                                                                                                kotlinx.coroutines.delay(16L)
+                                                                                                runCatching { wallFocusRequesters[0 to targetCol]?.requestFocus() }
+                                                                                            }
                                                                                         }
                                                                                         return@onPreviewKeyEvent true
                                                                                     }
@@ -3727,7 +3864,9 @@ fun TvBoxScreen(
                                                             searchQuery = item.vodName
                                                             performSearch(item.vodName)
                                                         },
-                                                        focusScale = 1.0f,
+                                                        focusScale = 1.05f,
+                                                        focusedBorderColor = TvFocusBorderColor.copy(alpha = 0.55f),
+                                                        focusedBorderWidth = 2.dp,
                                                         focusRequester = cardFocusReq,
                                                         onFocused = { lastFocusedHomeVodKeyRef[0] = homeKey },
                                                         shape = RoundedCornerShape(12.dp),
@@ -3753,13 +3892,25 @@ fun TvBoxScreen(
                                                                                 val nextRow = rowIdx + 1
                                                                                 val nextCol = colIdx.coerceAtMost(wallRows[nextRow].lastIndex)
                                                                                 val nextListIdx = if (hasHistoryRow) nextRow + 1 else nextRow
-                                                                                val isVis = homeListState.layoutInfo.visibleItemsInfo.any { it.index == nextListIdx }
-                                                                                if (isVis) {
+                                                                                val layout = homeListState.layoutInfo
+                                                                                val itemInfo = layout.visibleItemsInfo.firstOrNull { it.index == nextListIdx }
+                                                                                val vpStart = layout.viewportStartOffset
+                                                                                val vpEnd = layout.viewportEndOffset
+                                                                                if (itemInfo != null && itemInfo.offset >= vpStart && (itemInfo.offset + itemInfo.size) <= vpEnd) {
                                                                                     runCatching { wallFocusRequesters[nextRow to nextCol]?.requestFocus() }
                                                                                 } else {
                                                                                     scope.launch {
-                                                                                        homeListState.animateScrollToItem(nextListIdx)
-                                                                                        kotlinx.coroutines.delay(30L)
+                                                                                        if (itemInfo != null) {
+                                                                                            val delta = (itemInfo.offset + itemInfo.size + 24 - vpEnd).toFloat()
+                                                                                            if (delta > 0f) {
+                                                                                                homeListState.animateScrollBy(delta, tween(170, easing = FastOutSlowInEasing))
+                                                                                            }
+                                                                                        } else {
+                                                                                            val curInfo = layout.visibleItemsInfo.firstOrNull { it.index == listItemIdx }
+                                                                                            val step = (curInfo?.size ?: 260) + 24
+                                                                                            homeListState.animateScrollBy(step.toFloat(), tween(170, easing = FastOutSlowInEasing))
+                                                                                        }
+                                                                                        kotlinx.coroutines.delay(16L)
                                                                                         runCatching { wallFocusRequesters[nextRow to nextCol]?.requestFocus() }
                                                                                     }
                                                                                 }
@@ -3771,24 +3922,54 @@ fun TvBoxScreen(
                                                                                 val prevRow = rowIdx - 1
                                                                                 val prevCol = colIdx.coerceAtMost(wallRows[prevRow].lastIndex)
                                                                                 val prevListIdx = if (hasHistoryRow) prevRow + 1 else prevRow
-                                                                                val isVis = homeListState.layoutInfo.visibleItemsInfo.any { it.index == prevListIdx }
-                                                                                if (isVis) {
+                                                                                val layout = homeListState.layoutInfo
+                                                                                val itemInfo = layout.visibleItemsInfo.firstOrNull { it.index == prevListIdx }
+                                                                                val vpStart = layout.viewportStartOffset
+                                                                                val vpEnd = layout.viewportEndOffset
+                                                                                if (itemInfo != null && itemInfo.offset >= vpStart && (itemInfo.offset + itemInfo.size) <= vpEnd) {
                                                                                     runCatching { wallFocusRequesters[prevRow to prevCol]?.requestFocus() }
                                                                                 } else {
                                                                                     scope.launch {
-                                                                                        homeListState.animateScrollToItem(prevListIdx)
-                                                                                        kotlinx.coroutines.delay(30L)
+                                                                                        if (itemInfo != null) {
+                                                                                            val delta = (itemInfo.offset - 24 - vpStart).toFloat()
+                                                                                            if (delta < 0f) {
+                                                                                                homeListState.animateScrollBy(delta, tween(170, easing = FastOutSlowInEasing))
+                                                                                            }
+                                                                                        } else {
+                                                                                            val curInfo = layout.visibleItemsInfo.firstOrNull { it.index == listItemIdx }
+                                                                                            val step = -((curInfo?.size ?: 260) + 24)
+                                                                                            homeListState.animateScrollBy(step.toFloat(), tween(170, easing = FastOutSlowInEasing))
+                                                                                        }
+                                                                                        kotlinx.coroutines.delay(16L)
                                                                                         runCatching { wallFocusRequesters[prevRow to prevCol]?.requestFocus() }
                                                                                     }
                                                                                 }
                                                                                 return@onPreviewKeyEvent true
                                                                             } else if (hasHistoryRow) {
                                                                                 val targetH = colIdx.coerceAtMost(watchHistory.lastIndex)
-                                                                                scope.launch {
-                                                                                    homeListState.animateScrollToItem(0)
-                                                                                    kotlinx.coroutines.delay(30L)
+                                                                                val layout = homeListState.layoutInfo
+                                                                                val itemInfo = layout.visibleItemsInfo.firstOrNull { it.index == 0 }
+                                                                                val vpStart = layout.viewportStartOffset
+                                                                                val vpEnd = layout.viewportEndOffset
+                                                                                if (itemInfo != null && itemInfo.offset >= vpStart && (itemInfo.offset + itemInfo.size) <= vpEnd) {
                                                                                     runCatching { historyFocusReqs[targetH]?.requestFocus() }
+                                                                                } else {
+                                                                                    scope.launch {
+                                                                                        if (itemInfo != null) {
+                                                                                            val delta = (itemInfo.offset - 24 - vpStart).toFloat()
+                                                                                            if (delta < 0f) {
+                                                                                                homeListState.animateScrollBy(delta, tween(170, easing = FastOutSlowInEasing))
+                                                                                            }
+                                                                                        } else {
+                                                                                            homeListState.animateScrollBy(-280f, tween(170, easing = FastOutSlowInEasing))
+                                                                                        }
+                                                                                        kotlinx.coroutines.delay(16L)
+                                                                                        runCatching { historyFocusReqs[targetH]?.requestFocus() }
+                                                                                    }
                                                                                 }
+                                                                                return@onPreviewKeyEvent true
+                                                                            } else {
+                                                                                focusCategoryButton(doubanCategoryId)
                                                                                 return@onPreviewKeyEvent true
                                                                             }
                                                                         }
@@ -3859,6 +4040,16 @@ fun TvBoxScreen(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 8.dp, end = 20.dp)
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyDown &&
+                            selectedDetail == null && !isSearchPage &&
+                            (ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT ||
+                                ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN)
+                        ) {
+                            focusCategoryButton("all")
+                            true
+                        } else false
+                    }
             ) { _ ->
                 topQrBmp?.let { bmp ->
                     Image(
