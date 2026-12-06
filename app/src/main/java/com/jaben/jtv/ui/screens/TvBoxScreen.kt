@@ -1191,8 +1191,14 @@ fun TvBoxScreen(
         }
     }
 
+    var prewarmPluginJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     fun applyLoadedConfig(cfg: TvBoxParsedConfig, preferFirstSite: Boolean = false) {
         parsedConfig = cfg
+        prewarmPluginJob?.cancel()
+        prewarmPluginJob = scope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(800L)
+            runCatching { repo.prewarmSpiderPlugins(cfg) }
+        }
         cfg.sites.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
         val savedKey = if (preferFirstSite) "" else repo.getSavedActiveSiteKey()
         val doubanDefault = cfg.sites.firstOrNull { it.name.contains("豆瓣 | 搜索·插件") }

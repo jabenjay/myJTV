@@ -43,6 +43,25 @@ class TvBoxSpiderManager(
         spiderInstances.clear()
         failedJarCooldown.clear()
     }
+
+    suspend fun prewarmPlugins(prioritySites: List<TvBoxSite>, configSpiderUrl: String) = withContext(Dispatchers.IO) {
+        TvBoxCloudDriveAuthManager.syncToSpiderStorage(appContext)
+        val jarUrls = buildList {
+            if (configSpiderUrl.isNotBlank()) add(configSpiderUrl)
+            prioritySites.forEach { s ->
+                if (s.jar.isNotBlank()) add(s.jar)
+            }
+        }.map { cleanJarUrl(it) }.filter { it.startsWith("http", ignoreCase = true) }.distinct().take(4)
+
+        for (jar in jarUrls) {
+            runCatching { getClassLoader(jar) }
+            kotlinx.coroutines.delay(120L)
+        }
+        for (site in prioritySites.take(8)) {
+            runCatching { getSpiderInstance(site, configSpiderUrl) }
+            kotlinx.coroutines.delay(80L)
+        }
+    }
     private val spiderInstances = ConcurrentHashMap<String, Any>()
     private val spiderSearchSem = Semaphore(2)
 

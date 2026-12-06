@@ -47,6 +47,17 @@ class TvBoxRepository(context: Context) {
         spiderManager.clearInstances()
     }
 
+    suspend fun prewarmSpiderPlugins(cfg: TvBoxParsedConfig) {
+        if (!getEnableJarSpider()) return
+        val prioritized = cfg.sites
+            .filter { !it.isHttpDirectSupported && !it.isXbpqOrXyq && it.isSpiderPlugin && it.searchable }
+            .sortedByDescending { isCloudDrivePrioritySite(it) }
+            .take(10)
+        if (prioritized.isNotEmpty() || cfg.spider.isNotBlank()) {
+            spiderManager.prewarmPlugins(prioritized, cfg.spider)
+        }
+    }
+
     fun clearSearchLogs() {
         searchLogBuffer.clear()
     }
