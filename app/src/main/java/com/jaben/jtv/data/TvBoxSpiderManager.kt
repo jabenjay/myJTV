@@ -220,12 +220,12 @@ class TvBoxSpiderManager(
             val o = JSONObject(raw)
             val urlVal = o.opt("url")
             val resolvedUrl = when (urlVal) {
-                is String -> urlVal.trim().takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                is String -> urlVal.trim().takeIf { it.startsWith("http://") || it.startsWith("https://") || it.startsWith("data:application/dash+xml", ignoreCase = true) || it.startsWith("data:") }
                 is JSONArray -> {
                     var found: String? = null
                     for (i in 0 until urlVal.length()) {
                         val cand = urlVal.optString(i).trim()
-                        if (cand.startsWith("http://") || cand.startsWith("https://")) {
+                        if (cand.startsWith("http://") || cand.startsWith("https://") || cand.startsWith("data:application/dash+xml", ignoreCase = true) || cand.startsWith("data:")) {
                             found = cand
                             break
                         }

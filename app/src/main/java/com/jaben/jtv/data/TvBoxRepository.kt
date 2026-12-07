@@ -1,6 +1,10 @@
 package com.jaben.jtv.data
 
 import android.content.Context
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -91,6 +95,12 @@ class TvBoxRepository(context: Context) {
     }
 
     private val tvBoxHostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+
+    private val mergedSitesFile = java.io.File(appContext.filesDir, "tvbox_merged_sites.json")
+    private val mergedSitesMutex = Mutex()
+    @Volatile
+    private var mergedSitesCache: List<TvBoxSite>? = null
+    private val gson = Gson()
 
     private val searchDispatcher by lazy {
         java.util.concurrent.Executors.newFixedThreadPool(10).asCoroutineDispatcher()
@@ -457,7 +467,7 @@ class TvBoxRepository(context: Context) {
                     result.add(s)
                 }
             }
-            if (result.size >= 200) break
+            if (result.size >= 400) break
         }
         val multiRepoTargets = mutableListOf<Pair<TvBoxSubscription, TvBoxRepoEntry>>()
         for (sub in subs) {
@@ -466,7 +476,7 @@ class TvBoxRepository(context: Context) {
                 cached.repos.take(6).forEach { r -> multiRepoTargets.add(sub to r) }
             }
         }
-        if (uncachedSubs.isNotEmpty() && result.size < 20) {
+        if (uncachedSubs.isNotEmpty()) {
             val ch = Channel<Pair<TvBoxSubscription, TvBoxParsedConfig>>(Channel.UNLIMITED)
             val bg = kotlinx.coroutines.CoroutineScope(searchDispatcher)
             val jobs = uncachedSubs.map { sub ->
@@ -491,10 +501,10 @@ class TvBoxRepository(context: Context) {
                     if (seenKeys.add(siteDedupeSignature(s))) result.add(s)
                 }
                 cfg.repos.take(6).forEach { r -> multiRepoTargets.add(sub to r) }
-                if (result.size >= 240) break
+                if (result.size >= 400) break
             }
         }
-        if (multiRepoTargets.isNotEmpty() && result.size < 20) {
+        if (multiRepoTargets.isNotEmpty()) {
             val uniqueRepos = multiRepoTargets.distinctBy { it.second.url }.take(12)
             val ch = Channel<TvBoxParsedConfig>(Channel.UNLIMITED)
             val bg = kotlinx.coroutines.CoroutineScope(searchDispatcher)
@@ -517,13 +527,61 @@ class TvBoxRepository(context: Context) {
                 cfg.sites.filter { it.isAnySupported && it.searchable }.forEach { s ->
                     if (seenKeys.add(siteDedupeSignature(s))) result.add(s)
                 }
-                if (result.size >= 240) break
+                if (result.size >= 400) break
             }
         }
-        val finalSites = result.take(100)
+        val finalSites = result.take(400)
         appendSearchLog("collectSites: current=${currentSites.size}, subs=${subs.size}, uncached=${uncachedSubs.size}, multiRepo=${multiRepoTargets.size} -> 收集=${finalSites.size}")
         finalSites
     }
+
+    fun getMergedSitesConfig(): List<TvBoxSite> {
+        mergedSitesCache?.let { return it }
+        if (!mergedSitesFile.exists()) return emptyList()
+        val loaded = runCatching {
+            val type = object : TypeToken<List<TvBoxSite>>() {}.type
+            gson.fromJson<List<TvBoxSite>>(mergedSitesFile.readText(Charsets.UTF_8), type).orEmpty()
+        }.getOrDefault(emptyList())
+        if (loaded.isNotEmpty()) mergedSitesCache = loaded
+        return loaded
+    }
+
+    private fun saveMergedSitesConfig(sites: List<TvBoxSite>) {
+        mergedSitesCache = sites
+        runCatching {
+            mergedSitesFile.writeText(gson.toJson(sites), Charsets.UTF_8)
+        }
+    }
+
+    suspend fun rebuildMergedSitesConfig(currentSites: List<TvBoxSite> = emptyList()): List<TvBoxSite> =
+        withContext(Dispatchers.IO) {
+            mergedSitesMutex.withLock {
+                val merged = collectHttpDirectSites(currentSites)
+                if (merged.isNotEmpty()) {
+                    saveMergedSitesConfig(merged)
+                    appendSearchLog("本地汇总去重站点库已更新: 共 ${merged.size} 个不重复站点")
+                }
+                merged
+            }
+        }
+
+    suspend fun getSearchableMergedSites(currentSites: List<TvBoxSite> = emptyList()): List<TvBoxSite> =
+        withContext(Dispatchers.IO) {
+            val local = getMergedSitesConfig()
+            if (local.isEmpty()) {
+                return@withContext rebuildMergedSitesConfig(currentSites)
+            }
+            if (currentSites.isEmpty()) return@withContext local
+            val seen = HashSet<String>(local.size + currentSites.size)
+            val combined = ArrayList<TvBoxSite>(local.size + currentSites.size)
+            currentSites.filter { it.isAnySupported && it.searchable }.forEach { s ->
+                if (seen.add(siteDedupeSignature(s))) combined.add(s)
+            }
+            local.forEach { s ->
+                if (seen.add(siteDedupeSignature(s))) combined.add(s)
+            }
+            combined
+        }
 
     fun getCachedConfig(subId: String): TvBoxParsedConfig? {
         val raw = prefs.getString(KEY_CACHED_CONFIG_PREFIX + subId, null) ?: return null
@@ -1159,15 +1217,13 @@ class TvBoxRepository(context: Context) {
         val dedupedSites = sites.distinctBy { siteDedupeSignature(it) }
         val httpAndRuleTargets = dedupedSites.filter { (it.isHttpDirectSupported || it.isXbpqOrXyq || it.isPythonSpider || it.isJsSpider) && it.searchable }
             .sortedByDescending { siteLaunchPriority(it) }
-            .take(28)
         val jarTargets = if (allowJar) {
             dedupedSites.filter { !it.isHttpDirectSupported && !it.isXbpqOrXyq && it.isSpiderPlugin && it.searchable }
                 .sortedByDescending { siteLaunchPriority(it) }
-                .take(8)
         } else emptyList()
-        // 直连快站优先起跑出结果，网盘/Jar 插件并发补充
-        val targets = (httpAndRuleTargets + jarTargets).take(36)
-        val effectiveThreads = threads.coerceIn(6, 10)
+        // 优先跑高优先级与直连快站，其余不重复站点在后台温和并发持续补充
+        val targets = httpAndRuleTargets + jarTargets
+        val effectiveThreads = threads.coerceIn(4, 6)
         appendSearchLog("searchStart: kw=\"$keyword\", totalSites=${sites.size}, targets=${targets.size}, threads=$effectiveThreads")
         if (targets.isEmpty()) return@withContext emptyList()
         val normKw = normalizeSearchText(keyword)
@@ -1189,7 +1245,7 @@ class TvBoxRepository(context: Context) {
                 }
                 val part = runCatching {
                     sem.withPermit {
-                        withTimeoutOrNull(if (site.isHttpDirectSupported) 3_800L else 7_500L) {
+                        withTimeoutOrNull(when { site.isHttpDirectSupported -> 3_800L; site.isPythonSpider -> 11_000L; else -> 7_500L }) {
                             searchSite(site, keyword)
                         }.orEmpty()
                     }

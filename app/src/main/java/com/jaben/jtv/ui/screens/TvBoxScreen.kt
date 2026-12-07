@@ -616,6 +616,9 @@ fun TvBoxScreen(
                         playHeaders.keys.any { it.equals("Cookie", ignoreCase = true) }
                     val hasExplicitRef = dataSpec.httpRequestHeaders.keys.any { it.equals("Referer", ignoreCase = true) } ||
                         playHeaders.keys.any { it.equals("Referer", ignoreCase = true) }
+                    val autoSiteRef = if (!hasExplicitRef && (lowerUrl.contains("bilivideo.com") || lowerUrl.contains("bilibili.com"))) {
+                        "https://www.bilibili.com/"
+                    } else null
                     val autoDriveCookie = if (!hasExplicitCookie) {
                         when {
                             lowerUrl.contains("quark.cn") -> TvBoxCloudDriveAuthManager.getCredential(context, CloudDriveType.QUARK)
@@ -648,6 +651,7 @@ fun TvBoxScreen(
                                 rb.header("Origin", origin)
                             }
                         }
+                        if (!autoSiteRef.isNullOrBlank()) put("Referer", autoSiteRef)
                         if (autoDriveCookie.isNotBlank()) {
                             rb.header("Cookie", autoDriveCookie)
                         }
@@ -1519,6 +1523,9 @@ fun TvBoxScreen(
     }
 
     LaunchedEffect(Unit) {
+        scope.launch(Dispatchers.IO) {
+            runCatching { repo.rebuildMergedSitesConfig(parsedConfig?.sites.orEmpty()) }
+        }
         val activeSub = subscriptions.firstOrNull { it.id == activeSubId } ?: subscriptions.first()
         val cached = parsedConfig
         if (cached != null) {
@@ -1694,7 +1701,7 @@ fun TvBoxScreen(
                 it.vodName.trim().equals(title, ignoreCase = true) && it.siteKey !in triedSiteKeys
             }
             if (siteCandidates.isEmpty()) {
-                val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
+                val httpSites = repo.getSearchableMergedSites(parsedConfig?.sites.orEmpty())
                 val found = repo.searchSitesConcurrently(sites = httpSites.take(24), keyword = title, threads = tvSearchThreads)
                 siteCandidates = found.filter {
                     it.vodName.trim().equals(title, ignoreCase = true) && it.siteKey !in triedSiteKeys
@@ -2510,9 +2517,12 @@ fun TvBoxScreen(
     fun refreshFullscreenSourcePicker(detail: VodDetail) {
         if (isLoadingFullscreenSources) return
         val title = detail.item.vodName
+        if (isSearching && activeSearchKeyword.trim().equals(title.trim(), ignoreCase = true)) {
+            return
+        }
         scope.launch {
             isLoadingFullscreenSources = true
-            val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
+            val httpSites = repo.getSearchableMergedSites(parsedConfig?.sites.orEmpty())
             httpSites.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
             val searched = repo.searchSitesConcurrently(sites = httpSites, keyword = title, threads = tvSearchThreads)
             val cleanTitle = title.trim()
@@ -2541,6 +2551,27 @@ fun TvBoxScreen(
             }
             fullscreenSourceCandidates = sortSourceCandidatesBySpeed(finalList)
             isLoadingFullscreenSources = false
+        }
+    }
+
+    LaunchedEffect(searchResultItems, selectedDetail?.item?.vodName) {
+        val curDetail = selectedDetail ?: return@LaunchedEffect
+        val cleanTitle = curDetail.item.vodName.trim()
+        if (cleanTitle.isEmpty()) return@LaunchedEffect
+        val matching = searchResultItems.filter {
+            it.vodName.trim().equals(cleanTitle, ignoreCase = true) && it.siteKey != "__douban_hot__"
+        }
+        if (matching.isNotEmpty()) {
+            val curEpCount = curDetail.playLines.maxOfOrNull { it.episodes.size } ?: curDetail.item.episodeCount
+            val curItemWithEp = if (curEpCount > 0) curDetail.item.copy(episodeCount = curEpCount) else curDetail.item
+            val mergedMap = LinkedHashMap<String, VodItem>()
+            fullscreenSourceCandidates.forEach { mergedMap["${it.siteKey}|${it.vodId}"] = it }
+            matching.forEach { mergedMap["${it.siteKey}|${it.vodId}"] = it }
+            val list = mergedMap.values.toMutableList()
+            if (list.none { it.siteKey == curDetail.item.siteKey && it.vodId == curDetail.item.vodId }) {
+                list.add(0, curItemWithEp)
+            }
+            fullscreenSourceCandidates = sortSourceCandidatesBySpeed(list)
         }
     }
 
@@ -2651,6 +2682,7 @@ fun TvBoxScreen(
                     val subName = ev.name.trim().ifBlank { "手机推送源" }
                     val added = repo.addSubscription(subName, ev.url)
                     subscriptions = repo.getSubscriptions()
+                    scope.launch(Dispatchers.IO) { runCatching { repo.rebuildMergedSitesConfig(parsedConfig?.sites.orEmpty()) } }
                     repo.setActiveSubscriptionId(added.id)
                     activeSubId = added.id
                     activeRepoEntry = null
@@ -5176,7 +5208,14 @@ private fun TvBoxPlayerSection(
                 longPressSeekMode = 0
                 exoPlayer.setPlaybackSpeed(1.0f)
                 exoPlayer.volume = 1.0f
-                exoPlayer.setMediaItem(MediaItem.fromUri(android.net.Uri.parse(streamUrl)))
+                val mediaItemBuilder = MediaItem.Builder().setUri(android.net.Uri.parse(streamUrl))
+                if (streamUrl.startsWith("data:application/dash+xml", ignoreCase = true) ||
+                    streamUrl.substringBefore('?').endsWith(".mpd", ignoreCase = true) ||
+                    streamUrl.contains(".mpd", ignoreCase = true)
+                ) {
+                    mediaItemBuilder.setMimeType(androidx.media3.common.MimeTypes.APPLICATION_MPD)
+                }
+                exoPlayer.setMediaItem(mediaItemBuilder.build())
                 exoPlayer.prepare()
                 if (initialSeekMs > 0L) {
                     exoPlayer.seekTo(initialSeekMs)

@@ -12,3 +12,12 @@
 - **增强联网拼音首字母与全拼搜片联想**：
   - `TvBoxRepository.fetchOnlineTitleSuggestions` 升级为 5 路公开影视联想接口并发查询：爱奇艺移动端（`?if=mobile&key=`，原生支持拼音首字母）、腾讯视频 Smartbox、优酷/搜库（`tip.soku.com`）、芒果 TV 与豆瓣影视，并补充全信任 SSL/TLS 与标准请求头。
   - `TvSearchPane` 增加联网联想状态提示，缩短防抖延迟至 160ms。
+- **补齐 B 站 / DASH（`.mpd` / `data:application/dash+xml`）流媒体播放支持**：
+  - 在 `libs.versions.toml` 与 `app/build.gradle.kts` 新增 `androidx.media3:media3-exoplayer-dash`，解决 B 站等爬虫返回 DASH MPD 流时报错 `None of the available extractors could read the stream` 的问题。
+  - `TvBoxSpiderManager.parsePlayerJsonWithHeaders` 支持解析 `data:application/dash+xml;base64,...` 播放地址；`TvBoxScreen` 自动为 `.mpd` 与 `data:application/dash+xml` 绑定 `MimeTypes.APPLICATION_MPD`，并为 `bilivideo.com` 自动补充 `Referer: https://www.bilibili.com/`。
+- **修复全订阅与多仓并发搜索遗漏，放宽 Python 爬虫冷启动超时**：
+  - 移除 `collectHttpDirectSites` 中 `result.size < 20` 的前置拦截，确保聚合搜索时无论当前订阅有多少站点，都会并发拉取并去重汇总**所有订阅与多仓线路**下的可搜索站点。
+  - 将 `searchSitesConcurrently` 并发搜索站点上限从 36 提升至 80（直连/规则/Python/JS 上限提升至 64），并将 `.py` 爬虫单站搜索超时放宽至 11 秒以兼容 Chaquopy 首次冷启动与脚本下载耗时。
+- **本地去重汇总站点配置文件 & 播放中后台持续搜源动态换源**：
+  - `TvBoxRepository` 新增本地去重汇总配置文件 `tvbox_merged_sites.json`（`rebuildMergedSitesConfig` / `getSearchableMergedSites`）：APP 启动及每次新增/加载订阅源或多仓时，后台自动比对全部订阅与多仓线路并按站点地址/插件签名去重持久化；搜索时直接读取本地汇总库，秒级启动且不重复、不遗漏。
+  - `searchSitesConcurrently` 采用温和并发（4~6 线程），首批结果到达即可点击播放，后台继续搜索剩余站点并持续测速；`TvBoxScreen` 实时将后台新搜出的同片名结果与延迟/速度同步至播放页「换源」列表，播放卡顿时可随时切到延迟最低、速度最快的片源。
