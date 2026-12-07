@@ -125,11 +125,11 @@ class TvBoxSpiderManager(
     }
 
     private fun preprocessJsSpider(raw: String): String {
-        val noImports = raw.replace(Regex("^\s*import\s+.*?;?\s*$", RegexOption.MULTILINE), "")
+        val noImports = raw.replace(Regex("""^\s*import\s+.*?;?\s*$""", RegexOption.MULTILINE), "")
         return noImports
-            .replace(Regex("\bexport\s+default\s+"), "var __JS_SPIDER__ = ")
-            .replace(Regex("\bexport\s+function\s+"), "function ")
-            .replace(Regex("\bexport\s+(const|let|var)\s+"), "$1 ")
+            .replace(Regex("""\bexport\s+default\s+"""), "var __JS_SPIDER__ = ")
+            .replace(Regex("""\bexport\s+function\s+"""), "function ")
+            .replace(Regex("""\bexport\s+(const|let|var)\s+"""), "$1 ")
     }
 
     private fun executeSyncHttpForJs(
