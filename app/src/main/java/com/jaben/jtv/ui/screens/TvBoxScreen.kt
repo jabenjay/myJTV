@@ -272,16 +272,49 @@ import kotlin.math.roundToInt
 
 private val tvBoxImageCache = object : android.util.LruCache<String, Bitmap>(120) {}
 private val tvBoxTitlePosterCache = object : android.util.LruCache<String, Bitmap>(80) {}
-private val tvBoxPosterFetchSem = kotlinx.coroutines.sync.Semaphore(4)
+private val tvBoxPosterFetchSem = kotlinx.coroutines.sync.Semaphore(8)
 private val tvBoxPosterOkClient by lazy {
+    val trustAll = arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
+        override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>?, authType: String?) {}
+        override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>?, authType: String?) {}
+        override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+    })
+    val sslCtx = runCatching {
+        javax.net.ssl.SSLContext.getInstance("TLS").apply {
+            init(null, trustAll, java.security.SecureRandom())
+        }
+    }.getOrNull()
     okhttp3.OkHttpClient.Builder()
-        .connectionPool(okhttp3.ConnectionPool(12, 30, java.util.concurrent.TimeUnit.SECONDS))
-        .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-        .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+        .connectionPool(okhttp3.ConnectionPool(16, 30, java.util.concurrent.TimeUnit.SECONDS))
+        .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
+        .apply {
+            if (sslCtx != null) {
+                sslSocketFactory(sslCtx.socketFactory, trustAll[0] as javax.net.ssl.X509TrustManager)
+                hostnameVerifier { _, _ -> true }
+            }
+        }
         .build()
 }
+
+private suspend fun executePosterCallBytes(req: okhttp3.Request): ByteArray? =
+    kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+        val call = tvBoxPosterOkClient.newCall(req)
+        cont.invokeOnCancellation { runCatching { call.cancel() } }
+        call.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                if (cont.isActive) cont.resumeWith(Result.success(null))
+            }
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                response.use { resp ->
+                    val data = if (resp.isSuccessful) runCatching { resp.body?.bytes() }.getOrNull() else null
+                    if (cont.isActive) cont.resumeWith(Result.success(data))
+                }
+            }
+        })
+    }
 private val tvBoxScrapedUrlCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 private val tvBoxActivePlayHeaders = java.util.concurrent.atomic.AtomicReference<Map<String, String>>(emptyMap())
 
@@ -393,39 +426,53 @@ private fun TvBoxPosterImage(
         if (bmp == null) {
             val loaded = withContext(Dispatchers.IO) {
                 tvBoxPosterFetchSem.withPermit {
-                fun fetchBmp(raw: String): android.graphics.Bitmap? {
+                suspend fun fetchBmp(raw: String): android.graphics.Bitmap? {
                     var clean = raw.trim()
                     if (clean.isBlank()) return null
+                    // 解析并剥离 TVBox 常见的 @Referer= / @User-Agent= / @Cookie= 后缀
+                    val extraHeaders = mutableMapOf<String, String>()
+                    val atIdx = clean.indexOf('@')
+                    if (atIdx > 0 && clean.substring(atIdx).contains('=')) {
+                        val suffix = clean.substring(atIdx + 1)
+                        clean = clean.substring(0, atIdx).trim()
+                        suffix.split('@').forEach { part ->
+                            val kv = part.split('=', limit = 2)
+                            if (kv.size == 2) {
+                                val k = kv[0].trim()
+                                val v = kv[1].trim()
+                                if (k.isNotEmpty() && v.isNotEmpty()) extraHeaders[k] = v
+                            }
+                        }
+                    }
                     if (clean.startsWith("//")) clean = "https:$clean"
+                    if (!clean.startsWith("http://", true) && !clean.startsWith("https://", true)) return null
                     val tries = if (clean.startsWith("http://", ignoreCase = true)) {
-                        listOf("https://" + clean.drop(7), clean)
+                        listOf(clean, "https://" + clean.drop(7))
                     } else listOf(clean)
                     for (cand in tries) {
                         val b = runCatching {
                             val parsed = URL(cand)
                             val host = parsed.host.lowercase()
-                            val ref = if (host.contains("douban")) "https://movie.douban.com/" else "${parsed.protocol}://${parsed.host}/"
-                            val req = okhttp3.Request.Builder()
+                            val defaultRef = if (host.contains("douban")) "https://movie.douban.com/" else "${parsed.protocol}://${parsed.host}/"
+                            val rb = okhttp3.Request.Builder()
                                 .url(cand)
-                                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
-                                .header("Referer", ref)
-                                .build()
-                            tvBoxPosterOkClient.newCall(req).execute().use { resp ->
-                                if (!resp.isSuccessful) return@use null
-                                val bytes = resp.body?.bytes() ?: return@use null
-                                if (bytes.isEmpty() || bytes.size > 2 * 1024 * 1024) return@use null
-                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                                var sample = 1
-                                while (bounds.outWidth / sample > 260 || bounds.outHeight / sample > 390) {
-                                    sample *= 2
-                                }
-                                val opts = BitmapFactory.Options().apply {
-                                    inSampleSize = sample
-                                    inPreferredConfig = Bitmap.Config.RGB_565
-                                }
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                                .header("User-Agent", extraHeaders["User-Agent"] ?: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                                .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                                .header("Referer", extraHeaders["Referer"] ?: defaultRef)
+                            extraHeaders["Cookie"]?.let { rb.header("Cookie", it) }
+                            val bytes = executePosterCallBytes(rb.build()) ?: return@runCatching null
+                            if (bytes.isEmpty() || bytes.size > 4 * 1024 * 1024) return@runCatching null
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                            var sample = 1
+                            while (bounds.outWidth / sample > 260 || bounds.outHeight / sample > 390) {
+                                sample *= 2
                             }
+                            val opts = BitmapFactory.Options().apply {
+                                inSampleSize = sample
+                                inPreferredConfig = Bitmap.Config.RGB_565
+                            }
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
                         }.getOrNull()
                         if (b != null && b.width >= 16 && b.height >= 16) return b
                     }
@@ -2601,23 +2648,18 @@ fun TvBoxScreen(
                     Toast.makeText(context, "收到手机推送搜片：${ev.keyword}", Toast.LENGTH_SHORT).show()
                 }
                 is LanPushEvent.ConfigUrl -> {
-                    val sub = TvBoxSubscription(
-                        id = "lan_push_${System.currentTimeMillis()}",
-                        name = "手机推送源",
-                        url = ev.url,
-                        isPreset = false
-                    )
-                    val added = repo.addSubscription(sub.name, sub.url)
+                    val subName = ev.name.trim().ifBlank { "手机推送源" }
+                    val added = repo.addSubscription(subName, ev.url)
                     subscriptions = repo.getSubscriptions()
                     repo.setActiveSubscriptionId(added.id)
                     activeSubId = added.id
                     activeRepoEntry = null
                     if (ev.autoLoad) {
                         loadSubscription(added, preferFirstSite = true)
-                        Toast.makeText(context, "已接收手机推送接口并加载", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "已接收「$subName」并加载", Toast.LENGTH_SHORT).show()
                     } else {
                         showSettingsDialog = true
-                        Toast.makeText(context, "已添加手机推送接口", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "已添加「$subName」", Toast.LENGTH_SHORT).show()
                     }
                 }
                 is LanPushEvent.DanmakuKeyword -> {

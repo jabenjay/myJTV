@@ -25,7 +25,7 @@ import java.nio.charset.StandardCharsets
 
 sealed interface LanPushEvent {
     data class Search(val keyword: String, val autoTrigger: Boolean = true) : LanPushEvent
-    data class ConfigUrl(val url: String, val autoLoad: Boolean = true) : LanPushEvent
+    data class ConfigUrl(val url: String, val autoLoad: Boolean = true, val name: String = "") : LanPushEvent
     data class DanmakuKeyword(val keyword: String) : LanPushEvent
     data class DirectPlayUrl(val url: String, val title: String = "") : LanPushEvent
     data class RemoteAction(val action: String) : LanPushEvent
@@ -254,12 +254,13 @@ object LanPushServer {
                 req.method == "POST" && path == "/api/config" -> {
                     val params = parsePayload(req.body, req.contentType)
                     val url = params["url"].orEmpty().trim()
+                    val name = params["name"].orEmpty().trim()
                     val autoLoad = params["autoLoad"]?.lowercase() != "false"
                     if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) {
                         writeJsonError(sock, 400, "请输入有效的 http/https 接口地址")
                     } else {
-                        _events.tryEmit(LanPushEvent.ConfigUrl(url, autoLoad))
-                        AppLogManager.log("LAN", "收到手机推送接口: $url")
+                        _events.tryEmit(LanPushEvent.ConfigUrl(url, autoLoad, name))
+                        AppLogManager.log("LAN", "收到手机推送接口: ${name.ifBlank { "手机推送源" }} -> $url")
                         writeJsonOk(sock, "已推送影视源接口")
                     }
                 }
@@ -564,6 +565,7 @@ object LanPushServer {
   <div id="pane-sources" class="pane">
     <div class="card">
       <h3>推送新影视源 / 多仓接口</h3>
+      <input id="cfgName" type="text" placeholder="输入订阅名称（可选，如：豆瓣py、饭太硬）" />
       <input id="cfgUrl" type="url" placeholder="粘贴 TVBox 单仓或多仓配置链接 (http/https)" />
       <div class="row">
         <button onclick="pushConfig(true)">推送并一键加载</button>
@@ -669,9 +671,13 @@ function sendRemote(action) {
 }
 
 function pushConfig(autoLoad) {
+  const name = document.getElementById('cfgName').value.trim();
   const url = document.getElementById('cfgUrl').value.trim();
   if (!url) return showToast('请输入配置接口 URL', false);
-  postJson('/api/config', { url, autoLoad }).then(() => setTimeout(refreshSources, 800));
+  postJson('/api/config', { name, url, autoLoad }).then(() => {
+    document.getElementById('cfgName').value = '';
+    setTimeout(refreshSources, 800);
+  });
 }
 
 async function selectSource(kind, idOrKey) {

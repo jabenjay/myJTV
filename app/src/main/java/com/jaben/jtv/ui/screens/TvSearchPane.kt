@@ -181,15 +181,19 @@ fun TvSearchPane(
     }
 
     var onlineSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var isFetchingOnline by remember { mutableStateOf(false) }
     LaunchedEffect(searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) {
             onlineSuggestions = emptyList()
+            isFetchingOnline = false
         } else {
-            kotlinx.coroutines.delay(180L)
+            isFetchingOnline = true
+            kotlinx.coroutines.delay(160L)
             val fetched = runCatching { onFetchOnlineSuggestions(q) }.getOrDefault(emptyList())
             if (searchQuery.trim() == q) {
                 onlineSuggestions = fetched
+                isFetchingOnline = false
             }
         }
     }
@@ -655,7 +659,11 @@ fun TvSearchPane(
                             modifier = Modifier.size(18.dp)
                         )
                         TvSingleLineText(
-                            text = if (searchQuery.isBlank()) "热搜推荐与首字母联想" else "“$searchQuery” 智能联想结果",
+                            text = when {
+                                searchQuery.isBlank() -> "热搜推荐与首字母联想"
+                                isFetchingOnline -> "“$searchQuery” 正在联网联想…"
+                                else -> "“$searchQuery” 智能联想结果"
+                            },
                             color = Color.White,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold

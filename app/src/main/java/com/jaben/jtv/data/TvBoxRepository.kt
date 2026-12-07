@@ -1803,11 +1803,16 @@ class TvBoxRepository(context: Context) {
         val enc = URLEncoder.encode(q, "UTF-8")
         fun getText(url: String, referer: String? = null): String? = runCatching {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                if (this is HttpsURLConnection) {
+                    sslFactory?.let { sslSocketFactory = it }
+                    hostnameVerifier = trustAllHosts
+                }
                 requestMethod = "GET"
                 instanceFollowRedirects = true
                 connectTimeout = 3_000
                 readTimeout = 3_500
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                setRequestProperty("Accept", "application/json, text/plain, */*")
                 if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
             }
             try {
@@ -1818,9 +1823,12 @@ class TvBoxRepository(context: Context) {
         }.getOrNull()
 
         val results = coroutineScope {
+            // 1. 爱奇艺移动端联想接口（TVBox/OK影视主力接口，原生支持拼音首字母、全拼与中文）
             val iqiyiDef = async {
                 runCatching {
-                    val raw = getText("https://suggest.video.iqiyi.com/?key=$enc&platform=11&r=1", "https://www.iqiyi.com/") ?: return@runCatching emptyList()
+                    val raw = getText("https://suggest.video.iqiyi.com/?if=mobile&key=$enc", "https://m.iqiyi.com/")
+                        ?: getText("https://suggest.video.iqiyi.com/?key=$enc&platform=11&r=1", "https://www.iqiyi.com/")
+                        ?: return@runCatching emptyList()
                     val arr = JSONObject(raw).optJSONArray("data") ?: return@runCatching emptyList()
                     buildList {
                         for (i in 0 until arr.length()) {
@@ -1830,19 +1838,51 @@ class TvBoxRepository(context: Context) {
                     }
                 }.getOrDefault(emptyList())
             }
+            // 2. 腾讯视频 Smartbox 联想接口
             val qqDef = async {
                 runCatching {
                     val raw = getText("https://s.video.qq.com/smartbox?plat=2&ver=0&num=20&otype=json&query=$enc", "https://v.qq.com/") ?: return@runCatching emptyList()
                     val jsonStr = raw.trim().removePrefix("QZOutputJson=").trimEnd(';', ' ')
-                    val arr = JSONObject(jsonStr).optJSONArray("item") ?: return@runCatching emptyList()
+                    val root = JSONObject(jsonStr)
+                    val arr = root.optJSONArray("item") ?: root.optJSONArray("smartbox") ?: return@runCatching emptyList()
                     buildList {
                         for (i in 0 until arr.length()) {
-                            val w = arr.optJSONObject(i)?.optString("word")?.trim().orEmpty()
+                            val o = arr.optJSONObject(i) ?: continue
+                            val w = o.optString("word").ifBlank { o.optString("title") }.trim()
                             if (w.isNotBlank()) add(w)
                         }
                     }
                 }.getOrDefault(emptyList())
             }
+            // 3. 优酷 / 搜库影视联想接口（支持拼音与首字母）
+            val youkuDef = async {
+                runCatching {
+                    val raw = getText("https://tip.soku.com/search_tip_1?query=$enc", "https://www.youku.com/") ?: return@runCatching emptyList()
+                    val arr = JSONObject(raw).optJSONArray("r") ?: return@runCatching emptyList()
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val w = arr.optJSONObject(i)?.optString("w")?.trim().orEmpty()
+                            if (w.isNotBlank()) add(w)
+                        }
+                    }
+                }.getOrDefault(emptyList())
+            }
+            // 4. 芒果 TV 联想接口
+            val mgtvDef = async {
+                runCatching {
+                    val raw = getText("https://mobileso.bz.mgtv.com/msite/autocomplete?q=$enc", "https://www.mgtv.com/") ?: return@runCatching emptyList()
+                    val data = JSONObject(raw).optJSONObject("data")
+                    val arr = data?.optJSONArray("items") ?: JSONObject(raw).optJSONArray("data") ?: return@runCatching emptyList()
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val w = o.optString("name").ifBlank { o.optString("word") }.trim()
+                            if (w.isNotBlank()) add(w)
+                        }
+                    }
+                }.getOrDefault(emptyList())
+            }
+            // 5. 豆瓣影视联想接口
             val dbDef = async {
                 runCatching {
                     val raw = getText("https://movie.douban.com/j/subject_suggest?q=$enc", "https://movie.douban.com/") ?: return@runCatching emptyList()
@@ -1858,8 +1898,10 @@ class TvBoxRepository(context: Context) {
             val l1 = iqiyiDef.await()
             val l2 = qqDef.await()
             val l3 = dbDef.await()
-            (l3 + l1 + l2)
-                .map { it.trim() }
+            val l4 = youkuDef.await()
+            val l5 = mgtvDef.await()
+            (l1 + l2 + l3 + l4 + l5)
+                .map { it.replace(Regex("<[^>]+>"), "").trim() }
                 .filter { it.isNotBlank() && it.length <= 36 }
                 .distinct()
                 .take(45)
