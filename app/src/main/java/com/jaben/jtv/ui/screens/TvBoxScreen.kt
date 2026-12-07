@@ -6325,7 +6325,7 @@ fun TvBoxDanmakuOverlay(
         var lastFrameNs = 0L
         smoothPosMsF = latestPosProvider().toFloat()
         while (isPlaying || latestSpeed < 0f) {
-            withFrameNanos { frameNs ->
+            androidx.compose.runtime.withFrameNanos { frameNs ->
                 if (lastFrameNs == 0L) {
                     lastFrameNs = frameNs
                 } else {
