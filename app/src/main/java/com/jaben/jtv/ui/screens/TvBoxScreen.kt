@@ -10,7 +10,10 @@ import com.jaben.jtv.data.TvBoxPlayerPreferences
 import com.jaben.jtv.data.TvPlayerPrefsState
 import com.jaben.jtv.tools.qr.QrCodeHelper
 import com.jaben.jtv.ui.components.TvActionButton
+import com.jaben.jtv.data.TvThemeManager
 import com.jaben.jtv.ui.components.TvBgColor
+import com.jaben.jtv.ui.components.TvTextPrimary
+import com.jaben.jtv.ui.components.TvTextSecondary
 import com.jaben.jtv.ui.components.TvFocusBorderColor
 import com.jaben.jtv.ui.components.TvFocusCard
 import com.jaben.jtv.ui.components.TvSingleLineText
@@ -116,6 +119,7 @@ import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
@@ -1100,6 +1104,7 @@ fun TvBoxScreen(
     val searchTabBtnFocus = remember { FocusRequester() }
     val sourceConfigBtnFocus = remember { FocusRequester() }
     val appSettingsBtnFocus = remember { FocusRequester() }
+    val organizeBtnFocus = remember { FocusRequester() }
     val topQrCardFocus = remember { FocusRequester() }
     val doubanCategories = remember {
         listOf(
@@ -1162,6 +1167,8 @@ fun TvBoxScreen(
 
     // 弹窗状态
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showOrganizeDialog by remember { mutableStateOf(false) }
+    val organizeState by TvBoxRepository.organizeState.collectAsState()
     var showCloudDriveFallbackDialog by remember { mutableStateOf(false) }
     var tvSearchThreads by remember { mutableIntStateOf(repo.getSearchThreads()) }
     var tvDownloadThreads by remember { mutableIntStateOf(repo.getDownloadThreads()) }
@@ -1531,12 +1538,8 @@ fun TvBoxScreen(
                 com.jaben.jtv.data.TvThemeManager.refreshAutoTheme()
             }
         }
-        scope.launch(Dispatchers.IO) {
-            val merged = runCatching { repo.rebuildMergedSitesConfig(parsedConfig?.sites.orEmpty(), forceRefreshAll = true) }.getOrNull().orEmpty()
-            if (merged.isNotEmpty()) {
-                runCatching { repo.prewarmMergedCloudSpiders(merged) }
-            }
-        }
+        // 每次进入应用自动在后台更新全部订阅源并执行一次去重整理
+        repo.startOrganizeAllSources()
         val activeSub = subscriptions.firstOrNull { it.id == activeSubId } ?: subscriptions.first()
         val cached = parsedConfig
         if (cached != null) {
@@ -2693,7 +2696,7 @@ fun TvBoxScreen(
                     val subName = ev.name.trim().ifBlank { "手机推送源" }
                     val added = repo.addSubscription(subName, ev.url)
                     subscriptions = repo.getSubscriptions()
-                    scope.launch(Dispatchers.IO) { runCatching { repo.rebuildMergedSitesConfig(parsedConfig?.sites.orEmpty()) } }
+                    repo.startOrganizeAllSources()
                     repo.setActiveSubscriptionId(added.id)
                     activeSubId = added.id
                     activeRepoEntry = null
@@ -3505,6 +3508,54 @@ fun TvBoxScreen(
                     }
 
 
+                    TvFocusCard(
+                        onClick = {
+                            pendingRestoreFocus = organizeBtnFocus
+                            if (!organizeState.isRunning && !organizeState.hasRun) {
+                                repo.startOrganizeAllSources()
+                            }
+                            showOrganizeDialog = true
+                        },
+                        focusRequester = organizeBtnFocus,
+                        shape = RoundedCornerShape(10.dp),
+                        containerColor = if (organizeState.isRunning) TvSurfaceSelected.copy(alpha = 0.25f) else TvSurfaceDark,
+                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown &&
+                                ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&
+                                selectedDetail == null && !isSearchPage
+                            ) {
+                                focusCategoryButton(doubanCategoryId)
+                                true
+                            } else false
+                        }
+                    ) { isFocused ->
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (organizeState.isRunning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = if (isFocused) TvFocusBorderColor else TvTextPrimary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Sync,
+                                    contentDescription = null,
+                                    tint = if (isFocused) TvFocusBorderColor else TvTextPrimary.copy(alpha = 0.9f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            TvSingleLineText(
+                                text = if (organizeState.isRunning) "整理中" else "整理全部源",
+                                color = if (isFocused) (if (TvThemeManager.activePreset.isDark) Color.White else TvTextPrimary) else TvTextPrimary.copy(alpha = 0.9f),
+                                fontSize = 17.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
                     TvActionButton(
                         text = "源配置",
                         icon = Icons.Rounded.Tune,
@@ -3546,7 +3597,7 @@ fun TvBoxScreen(
 
                     Spacer(Modifier.weight(1f))
 
-                    val anyTopDialogOpen = showHistoryDialog || showSettingsDialog || showCloudDriveFallbackDialog || showAppSettingsDialog || showTopQrDialog || showSkipSettingsDialog || (pendingUpdateInfo != null)
+                    val anyTopDialogOpen = showHistoryDialog || showSettingsDialog || showOrganizeDialog || showCloudDriveFallbackDialog || showAppSettingsDialog || showTopQrDialog || showSkipSettingsDialog || (pendingUpdateInfo != null)
                     LaunchedEffect(anyTopDialogOpen) {
                         if (!anyTopDialogOpen && pendingRestoreFocus != null) {
                             kotlinx.coroutines.delay(60L)
@@ -4572,10 +4623,25 @@ fun TvBoxScreen(
         )
     }
 
+    if (showOrganizeDialog) {
+        TvBoxOrganizeDialog(
+            state = organizeState,
+            onMinimize = {
+                showOrganizeDialog = false
+                Toast.makeText(context, "已最小化，正在后台继续整理", Toast.LENGTH_SHORT).show()
+            },
+            onRestart = { repo.startOrganizeAllSources() },
+            onDismiss = { showOrganizeDialog = false }
+        )
+    }
+
     if (showSettingsDialog) {
         TvBoxSettingsDialog(
             downloadManager = dm,
             onCloudDriveAuthUpdated = { repo.clearSpiderInstances() },
+            organizeState = organizeState,
+            onOrganizeAll = { repo.startOrganizeAllSources() },
+            onRefreshSingleSub = { sub -> repo.refreshSingleSubscription(sub) },
             subscriptions = subscriptions,
             activeSubId = activeSubId,
             danmakuSources = danmakuSources,
@@ -4607,7 +4673,7 @@ fun TvBoxScreen(
                 subscriptions = repo.getSubscriptions()
                 activeSubId = created.id
                 loadSubscription(created, preferFirstSite = true)
-                scope.launch(Dispatchers.IO) { runCatching { repo.rebuildMergedSitesConfig(parsedConfig?.sites.orEmpty(), forceRefreshAll = true) } }
+                repo.startOrganizeAllSources()
             },
             onEditSub = { id, name, url ->
                 repo.updateSubscription(id, name, url)
@@ -4615,13 +4681,13 @@ fun TvBoxScreen(
                 if (activeSubId == id) {
                     subscriptions.firstOrNull { it.id == id }?.let { loadSubscription(it, preferFirstSite = true) }
                 }
-                scope.launch(Dispatchers.IO) { runCatching { repo.rebuildMergedSitesConfig(parsedConfig?.sites.orEmpty(), forceRefreshAll = true) } }
+                repo.startOrganizeAllSources()
             },
             onDeleteSub = { id ->
                 repo.deleteSubscription(id)
                 subscriptions = repo.getSubscriptions()
                 activeSubId = repo.getActiveSubscriptionId()
-                scope.launch(Dispatchers.IO) { runCatching { repo.rebuildMergedSitesConfig(parsedConfig?.sites.orEmpty(), forceRefreshAll = false) } }
+                repo.startOrganizeAllSources()
             },
             onSelectDanmaku = { id ->
                 danmakuMgr.setActiveSourceId(id)
@@ -6763,9 +6829,154 @@ private fun TvBoxEpisodeRows(
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
+private fun TvBoxOrganizeDialog(
+    state: com.jaben.jtv.data.TvBoxOrganizeState,
+    onMinimize: () -> Unit,
+    onRestart: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val actionBtnFocus = remember { FocusRequester() }
+    LaunchedEffect(state.isRunning) {
+        kotlinx.coroutines.delay(50L)
+        runCatching { actionBtnFocus.requestFocus() }
+    }
+    val total = state.totalSteps.coerceAtLeast(1)
+    val done = state.completedSteps.coerceIn(0, total)
+    val progress = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    val pct = (progress * 100f).roundToInt()
+
+    Dialog(
+        onDismissRequest = { if (state.isRunning) onMinimize() else onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .width(620.dp)
+                .heightIn(max = 540.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(TvSurfaceDark)
+                .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TvSingleLineText(
+                    text = if (state.isRunning) "正在整理全部影视源" else "全部影视源整理汇总",
+                    color = TvTextPrimary,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                TvSingleLineText(
+                    text = "进度 $done/$total · $pct%",
+                    color = TvFocusBorderColor,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            LinearProgressIndicator(
+                progress = { progress },
+                color = TvFocusBorderColor,
+                trackColor = TvSurfaceElevated,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(4.dp))
+            )
+
+            TvSingleLineText(
+                text = state.currentLabel.ifBlank { "准备整理订阅..." },
+                color = TvTextSecondary,
+                fontSize = 13.5.sp
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(TvSurfaceElevated)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                TvSingleLineText(
+                    text = "内置 ${state.builtinSubCount} · 自建 ${state.customSubCount} · 保留 ${state.collectedSiteCount} 站（已去重 ${state.duplicateSkippedCount}）",
+                    color = TvTextPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(TvBgColor.copy(alpha = 0.65f))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(state.subLogs.size) { idx ->
+                    val line = state.subLogs[idx]
+                    val lineColor = when {
+                        line.startsWith("[失败]") -> Color(0xFFF87171)
+                        line.startsWith("[自建]") -> TvFocusBorderColor
+                        line.startsWith("[去重]") -> Color(0xFFFBBF24)
+                        else -> TvTextSecondary
+                    }
+                    Text(
+                        text = line,
+                        color = lineColor,
+                        fontSize = 12.5.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (state.isRunning) {
+                    TvActionButton(
+                        text = "最小化",
+                        accent = true,
+                        focusRequester = actionBtnFocus,
+                        fontSize = 15.sp,
+                        onClick = onMinimize,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    TvActionButton(
+                        text = "重新整理",
+                        fontSize = 15.sp,
+                        onClick = onRestart,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TvActionButton(
+                        text = "完成",
+                        accent = true,
+                        focusRequester = actionBtnFocus,
+                        fontSize = 15.sp,
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun TvBoxSettingsDialog(
     downloadManager: BrowserDownloadManager,
     onCloudDriveAuthUpdated: () -> Unit = {},
+    organizeState: com.jaben.jtv.data.TvBoxOrganizeState = com.jaben.jtv.data.TvBoxOrganizeState(),
+    onOrganizeAll: () -> Unit = {},
+    onRefreshSingleSub: suspend (TvBoxSubscription) -> Result<Int> = { Result.success(0) },
     subscriptions: List<TvBoxSubscription>,
     activeSubId: String,
     danmakuSources: List<com.jaben.jtv.data.DanmakuSource>,
@@ -7025,11 +7236,43 @@ private fun TvBoxSettingsDialog(
                             kotlinx.coroutines.delay(16L)
                         }
                     }
-                    Text(
-                        text = "长按条目可拖动排序",
-                        fontSize = 11.5.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    val subScope = rememberCoroutineScope()
+                    val subRefreshStatus = remember { mutableStateMapOf<String, String>() }
+                    val subRefreshingSet = remember { mutableStateMapOf<String, Boolean>() }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (organizeState.isRunning) {
+                                "整理中 ${organizeState.completedSteps}/${organizeState.totalSteps} · 已保留 ${organizeState.collectedSiteCount} 站"
+                            } else {
+                                "长按条目可拖动排序"
+                            },
+                            fontSize = 11.5.sp,
+                            color = if (organizeState.isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
+                        FilledTonalButton(
+                            onClick = { onOrganizeAll() },
+                            enabled = !organizeState.isRunning,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            if (organizeState.isRunning) {
+                                CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(5.dp))
+                                Text("更新中", fontSize = 12.sp, maxLines = 1)
+                            } else {
+                                Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("全部更新", fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                    }
                     LazyColumn(
                         state = subListState,
                         contentPadding = PaddingValues(vertical = 4.dp),
@@ -7132,9 +7375,44 @@ private fun TvBoxSettingsDialog(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    val isSubUpdating = subRefreshingSet[sub.id] == true
+                                    val subStatusMsg = subRefreshStatus[sub.id]
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(sub.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(sub.url, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (!subStatusMsg.isNullOrBlank()) {
+                                            Text(
+                                                text = subStatusMsg,
+                                                fontSize = 11.sp,
+                                                color = if (subStatusMsg.startsWith("更新失败")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            if (!isSubUpdating) {
+                                                subRefreshingSet[sub.id] = true
+                                                subScope.launch {
+                                                    val res = onRefreshSingleSub(sub)
+                                                    subRefreshingSet[sub.id] = false
+                                                    subRefreshStatus[sub.id] = res.fold(
+                                                        onSuccess = { cnt -> "已更新 · $cnt 站" },
+                                                        onFailure = { err -> "更新失败：${err.message ?: "请检查网络"}" }
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        enabled = !isSubUpdating,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(30.dp)
+                                    ) {
+                                        if (isSubUpdating) {
+                                            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp)
+                                        } else {
+                                            Text("更新", fontSize = 12.sp, maxLines = 1)
+                                        }
                                     }
                                     if (!sub.isPreset) {
                                         IconButton(

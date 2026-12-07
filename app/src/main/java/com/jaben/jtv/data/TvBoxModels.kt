@@ -217,3 +217,17 @@ data class DanmakuSettings(
     val preventOverlap: Boolean = true,
     val maxCount: Int = 0
 )
+
+data class TvBoxOrganizeState(
+    val isRunning: Boolean = false,
+    val hasRun: Boolean = false,
+    val totalSteps: Int = 0,
+    val completedSteps: Int = 0,
+    val currentLabel: String = "",
+    val builtinSubCount: Int = 0,
+    val customSubCount: Int = 0,
+    val collectedSiteCount: Int = 0,
+    val duplicateSkippedCount: Int = 0,
+    val subLogs: List<String> = emptyList(),
+    val finishedAtMs: Long = 0L
+)

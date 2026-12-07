@@ -4,7 +4,13 @@ import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import android.util.Base64
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.async
@@ -94,7 +100,7 @@ class TvBoxRepository(context: Context) {
 
     private val tvBoxHostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
 
-    private val mergedSitesFile = java.io.File(appContext.filesDir, "tvbox_merged_sites.json")
+    private val mergedSitesFile = java.io.File(appContext.filesDir, "tvbox_merged_sites_v1.json")
     private val mergedSitesMutex = Mutex()
     @Volatile
     private var mergedSitesCache: List<TvBoxSite>? = null
@@ -139,6 +145,12 @@ class TvBoxRepository(context: Context) {
         private const val KEY_ACTIVE_REPO_URL = "tvbox_active_repo_url"
         private const val KEY_SEARCH_HISTORY = "tvbox_search_history"
         const val BUILTIN_CMS_DIRECT_ID = "builtin_cms_direct"
+
+        private val organizeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val _organizeState = MutableStateFlow(TvBoxOrganizeState())
+        val organizeState: StateFlow<TvBoxOrganizeState> = _organizeState.asStateFlow()
+        @Volatile
+        private var activeOrganizeJob: Job? = null
 
         val BUILTIN_DIRECT_CMS_SITES = listOf(
             TvBoxSite(key = "builtin_dytt", name = "电影天堂资源", type = 1, api = "http://caiji.dyttzyapi.com/api.php/provide/vod/"),
@@ -426,20 +438,30 @@ class TvBoxRepository(context: Context) {
             .trimEnd('/')
     }
 
-    private fun siteDedupeSignature(site: TvBoxSite): String {
+    fun normalizeDedupUrl(raw: String): String {
+        var u = raw.trim().lowercase(Locale.ROOT)
+        if (u.startsWith("https://")) u = u.removePrefix("https://")
+        else if (u.startsWith("http://")) u = u.removePrefix("http://")
+        while (u.endsWith("/")) u = u.dropLast(1)
+        return u
+    }
+
+    fun siteDedupKey(site: TvBoxSite): String {
         return if (site.isHttpDirectSupported) {
-            "http:${normalizeUrlForDedupe(site.effectiveApi)}"
+            "http|${normalizeDedupUrl(site.effectiveApi)}"
         } else {
-            val apiNorm = site.api.trim().lowercase(Locale.ROOT)
+            val apiNorm = normalizeDedupUrl(site.api)
             val extTrim = site.ext.trim()
             val extNorm = if (extTrim.startsWith("http://", ignoreCase = true) || extTrim.startsWith("https://", ignoreCase = true)) {
-                normalizeUrlForDedupe(extTrim)
+                normalizeDedupUrl(extTrim)
             } else {
-                extTrim.take(120)
+                extTrim.take(160)
             }
-            "plugin:$apiNorm|$extNorm"
+            "plugin|$apiNorm|$extNorm"
         }
     }
+
+    private fun siteDedupeSignature(site: TvBoxSite): String = siteDedupKey(site)
 
     suspend fun collectHttpDirectSites(
         currentSites: List<TvBoxSite>,
@@ -531,7 +553,7 @@ class TvBoxRepository(context: Context) {
                 }
             }
         }
-        val finalSites = result.take(600)
+        val finalSites = result.take(2000)
         appendSearchLog("collectSites(refresh=$forceRefreshAll): subs=${subs.size}, fetched=${toFetchSubs.size}, multiRepo=${multiRepoTargets.size} -> 去重汇总=${finalSites.size}")
         finalSites
     }
@@ -577,6 +599,228 @@ class TvBoxRepository(context: Context) {
             .take(16)
         if (prioritized.isNotEmpty()) {
             spiderManager.prewarmPlugins(prioritized, "")
+        }
+    }
+
+
+    fun startOrganizeAllSources() {
+        if (activeOrganizeJob?.isActive == true) return
+        activeOrganizeJob = organizeScope.launch {
+            val allSubs = getSubscriptions()
+            // 自建订阅（非内置）优先排序在前，按 normalizeDedupUrl(sub.url) 去重
+            val prioritizedSubs = allSubs.sortedBy { if (it.isPreset) 1 else 0 }
+            val uniqueSubs = mutableListOf<TvBoxSubscription>()
+            val seenSubUrls = mutableSetOf<String>()
+            var dupCount = 0
+            for (s in prioritizedSubs) {
+                val uKey = normalizeDedupUrl(s.url)
+                if (uKey.isNotEmpty() && !seenSubUrls.add(uKey)) {
+                    dupCount++
+                } else {
+                    uniqueSubs.add(s)
+                }
+            }
+            val customCnt = uniqueSubs.count { !it.isPreset }
+            val builtinCnt = uniqueSubs.count { it.isPreset }
+            val logs = java.util.Collections.synchronizedList(mutableListOf<String>())
+            if (dupCount > 0) {
+                logs.add("[去重] 跳过 $dupCount 条重复订阅地址")
+            }
+
+            _organizeState.value = TvBoxOrganizeState(
+                isRunning = true,
+                hasRun = true,
+                totalSteps = uniqueSubs.size.coerceAtLeast(1),
+                completedSteps = 0,
+                currentLabel = "正在整理订阅源...",
+                builtinSubCount = builtinCnt,
+                customSubCount = customCnt,
+                collectedSiteCount = 0,
+                duplicateSkippedCount = dupCount,
+                subLogs = logs.toList(),
+                finishedAtMs = 0L
+            )
+
+            val collectedSites = mutableListOf<TvBoxSite>()
+            val seenSiteKeys = mutableSetOf<String>()
+            val siteLock = Any()
+            val multiRepos = mutableListOf<Pair<TvBoxSubscription, TvBoxRepoEntry>>()
+            val sem = Semaphore(6)
+            var doneSubs = 0
+
+            fun appendSitesFrom(sites: List<TvBoxSite>): Int {
+                var added = 0
+                synchronized(siteLock) {
+                    for (s in sites) {
+                        if (!s.isAnySupported || !s.searchable) continue
+                        val k = siteDedupKey(s)
+                        if (seenSiteKeys.add(k)) {
+                            collectedSites.add(s)
+                            added++
+                        } else {
+                            dupCount++
+                        }
+                    }
+                }
+                return added
+            }
+
+            // 1. 并发抓取全部去重后的订阅（20s 超时，失败回退本地缓存）
+            val subJobs = uniqueSubs.map { sub ->
+                organizeScope.launch {
+                    val tag = if (sub.isPreset) "[内置]" else "[自建]"
+                    var usedCache = false
+                    var failed = false
+                    val cfg = if (sub.id == BUILTIN_CMS_DIRECT_ID || sub.url == "builtin://cms_direct") {
+                        TvBoxParsedConfig(sites = BUILTIN_DIRECT_CMS_SITES)
+                    } else {
+                        sem.withPermit {
+                            val netCfg = withTimeoutOrNull(20_000L) {
+                                runCatching { loadConfig(sub) }.getOrNull()
+                            }
+                            if (netCfg != null && (netCfg.sites.isNotEmpty() || netCfg.repos.isNotEmpty())) {
+                                netCfg
+                            } else {
+                                val cached = getCachedConfig(sub.id)
+                                if (cached != null && (cached.sites.isNotEmpty() || cached.repos.isNotEmpty())) {
+                                    usedCache = true
+                                    cached
+                                } else {
+                                    failed = true
+                                    null
+                                }
+                            }
+                        }
+                    }
+                    val added = if (cfg != null) appendSitesFrom(cfg.sites) else 0
+                    if (cfg != null && cfg.repos.isNotEmpty()) {
+                        synchronized(multiRepos) {
+                            cfg.repos.forEach { r -> multiRepos.add(sub to r) }
+                        }
+                    }
+                    val logLine = when {
+                        failed -> "[失败] $tag ${sub.name}：拉取超时或不可用"
+                        usedCache -> "$tag ${sub.name}：网络异常，已读缓存（+$added 站）"
+                        cfg != null && cfg.repos.isNotEmpty() && added == 0 -> "$tag ${sub.name}：发现 ${cfg.repos.size} 条多仓子源"
+                        else -> "$tag ${sub.name}：已整理（+$added 站）"
+                    }
+                    logs.add(logLine)
+                    synchronized(siteLock) {
+                        doneSubs++
+                        _organizeState.value = _organizeState.value.copy(
+                            completedSteps = doneSubs,
+                            currentLabel = "${sub.name}（已完成 $doneSubs/${uniqueSubs.size}）",
+                            collectedSiteCount = collectedSites.size,
+                            duplicateSkippedCount = dupCount,
+                            subLogs = logs.toList()
+                        )
+                    }
+                }
+            }
+            subJobs.forEach { it.join() }
+
+            // 2. 并发拉取多仓子源（上限 100）
+            val uniqueChildRepos = synchronized(multiRepos) {
+                val seenRepoUrls = mutableSetOf<String>()
+                multiRepos.filter { seenRepoUrls.add(normalizeDedupUrl(it.second.url)) }.take(100)
+            }
+            if (uniqueChildRepos.isNotEmpty()) {
+                val totalWithRepos = uniqueSubs.size + uniqueChildRepos.size
+                _organizeState.value = _organizeState.value.copy(
+                    totalSteps = totalWithRepos,
+                    currentLabel = "正在整理 ${uniqueChildRepos.size} 个多仓子源..."
+                )
+                val repoJobs = uniqueChildRepos.map { (parentSub, repoEntry) ->
+                    organizeScope.launch {
+                        val cfg = sem.withPermit {
+                            withTimeoutOrNull(20_000L) {
+                                runCatching { loadConfig(parentSub, overrideUrl = repoEntry.url) }.getOrNull()
+                            }
+                        }
+                        val added = if (cfg != null) appendSitesFrom(cfg.sites) else 0
+                        if (cfg == null) {
+                            logs.add("[失败] [子仓] ${repoEntry.name}：拉取超时或解析失败")
+                        } else {
+                            logs.add("[子仓] ${repoEntry.name}：+$added 站")
+                        }
+                        synchronized(siteLock) {
+                            doneSubs++
+                            _organizeState.value = _organizeState.value.copy(
+                                completedSteps = doneSubs,
+                                currentLabel = "子仓 ${repoEntry.name}（$doneSubs/$totalWithRepos）",
+                                collectedSiteCount = collectedSites.size,
+                                duplicateSkippedCount = dupCount,
+                                subLogs = logs.toList()
+                            )
+                        }
+                    }
+                }
+                repoJobs.forEach { it.join() }
+            }
+
+            val finalSites = collectedSites.take(2000)
+            if (finalSites.isNotEmpty()) {
+                mergedSitesMutex.withLock {
+                    saveMergedSitesConfig(finalSites)
+                }
+            }
+            appendSearchLog("整理全部源完成: 内置=$builtinCnt, 自建=$customCnt, 保留=${finalSites.size}站, 已去重=$dupCount")
+            _organizeState.value = _organizeState.value.copy(
+                isRunning = false,
+                hasRun = true,
+                totalSteps = _organizeState.value.totalSteps.coerceAtLeast(doneSubs),
+                completedSteps = _organizeState.value.totalSteps.coerceAtLeast(doneSubs),
+                currentLabel = "整理完成：共保留 ${finalSites.size} 站（已去重 $dupCount）",
+                collectedSiteCount = finalSites.size,
+                duplicateSkippedCount = dupCount,
+                subLogs = logs.toList(),
+                finishedAtMs = System.currentTimeMillis()
+            )
+            runCatching { prewarmMergedCloudSpiders(finalSites) }
+        }
+    }
+
+    suspend fun refreshSingleSubscription(sub: TvBoxSubscription): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = if (sub.id == BUILTIN_CMS_DIRECT_ID || sub.url == "builtin://cms_direct") {
+                TvBoxParsedConfig(sites = BUILTIN_DIRECT_CMS_SITES)
+            } else {
+                withTimeoutOrNull(20_000L) { loadConfig(sub) }
+                    ?: throw IllegalStateException("拉取订阅超时或失败")
+            }
+            val subSites = mutableListOf<TvBoxSite>()
+            subSites.addAll(cfg.sites.filter { it.isAnySupported && it.searchable })
+            if (cfg.repos.isNotEmpty()) {
+                val childRepos = cfg.repos.distinctBy { normalizeDedupUrl(it.url) }.take(24)
+                val sem = Semaphore(6)
+                coroutineScope {
+                    val jobs = childRepos.map { r ->
+                        async {
+                            sem.withPermit {
+                                withTimeoutOrNull(15_000L) {
+                                    runCatching { loadConfig(sub, overrideUrl = r.url) }.getOrNull()
+                                }.let { it?.sites.orEmpty() }
+                            }
+                        }
+                    }
+                    jobs.awaitAll().forEach { list ->
+                        subSites.addAll(list.filter { it.isAnySupported && it.searchable })
+                    }
+                }
+            }
+            mergedSitesMutex.withLock {
+                val existing = getMergedSitesConfig()
+                val combined = ArrayList<TvBoxSite>(subSites.size + existing.size)
+                val seen = HashSet<String>(subSites.size + existing.size)
+                for (s in subSites) {
+                    if (seen.add(siteDedupKey(s))) combined.add(s)
+                }
+                for (s in existing) {
+                    if (seen.add(siteDedupKey(s))) combined.add(s)
+                }
+                saveMergedSitesConfig(combined.take(2000))
+            }
+            subSites.distinctBy { siteDedupKey(it) }.size
         }
     }
 
