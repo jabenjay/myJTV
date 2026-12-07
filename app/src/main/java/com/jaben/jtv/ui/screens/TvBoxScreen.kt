@@ -5526,7 +5526,10 @@ private fun TvBoxPlayerSection(
         if (danmakuSettings.enabled && danmakuComments.isNotEmpty()) {
             TvBoxDanmakuOverlay(
                 comments = danmakuComments,
-                currentPositionMs = currentPosMs,
+                positionProvider = {
+                    if (!useNativeMediaPlayer) exoPlayer.currentPosition.coerceAtLeast(0L)
+                    else currentPosMs
+                },
                 settings = danmakuSettings,
                 isPlaying = isPlaying && !isBuffering,
                 playbackSpeed = if (longPressSeekMode > 0) 3.0f else if (longPressSeekMode < 0) -3.0f else playbackSpeed,
@@ -5657,6 +5660,47 @@ private fun TvBoxPlayerSection(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
+            }
+            if (isFullscreen && !showControls) {
+                val seekFraction = if (durationMs > 0L) (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Black.copy(alpha = 0.68f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 42.dp, vertical = 22.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color.White.copy(alpha = 0.24f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(seekFraction)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(TvFocusBorderColor)
+                            )
+                        }
+                        TvSingleLineText(
+                            text = "${formatMs(currentPosMs)} / ${formatMs(durationMs)}",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
             }
         }
 
@@ -6151,22 +6195,6 @@ private fun TvBoxPlayerSection(
                 }
             }
         } else if (!isFullscreen) {
-            if (!isSniffing && streamUrl.isNotBlank() && isBuffering && !isPlaying && !userPaused && playerError == null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.52f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(
-                        color = Color.White,
-                        strokeWidth = 2.5.dp,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
             if (durationMs > 0L || currentPosMs > 0L) {
                 Surface(
                     shape = RoundedCornerShape(6.dp),
@@ -6183,6 +6211,23 @@ private fun TvBoxPlayerSection(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
+            }
+        }
+
+        if (!isSniffing && streamUrl.isNotBlank() && isBuffering && !isPlaying && !userPaused && playerError == null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.56f)),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.8.dp,
+                    modifier = Modifier.size(24.dp)
+                )
             }
         }
     }
@@ -6253,45 +6298,40 @@ private fun TvBoxSlimSeekBar(
 @Composable
 fun TvBoxDanmakuOverlay(
     comments: List<DanmakuComment>,
-    currentPositionMs: Long,
+    positionProvider: () -> Long,
     settings: DanmakuSettings,
     modifier: Modifier = Modifier,
     isPlaying: Boolean = true,
     playbackSpeed: Float = 1.0f
 ) {
     val density = LocalDensity.current
-    val latestPosMs by rememberUpdatedState(currentPositionMs)
+    val latestPosProvider by rememberUpdatedState(positionProvider)
     val latestSpeed by rememberUpdatedState(playbackSpeed)
-    var smoothPosMs by remember { mutableLongStateOf(currentPositionMs) }
+    var smoothPosMsF by remember { mutableFloatStateOf(positionProvider().toFloat()) }
 
     LaunchedEffect(isPlaying, playbackSpeed < 0f) {
         if (!isPlaying && playbackSpeed >= 0f) {
-            smoothPosMs = latestPosMs
+            smoothPosMsF = latestPosProvider().toFloat()
             return@LaunchedEffect
         }
-        var lastFrameMs = 0L
-        var lastObservedPosMs = latestPosMs
-        var staleFrames = 0
-        smoothPosMs = latestPosMs
+        var lastFrameNs = 0L
+        smoothPosMsF = latestPosProvider().toFloat()
         while (isPlaying || latestSpeed < 0f) {
-            withFrameMillis { frameMs ->
-                if (lastFrameMs == 0L) {
-                    lastFrameMs = frameMs
+            withFrameNanos { frameNs ->
+                if (lastFrameNs == 0L) {
+                    lastFrameNs = frameNs
                 } else {
-                    val dt = (frameMs - lastFrameMs).coerceIn(0L, 100L)
-                    lastFrameMs = frameMs
-                    if (latestPosMs == lastObservedPosMs && latestSpeed >= 0f) {
-                        staleFrames++
-                    } else {
-                        lastObservedPosMs = latestPosMs
-                        staleFrames = 0
-                    }
-                    // 若播放器进度超过约 0.5 秒未实际推进，暂停弹幕插值，避免刚冒头又退回
-                    if (staleFrames < 30 || latestSpeed < 0f) {
-                        smoothPosMs = (smoothPosMs + (dt * latestSpeed).toLong()).coerceAtLeast(0L)
-                    }
-                    if (kotlin.math.abs(latestPosMs - smoothPosMs) > 650L) {
-                        smoothPosMs = latestPosMs
+                    val dtMs = ((frameNs - lastFrameNs) / 1_000_000f).coerceIn(0f, 64f)
+                    lastFrameNs = frameNs
+                    val spd = latestSpeed
+                    smoothPosMsF = (smoothPosMsF + dtMs * spd).coerceAtLeast(0f)
+                    val playerPos = latestPosProvider().toFloat()
+                    val drift = playerPos - smoothPosMsF
+                    val absDrift = kotlin.math.abs(drift)
+                    if (absDrift > 650f) {
+                        smoothPosMsF = playerPos
+                    } else if (absDrift > 80f) {
+                        smoothPosMsF += drift * 0.08f
                     }
                 }
             }
@@ -6300,14 +6340,22 @@ fun TvBoxDanmakuOverlay(
 
     val fontPx = with(density) { settings.fontSizeSp.sp.toPx() }
     val lineHeightPx = with(density) { (settings.fontSizeSp + 8f).sp.toPx() }
-    val textPaint = remember(fontPx, settings.opacity) {
+    val fillPaint = remember(fontPx) {
         android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             textSize = fontPx
             typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setShadowLayer(3.5f, 1.5f, 1.5f, android.graphics.Color.argb((215 * settings.opacity).toInt().coerceIn(0, 255), 0, 0, 0))
+            style = android.graphics.Paint.Style.FILL
         }
     }
-    val widthCache = remember(comments, fontPx) { HashMap<Int, Float>(comments.size.coerceAtLeast(16)) }
+    val strokePaint = remember(fontPx) {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = fontPx
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = (fontPx * 0.11f).coerceIn(2.2f, 4.2f)
+            strokeJoin = android.graphics.Paint.Join.ROUND
+        }
+    }
     var canvasWidthPx by remember { mutableFloatStateOf(0f) }
     var canvasHeightPx by remember { mutableFloatStateOf(0f) }
 
@@ -6316,77 +6364,89 @@ fun TvBoxDanmakuOverlay(
     val maxTracks = if (canvasHeightPx > 0f) ((canvasHeightPx * settings.areaFraction) / lineHeightPx).toInt().coerceAtLeast(2) else 8
     val halfTracks = (maxTracks / 2).coerceAtLeast(1)
 
-    // 按时间顺序预先为每条弹幕分配固定轨道，播放或倍速滚动中绝不跳轨/串文字
-    val assignedTracks = remember(comments, fontPx, scrollDuration, maxTracks, settings.preventOverlap, canvasWidthPx) {
-        val tracks = IntArray(comments.size) { -1 }
-        if (comments.isEmpty() || canvasWidthPx <= 0f) return@remember tracks
-        val trackTailClearT = FloatArray(maxTracks) { Float.NEGATIVE_INFINITY }
-        val trackExitT = FloatArray(maxTracks) { Float.NEGATIVE_INFINITY }
-        val topFreeAt = FloatArray(halfTracks) { Float.NEGATIVE_INFINITY }
-        val bottomFreeAt = FloatArray(halfTracks) { Float.NEGATIVE_INFINITY }
+    var layoutData by remember { mutableStateOf<Pair<IntArray, FloatArray>>(IntArray(0) to FloatArray(0)) }
 
-        for (i in comments.indices) {
-            val c = comments[i]
-            val tw = widthCache.getOrPut(i) { textPaint.measureText(c.text) }
-            when (c.mode) {
-                5 -> {
-                    var chosen = -1
-                    if (settings.preventOverlap) {
-                        for (t in 0 until halfTracks) {
-                            if (c.timeSec >= topFreeAt[t]) { chosen = t; break }
-                        }
-                    } else {
-                        chosen = i % halfTracks
-                    }
-                    if (chosen >= 0) {
-                        topFreeAt[chosen] = c.timeSec + fixedDuration
-                        tracks[i] = chosen
-                    }
-                }
-                4 -> {
-                    var chosen = -1
-                    if (settings.preventOverlap) {
-                        for (t in 0 until halfTracks) {
-                            if (c.timeSec >= bottomFreeAt[t]) { chosen = t; break }
-                        }
-                    } else {
-                        chosen = i % halfTracks
-                    }
-                    if (chosen >= 0) {
-                        bottomFreeAt[chosen] = c.timeSec + fixedDuration
-                        tracks[i] = chosen
-                    }
-                }
-                else -> {
-                    val v = (canvasWidthPx + tw + 32f) / scrollDuration
-                    val tailClearT = c.timeSec + (tw + 42f) / v
-                    val exitT = c.timeSec + scrollDuration
-                    var chosen = -1
-                    if (settings.preventOverlap) {
-                        for (t in 0 until maxTracks) {
-                            if (c.timeSec >= trackTailClearT[t] && exitT >= trackExitT[t]) {
-                                chosen = t
-                                break
+    // 在后台线程异步测量文本宽度并分配轨道，彻底避免加载大量弹幕或调节设置时阻塞主线程
+    LaunchedEffect(comments, fontPx, scrollDuration, maxTracks, settings.preventOverlap, canvasWidthPx) {
+        if (comments.isEmpty() || canvasWidthPx <= 0f) {
+            layoutData = IntArray(0) to FloatArray(0)
+            return@LaunchedEffect
+        }
+        val computed = withContext(Dispatchers.Default) {
+            val measurePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = fontPx
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+            }
+            val tracks = IntArray(comments.size) { -1 }
+            val widths = FloatArray(comments.size)
+            val trackTailClearT = FloatArray(maxTracks) { Float.NEGATIVE_INFINITY }
+            val trackExitT = FloatArray(maxTracks) { Float.NEGATIVE_INFINITY }
+            val topFreeAt = FloatArray(halfTracks) { Float.NEGATIVE_INFINITY }
+            val bottomFreeAt = FloatArray(halfTracks) { Float.NEGATIVE_INFINITY }
+
+            for (i in comments.indices) {
+                val c = comments[i]
+                val tw = measurePaint.measureText(c.text)
+                widths[i] = tw
+                when (c.mode) {
+                    5 -> {
+                        var chosen = -1
+                        if (settings.preventOverlap) {
+                            for (t in 0 until halfTracks) {
+                                if (c.timeSec >= topFreeAt[t]) { chosen = t; break }
                             }
+                        } else {
+                            chosen = i % halfTracks
                         }
-                    } else {
-                        chosen = i % maxTracks
+                        if (chosen >= 0) {
+                            topFreeAt[chosen] = c.timeSec + fixedDuration
+                            tracks[i] = chosen
+                        }
                     }
-                    if (chosen >= 0) {
-                        trackTailClearT[chosen] = tailClearT
-                        trackExitT[chosen] = exitT
-                        tracks[i] = chosen
+                    4 -> {
+                        var chosen = -1
+                        if (settings.preventOverlap) {
+                            for (t in 0 until halfTracks) {
+                                if (c.timeSec >= bottomFreeAt[t]) { chosen = t; break }
+                            }
+                        } else {
+                            chosen = i % halfTracks
+                        }
+                        if (chosen >= 0) {
+                            bottomFreeAt[chosen] = c.timeSec + fixedDuration
+                            tracks[i] = chosen
+                        }
+                    }
+                    else -> {
+                        val v = (canvasWidthPx + tw + 32f) / scrollDuration
+                        val tailClearT = c.timeSec + (tw + 42f) / v
+                        val exitT = c.timeSec + scrollDuration
+                        var chosen = -1
+                        if (settings.preventOverlap) {
+                            for (t in 0 until maxTracks) {
+                                if (c.timeSec >= trackTailClearT[t] && exitT >= trackExitT[t]) {
+                                    chosen = t
+                                    break
+                                }
+                            }
+                        } else {
+                            chosen = i % maxTracks
+                        }
+                        if (chosen >= 0) {
+                            trackTailClearT[chosen] = tailClearT
+                            trackExitT[chosen] = exitT
+                            tracks[i] = chosen
+                        }
                     }
                 }
             }
+            tracks to widths
         }
-        tracks
+        layoutData = computed
     }
 
-    // 已入场弹幕集合：保证每条已出现的弹幕必须完整飘出屏幕左侧（age > maxAge）才退场，绝不在半路被新弹幕挤掉
-    val activeIndices = remember(comments, fontPx, scrollDuration, maxTracks, settings.preventOverlap, canvasWidthPx) {
-        HashSet<Int>()
-    }
+    val activeIndices = remember(comments) { ArrayList<Int>(128) }
+    val activeSet = remember(comments) { HashSet<Int>(128) }
 
     Canvas(
         modifier = modifier
@@ -6396,8 +6456,10 @@ fun TvBoxDanmakuOverlay(
                 canvasHeightPx = sz.height.toFloat()
             }
     ) {
-        if (size.width <= 0f || size.height <= 0f || comments.isEmpty()) return@Canvas
-        val curSec = smoothPosMs / 1000f + settings.offsetSec
+        val assignedTracks = layoutData.first
+        val widths = layoutData.second
+        if (size.width <= 0f || size.height <= 0f || comments.isEmpty() || assignedTracks.size != comments.size) return@Canvas
+        val curSec = smoothPosMsF / 1000f + settings.offsetSec
         val effectiveMaxCount = if (settings.maxCount > 0) settings.maxCount else (maxTracks * 6).coerceIn(48, 120)
 
         val minT = curSec - maxOf(scrollDuration, fixedDuration)
@@ -6416,32 +6478,36 @@ fun TvBoxDanmakuOverlay(
         }
         val endIdx = hiL - 1
 
-        // 1. 清理已完整飘出左侧或被拖动进度跳过的弹幕
-        val iter = activeIndices.iterator()
-        while (iter.hasNext()) {
-            val idx = iter.next()
-            if (idx !in comments.indices || idx !in assignedTracks.indices || assignedTracks[idx] < 0) {
-                iter.remove()
+        var writePos = 0
+        for (k in 0 until activeIndices.size) {
+            val idx = activeIndices[k]
+            if (idx !in comments.indices || assignedTracks[idx] < 0) {
+                activeSet.remove(idx)
                 continue
             }
             val c = comments[idx]
             val maxAge = if (c.mode == 4 || c.mode == 5) fixedDuration else scrollDuration
             val age = curSec - c.timeSec
-            if (age !in 0f..maxAge) {
-                iter.remove()
+            if (age in 0f..maxAge) {
+                activeIndices[writePos++] = idx
+            } else {
+                activeSet.remove(idx)
             }
         }
+        while (activeIndices.size > writePos) {
+            activeIndices.removeAt(activeIndices.size - 1)
+        }
 
-        // 2. 仅对新入场弹幕应用同屏上限，绝不中途淘汰已在屏幕上的弹幕
         if (endIdx >= l) {
             var i = endIdx
             while (i >= l && activeIndices.size < effectiveMaxCount) {
-                if (i !in activeIndices && i in assignedTracks.indices && assignedTracks[i] >= 0) {
+                if (assignedTracks[i] >= 0 && !activeSet.contains(i)) {
                     val c = comments[i]
                     val isFixed = (c.mode == 4 || c.mode == 5)
                     val entryWindow = if (isFixed) 1.0f else 1.2f
                     val age = curSec - c.timeSec
                     if (age in 0f..entryWindow) {
+                        activeSet.add(i)
                         activeIndices.add(i)
                     }
                 }
@@ -6453,28 +6519,35 @@ fun TvBoxDanmakuOverlay(
 
         val nativeCanvas = drawContext.canvas.nativeCanvas
         val alphaInt = (255 * settings.opacity).toInt().coerceIn(0, 255)
-        for (idx in activeIndices) {
+        val strokeAlpha = (210 * settings.opacity).toInt().coerceIn(0, 255)
+        strokePaint.color = strokeAlpha shl 24
+        val totalSpan = size.width + 32f
+        for (k in 0 until activeIndices.size) {
+            val idx = activeIndices[k]
             val track = assignedTracks[idx]
             val c = comments[idx]
             val age = curSec - c.timeSec
-            val tw = widthCache.getOrPut(idx) { textPaint.measureText(c.text) }
-            textPaint.color = (c.colorInt and 0x00FFFFFF) or (alphaInt shl 24)
+            val tw = widths[idx]
+            fillPaint.color = (c.colorInt and 0x00FFFFFF) or (alphaInt shl 24)
             when (c.mode) {
                 5 -> {
                     val x = (size.width - tw) * 0.5f
                     val y = track * lineHeightPx + fontPx + 8f
-                    nativeCanvas.drawText(c.text, x, y, textPaint)
+                    nativeCanvas.drawText(c.text, x, y, strokePaint)
+                    nativeCanvas.drawText(c.text, x, y, fillPaint)
                 }
                 4 -> {
                     val x = (size.width - tw) * 0.5f
                     val y = size.height - track * lineHeightPx - 16f
-                    nativeCanvas.drawText(c.text, x, y, textPaint)
+                    nativeCanvas.drawText(c.text, x, y, strokePaint)
+                    nativeCanvas.drawText(c.text, x, y, fillPaint)
                 }
                 else -> {
                     val progress = (age / scrollDuration).coerceIn(0f, 1f)
-                    val x = size.width - progress * (size.width + tw + 32f)
+                    val x = size.width - progress * (totalSpan + tw)
                     val y = track * lineHeightPx + fontPx + 8f
-                    nativeCanvas.drawText(c.text, x, y, textPaint)
+                    nativeCanvas.drawText(c.text, x, y, strokePaint)
+                    nativeCanvas.drawText(c.text, x, y, fillPaint)
                 }
             }
         }
@@ -7958,13 +8031,24 @@ private fun TvBoxDanmakuStyleDialog(
     onChange: (DanmakuSettings) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var draft by remember { mutableStateOf(settings) }
+    LaunchedEffect(draft) {
+        if (draft != settings) {
+            kotlinx.coroutines.delay(140L)
+            onChange(draft)
+        }
+    }
+    val flushAndDismiss = {
+        if (draft != settings) onChange(draft)
+        onDismiss()
+    }
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(40L)
         runCatching { firstFocus.requestFocus() }
     }
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = flushAndDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Column(
@@ -7990,7 +8074,7 @@ private fun TvBoxDanmakuStyleDialog(
                     text = "完成",
                     accent = true,
                     fontSize = 14.sp,
-                    onClick = onDismiss
+                    onClick = flushAndDismiss
                 )
             }
             Column(
@@ -8005,23 +8089,23 @@ private fun TvBoxDanmakuStyleDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     TvActionButton(
-                        text = if (settings.enabled) "弹幕开关：开启" else "弹幕开关：关闭",
-                        selected = settings.enabled,
+                        text = if (draft.enabled) "弹幕开关：开启" else "弹幕开关：关闭",
+                        selected = draft.enabled,
                         fontSize = 14.sp,
                         focusRequester = firstFocus,
-                        onClick = { onChange(settings.copy(enabled = !settings.enabled)) },
+                        onClick = { draft = draft.copy(enabled = !draft.enabled) },
                         modifier = Modifier.weight(1f)
                     )
                     TvActionButton(
-                        text = if (settings.preventOverlap) "防遮挡：开启" else "防遮挡：关闭",
-                        selected = settings.preventOverlap,
+                        text = if (draft.preventOverlap) "防遮挡：开启" else "防遮挡：关闭",
+                        selected = draft.preventOverlap,
                         fontSize = 14.sp,
-                        onClick = { onChange(settings.copy(preventOverlap = !settings.preventOverlap)) },
+                        onClick = { draft = draft.copy(preventOverlap = !draft.preventOverlap) },
                         modifier = Modifier.weight(1f)
                     )
                 }
                 TvSingleLineText(
-                    text = "同屏弹幕数量：${if (settings.maxCount <= 0) "自动优化" else "${settings.maxCount} 条"}",
+                    text = "同屏弹幕数量：${if (draft.maxCount <= 0) "自动优化" else "${draft.maxCount} 条"}",
                     color = Color(0xFFE2E8F0),
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold
@@ -8033,57 +8117,57 @@ private fun TvBoxDanmakuStyleDialog(
                     listOf(0 to "自动", 15 to "15条", 30 to "30条", 50 to "50条", 80 to "80条").forEach { (cnt, lbl) ->
                         TvActionButton(
                             text = lbl,
-                            selected = settings.maxCount == cnt,
-                            accent = settings.maxCount == cnt,
+                            selected = draft.maxCount == cnt,
+                            accent = draft.maxCount == cnt,
                             fontSize = 13.sp,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 7.dp),
-                            onClick = { onChange(settings.copy(maxCount = cnt)) },
+                            onClick = { draft = draft.copy(maxCount = cnt) },
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
                 TvDanmakuSliderRow(
                     label = "透明度",
-                    valueText = "${(settings.opacity * 100).roundToInt()}%",
-                    value = settings.opacity,
+                    valueText = "${(draft.opacity * 100).roundToInt()}%",
+                    value = draft.opacity,
                     valueRange = 0.2f..1.0f,
                     step = 0.05f,
-                    onValueChange = { onChange(settings.copy(opacity = it)) }
+                    onValueChange = { draft = draft.copy(opacity = it) }
                 )
                 TvDanmakuSliderRow(
                     label = "字号大小",
-                    valueText = "${settings.fontSizeSp.roundToInt()}sp",
-                    value = settings.fontSizeSp,
+                    valueText = "${draft.fontSizeSp.roundToInt()}sp",
+                    value = draft.fontSizeSp,
                     valueRange = 12f..24f,
                     step = 1f,
-                    onValueChange = { onChange(settings.copy(fontSizeSp = it)) }
+                    onValueChange = { draft = draft.copy(fontSizeSp = it) }
                 )
                 TvDanmakuSliderRow(
                     label = "显示区域",
-                    valueText = "${(settings.areaFraction * 100).roundToInt()}%",
-                    value = settings.areaFraction,
+                    valueText = "${(draft.areaFraction * 100).roundToInt()}%",
+                    value = draft.areaFraction,
                     valueRange = 0.25f..1.0f,
                     step = 0.05f,
-                    onValueChange = { onChange(settings.copy(areaFraction = it)) }
+                    onValueChange = { draft = draft.copy(areaFraction = it) }
                 )
                 TvDanmakuSliderRow(
                     label = "弹幕速度",
-                    valueText = String.format(Locale.US, "%.1fx", settings.speedFactor),
-                    value = settings.speedFactor,
+                    valueText = String.format(Locale.US, "%.1fx", draft.speedFactor),
+                    value = draft.speedFactor,
                     valueRange = 0.1f..2.0f,
                     step = 0.1f,
                     onValueChange = {
                         val stepped = ((it * 10f).roundToInt() / 10f).coerceIn(0.1f, 2.0f)
-                        onChange(settings.copy(speedFactor = stepped))
+                        draft = draft.copy(speedFactor = stepped)
                     }
                 )
                 TvDanmakuSliderRow(
                     label = "时间偏移",
-                    valueText = String.format(Locale.US, "%+.1fs", settings.offsetSec),
-                    value = settings.offsetSec,
+                    valueText = String.format(Locale.US, "%+.1fs", draft.offsetSec),
+                    value = draft.offsetSec,
                     valueRange = -15f..15f,
                     step = 0.5f,
-                    onValueChange = { onChange(settings.copy(offsetSec = (it * 2f).roundToInt() / 2f)) }
+                    onValueChange = { draft = draft.copy(offsetSec = (it * 2f).roundToInt() / 2f) }
                 )
             }
         }

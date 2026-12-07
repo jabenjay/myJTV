@@ -27,3 +27,10 @@
 - **进入影视界面自动全量刷新合并所有订阅与多仓、预热网盘 JAR 插件**：
   - `collectHttpDirectSites` 与 `rebuildMergedSitesConfig` 新增 `forceRefreshAll`，每次进入影视界面及增删改订阅时自动并发拉取全部订阅（含用户新增订阅与多仓子线路）并去重更新本地 `tvbox_merged_sites.json`（上限提升至 600 站）。
   - 汇总完成后自动后台预热网盘 JAR 插件（`prewarmMergedCloudSpiders`），`TvBoxSpiderManager` 兼容 2 参/3 参/1 参 `searchContent`，单 JAR 搜索超时放宽至 18 秒、后台总搜索窗口放宽至 60 秒，提升玩偶/四盘/橙等网盘站搜片命中率。
+- **弹幕渲染与设置调节流畅度全面优化**：
+  - `TvBoxDanmakuOverlay` 改用 `positionProvider` + `withFrameNanos` 浮点高精度插值与平滑追帧，消除 250ms 重组跳变导致的弹幕一顿一顿现象。
+  - 将弹幕文本宽度测量与防重叠轨道分配移至 `Dispatchers.Default` 后台线程异步完成，并用 GPU 友好的双层描边填充绘制替代高开销的 `setShadowLayer` 实时模糊阴影，大幅降低弹幕出现时的主线程与渲染卡顿。
+  - `TvBoxDanmakuStyleDialog` 新增本地草稿态与 140ms 防抖保存，左右调节透明度、字号、显示区域、速度、时间偏移进度条即时响应无卡顿。
+- **全屏无控制栏快进/快退极简进度条 & 全屏加载转圈动画**：
+  - 全屏模式下控制栏隐藏时按左右键快进/快退，底部仅弹出极简进度条与 `当前时间 / 总时长` 提示（不遮挡画面、不弹出完整菜单）。
+  - 修正全屏模式下播放器缓冲加载时居中转圈动画未显示的问题（仅在实际加载缓冲时显示）。
