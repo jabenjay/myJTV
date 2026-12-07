@@ -55,7 +55,12 @@ import com.jaben.jtv.ui.components.TvActionButton
 import com.jaben.jtv.ui.components.TvFocusBorderColor
 import com.jaben.jtv.ui.components.TvSingleLineText
 import com.jaben.jtv.ui.components.TvSurfaceDark
+import androidx.compose.foundation.shape.CircleShape
+import com.jaben.jtv.data.TvThemeManager
+import com.jaben.jtv.data.TvThemePreset
 import com.jaben.jtv.ui.components.TvSurfaceElevated
+import com.jaben.jtv.ui.components.TvTextPrimary
+import com.jaben.jtv.ui.components.TvTextSecondary
 import kotlinx.coroutines.launch
 
 @Composable
@@ -85,10 +90,12 @@ fun TvAppSettingsDialog(
     ) {
         Column(
             modifier = Modifier
-                .width(600.dp)
+                .width(640.dp)
+                .heightIn(max = 560.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(TvSurfaceDark)
                 .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
+                .verticalScroll(rememberScrollState())
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -99,7 +106,7 @@ fun TvAppSettingsDialog(
             ) {
                 TvSingleLineText(
                     text = "JTV 设置与关于",
-                    color = Color.White,
+                    color = TvTextPrimary,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -132,14 +139,14 @@ fun TvAppSettingsDialog(
                     )
                     TvSingleLineText(
                         text = "JTV Android TV 专版 · v$currentVersion",
-                        color = Color.White,
+                        color = TvTextPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
                 TvSingleLineText(
                     text = "应用包名：com.jaben.jtv",
-                    color = Color(0xFF94A3B8),
+                    color = TvTextSecondary,
                     fontSize = 13.sp
                 )
                 if (lanUrl.isNotBlank()) {
@@ -148,6 +155,136 @@ fun TvAppSettingsDialog(
                         color = TvFocusBorderColor,
                         fontSize = 13.sp
                     )
+                }
+            }
+
+            // 主题与外观（支持根据日落时间自动切换明暗主题 + 多色系）
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(TvSurfaceElevated)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val autoSunset = TvThemeManager.autoSunsetEnabled
+                val activePreset = TvThemeManager.activePreset
+                val (sunriseMin, sunsetMin) = remember { TvThemeManager.sunriseSunsetMinutes() }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TvSingleLineText(
+                        text = "主题与外观",
+                        color = TvTextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    TvSingleLineText(
+                        text = if (autoSunset) {
+                            "日出 ${TvThemeManager.formatMinutes(sunriseMin)} / 日落 ${TvThemeManager.formatMinutes(sunsetMin)} · 当前「${activePreset.displayName}」"
+                        } else {
+                            "手动模式 · 当前「${activePreset.displayName}」"
+                        },
+                        color = TvFocusBorderColor,
+                        fontSize = 12.sp
+                    )
+                }
+                TvActionButton(
+                    text = if (autoSunset) "根据日落时间自动设置明暗主题：开启" else "根据日落时间自动设置明暗主题：关闭",
+                    selected = autoSunset,
+                    accent = autoSunset,
+                    fontSize = 14.sp,
+                    onClick = { TvThemeManager.setAutoSunsetEnabled(context, !autoSunset) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (autoSunset) {
+                    TvSingleLineText(
+                        text = "日间亮色主题（日出后自动启用）",
+                        color = TvTextSecondary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TvThemePreset.lightPresets.forEach { preset ->
+                            val isSel = TvThemeManager.lightPreset == preset
+                            TvActionButton(
+                                text = preset.displayName,
+                                selected = isSel,
+                                fontSize = 13.sp,
+                                onClick = { TvThemeManager.setLightPreset(context, preset) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    TvSingleLineText(
+                        text = "夜间暗色主题（日落后自动启用）",
+                        color = TvTextSecondary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TvThemePreset.darkPresets.forEach { preset ->
+                            val isSel = TvThemeManager.darkPreset == preset
+                            TvActionButton(
+                                text = preset.displayName,
+                                selected = isSel,
+                                fontSize = 13.sp,
+                                onClick = { TvThemeManager.setDarkPreset(context, preset) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                } else {
+                    TvSingleLineText(
+                        text = "选择当前主题（暗色系）",
+                        color = TvTextSecondary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TvThemePreset.darkPresets.forEach { preset ->
+                            val isSel = TvThemeManager.manualPreset == preset
+                            TvActionButton(
+                                text = preset.displayName,
+                                selected = isSel,
+                                fontSize = 13.sp,
+                                onClick = { TvThemeManager.setManualPreset(context, preset) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    TvSingleLineText(
+                        text = "选择当前主题（亮色系）",
+                        color = TvTextSecondary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TvThemePreset.lightPresets.forEach { preset ->
+                            val isSel = TvThemeManager.manualPreset == preset
+                            TvActionButton(
+                                text = preset.displayName,
+                                selected = isSel,
+                                fontSize = 13.sp,
+                                onClick = { TvThemeManager.setManualPreset(context, preset) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -167,7 +304,7 @@ fun TvAppSettingsDialog(
                 ) {
                     TvSingleLineText(
                         text = "版本更新",
-                        color = Color.White,
+                        color = TvTextPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold
                     )

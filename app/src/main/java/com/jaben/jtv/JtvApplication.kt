@@ -11,6 +11,7 @@ import coil.memory.MemoryCache
 import com.jaben.jtv.data.AppCacheCleaner
 import com.jaben.jtv.data.AppLogManager
 import com.jaben.jtv.data.LanPushServer
+import com.jaben.jtv.data.TvThemeManager
 
 class JtvApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
@@ -35,6 +36,7 @@ class JtvApplication : Application(), ImageLoaderFactory {
             }
         })
         AppLogManager.init(this)
+        TvThemeManager.init(this)
         val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             val isMain = thread == android.os.Looper.getMainLooper().thread

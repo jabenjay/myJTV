@@ -54,11 +54,18 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.jaben.jtv.data.TvThemeManager
 
-val TvFocusBorderColor = Color(0xFF38BDF8)
-val TvSurfaceDark = Color(0xFF131B2E)
-val TvSurfaceElevated = Color(0xFF1B2640)
-val TvSurfaceSelected = Color(0xFF0EA5E9)
+val TvFocusBorderColor: Color get() = TvThemeManager.activePreset.accentColor
+val TvSurfaceDark: Color get() = TvThemeManager.activePreset.surfaceColor
+val TvSurfaceElevated: Color get() = TvThemeManager.activePreset.elevatedColor
+val TvSurfaceSelected: Color get() = TvThemeManager.activePreset.selectedColor
+val TvBgColor: Color get() = TvThemeManager.activePreset.bgColor
+val TvTextPrimary: Color get() = TvThemeManager.activePreset.textPrimaryColor
+val TvTextSecondary: Color get() = TvThemeManager.activePreset.textSecondaryColor
+val TvAccentDeep: Color get() = TvThemeManager.activePreset.accentDeepColor
+val TvIsDarkTheme: Boolean get() = TvThemeManager.activePreset.isDark
+val TvBorderSubtle: Color get() = if (TvIsDarkTheme) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.10f)
 
 fun isDpadConfirmKey(nativeKeyCode: Int): Boolean {
     return nativeKeyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
@@ -82,7 +89,7 @@ fun TvFocusCard(
     containerColor: Color = TvSurfaceDark,
     focusedContainerColor: Color = TvSurfaceElevated,
     selectedContainerColor: Color = TvSurfaceSelected.copy(alpha = 0.24f),
-    borderColor: Color = Color.White.copy(alpha = 0.08f),
+    borderColor: Color = TvBorderSubtle,
     focusedBorderColor: Color = TvFocusBorderColor,
     focusedBorderWidth: Dp = 2.5.dp,
     focusRequester: FocusRequester? = null,
@@ -171,16 +178,16 @@ fun TvActionButton(
 ) {
     val baseBg = when {
         !enabled -> TvSurfaceDark.copy(alpha = 0.45f)
-        accent -> Color(0xFF0284C7)
-        selected -> TvSurfaceSelected.copy(alpha = 0.25f)
+        accent -> TvAccentDeep
+        selected -> TvSurfaceSelected.copy(alpha = if (TvIsDarkTheme) 0.25f else 0.16f)
         else -> TvSurfaceDark
     }
-    val focusBg = if (accent) Color(0xFF0EA5E9) else TvSurfaceElevated
+    val focusBg = if (accent) TvSurfaceSelected else TvSurfaceElevated
     val fgColor = when {
-        !enabled -> Color.White.copy(alpha = 0.35f)
+        !enabled -> TvTextPrimary.copy(alpha = 0.35f)
         accent -> Color.White
-        selected -> Color(0xFF7DD3FC)
-        else -> Color(0xFFE2E8F0)
+        selected -> if (TvIsDarkTheme) TvFocusBorderColor else TvAccentDeep
+        else -> TvTextPrimary.copy(alpha = 0.90f)
     }
 
     TvFocusCard(
@@ -212,7 +219,7 @@ fun TvActionButton(
             }
             Text(
                 text = text,
-                color = if (isFocused) Color.White else fgColor,
+                color = if (isFocused) (if (accent || TvIsDarkTheme) Color.White else TvTextPrimary) else fgColor,
                 fontSize = fontSize,
                 fontWeight = if (isFocused || selected || accent) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,

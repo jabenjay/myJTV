@@ -82,6 +82,7 @@ import com.jaben.jtv.data.PinyinSearchHelper
 import com.jaben.jtv.data.VodItem
 import com.jaben.jtv.tools.qr.QrCodeHelper
 import com.jaben.jtv.ui.components.TvActionButton
+import com.jaben.jtv.ui.components.TvBgColor
 import com.jaben.jtv.ui.components.TvFocusBorderColor
 import com.jaben.jtv.ui.components.TvFocusCard
 import com.jaben.jtv.ui.components.TvSingleLineText
@@ -255,7 +256,7 @@ fun TvSearchPane(
     Row(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF090C14))
+            .background(TvBgColor)
             .padding(horizontal = 20.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(20.dp)
     ) {

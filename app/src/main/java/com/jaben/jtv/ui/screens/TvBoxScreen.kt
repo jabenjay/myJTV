@@ -10,6 +10,7 @@ import com.jaben.jtv.data.TvBoxPlayerPreferences
 import com.jaben.jtv.data.TvPlayerPrefsState
 import com.jaben.jtv.tools.qr.QrCodeHelper
 import com.jaben.jtv.ui.components.TvActionButton
+import com.jaben.jtv.ui.components.TvBgColor
 import com.jaben.jtv.ui.components.TvFocusBorderColor
 import com.jaben.jtv.ui.components.TvFocusCard
 import com.jaben.jtv.ui.components.TvSingleLineText
@@ -1523,6 +1524,13 @@ fun TvBoxScreen(
     }
 
     LaunchedEffect(Unit) {
+        com.jaben.jtv.data.TvThemeManager.init(context)
+        scope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(60_000L)
+                com.jaben.jtv.data.TvThemeManager.refreshAutoTheme()
+            }
+        }
         scope.launch(Dispatchers.IO) {
             val merged = runCatching { repo.rebuildMergedSitesConfig(parsedConfig?.sites.orEmpty(), forceRefreshAll = true) }.getOrNull().orEmpty()
             if (merged.isNotEmpty()) {
@@ -3340,7 +3348,7 @@ fun TvBoxScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF0B101B))
+                        .background(TvBgColor)
                         .padding(
                             start = 20.dp,
                             end = if (lanUrl.isNotBlank()) 128.dp else 20.dp,
