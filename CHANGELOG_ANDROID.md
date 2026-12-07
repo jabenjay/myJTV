@@ -15,3 +15,4 @@
 - **工程配置与 CI 构建**：
   - 补充 `app/proguard-rules.pro` 对 Chaquopy 与 QuickJS 的 Release 混淆保留规则。
   - 更新 `.github/workflows/build-jtv.yml`，在 JDK 17 后新增 Python 3.11 环境配置以支持云端 CI 构建。
+  - 升级 Kotlin 至 `2.4.10` 以匹配 `quickjs-kt:1.0.15` 的二进制元数据版本并保持与 Gradle `8.11.1` / AGP `8.9.1` 兼容。
