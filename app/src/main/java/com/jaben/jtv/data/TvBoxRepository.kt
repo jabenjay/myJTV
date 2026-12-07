@@ -3,8 +3,6 @@ package com.jaben.jtv.data
 import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -1859,10 +1857,6 @@ class TvBoxRepository(context: Context) {
         val enc = URLEncoder.encode(q, "UTF-8")
         fun getText(url: String, referer: String? = null): String? = runCatching {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                if (this is HttpsURLConnection) {
-                    sslFactory?.let { sslSocketFactory = it }
-                    hostnameVerifier = trustAllHosts
-                }
                 requestMethod = "GET"
                 instanceFollowRedirects = true
                 connectTimeout = 3_000

@@ -651,7 +651,7 @@ fun TvBoxScreen(
                                 rb.header("Origin", origin)
                             }
                         }
-                        if (!autoSiteRef.isNullOrBlank()) put("Referer", autoSiteRef)
+                        if (!autoSiteRef.isNullOrBlank()) rb.header("Referer", autoSiteRef)
                         if (autoDriveCookie.isNotBlank()) {
                             rb.header("Cookie", autoDriveCookie)
                         }
