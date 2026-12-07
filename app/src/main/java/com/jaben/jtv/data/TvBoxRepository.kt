@@ -1200,8 +1200,8 @@ class TvBoxRepository(context: Context) {
         val hint = "${site.name} ${site.api} ${site.key}".lowercase(Locale.ROOT)
         return listOf(
             "玩偶", "四盘", "网盘", "木偶", "蜡笔", "闪电", "二小", "虎斑", "雷鲸",
-            "欧哥", "至臻", "多多", "天翼", "夸克", "阿里", "百度", "云盘",
-            "wogg", "fourpan", "pansou", "pansearch", "quark", "alipan", "yunpan"
+            "欧哥", "至臻", "多多", "天翼", "夸克", "阿里", "百度", "云盘", "橙", "小纸条", "米搜",
+            "wogg", "fourpan", "pansou", "pansearch", "quark", "alipan", "yunpan", "yiso", "pan"
         ).any { hint.contains(it) }
     }
 
@@ -1213,14 +1213,20 @@ class TvBoxRepository(context: Context) {
     ): List<VodItem> = withContext(Dispatchers.IO) {
         val allowJar = getEnableJarSpider()
         val dedupedSites = sites.distinctBy { siteDedupeSignature(it) }
-        val httpAndRuleTargets = dedupedSites.filter { (it.isHttpDirectSupported || it.isXbpqOrXyq || it.isPythonSpider || it.isJsSpider) && it.searchable }
-            .sortedByDescending { siteLaunchPriority(it) }
-        val jarTargets = if (allowJar) {
-            dedupedSites.filter { !it.isHttpDirectSupported && !it.isXbpqOrXyq && it.isSpiderPlugin && it.searchable }
-                .sortedByDescending { siteLaunchPriority(it) }
-        } else emptyList()
-        // 优先跑高优先级与直连快站，其余不重复站点在后台温和并发持续补充
-        val targets = httpAndRuleTargets + jarTargets
+        val eligible = dedupedSites.filter { s ->
+            s.searchable && (
+                s.isHttpDirectSupported ||
+                s.isXbpqOrXyq ||
+                s.isPythonSpider ||
+                s.isJsSpider ||
+                (allowJar && s.isSpiderPlugin)
+            )
+        }
+        // 将网盘优先站点（玩偶/四盘/木偶/蜡笔/橙等）、高优先级直连站与 Python/JS 站统一按优先级排序，确保网盘与快站在第一波并发起跑
+        val targets = eligible.sortedByDescending { site ->
+            val cloudBoost = if (isCloudDrivePrioritySite(site)) 25 else 0
+            siteLaunchPriority(site) + cloudBoost
+        }
         val effectiveThreads = threads.coerceIn(4, 6)
         appendSearchLog("searchStart: kw=\"$keyword\", totalSites=${sites.size}, targets=${targets.size}, threads=$effectiveThreads")
         if (targets.isEmpty()) return@withContext emptyList()
@@ -1243,7 +1249,7 @@ class TvBoxRepository(context: Context) {
                 }
                 val part = runCatching {
                     sem.withPermit {
-                        withTimeoutOrNull(when { site.isHttpDirectSupported -> 3_800L; site.isPythonSpider -> 11_000L; else -> 7_500L }) {
+                        withTimeoutOrNull(when { site.isHttpDirectSupported -> 3_800L; site.isPythonSpider -> 11_000L; site.isSpiderPlugin -> 12_000L; else -> 7_500L }) {
                             searchSite(site, keyword)
                         }.orEmpty()
                     }
@@ -1258,7 +1264,7 @@ class TvBoxRepository(context: Context) {
         var lastEmitAt = 0L
         var receivedCount = 0
         try {
-            withTimeoutOrNull(10_000L) {
+            withTimeoutOrNull(45_000L) {
                 while (receivedCount < targets.size) {
                     val part = channel.receive()
                     receivedCount++
