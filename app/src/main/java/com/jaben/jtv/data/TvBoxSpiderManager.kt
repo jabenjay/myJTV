@@ -1,6 +1,8 @@
 package com.jaben.jtv.data
 
+import android.app.Activity
 import android.content.Context
+import com.jaben.jtv.JtvApplication
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import com.dokar.quickjs.binding.function
@@ -392,15 +394,22 @@ class TvBoxSpiderManager(
             }
             val (loader, sizeBytes) = loaded.getOrThrow()
             TvBoxCloudDriveAuthManager.syncToSpiderStorage(appContext)
-            // Init.init 必须在主线程执行（避免插件内部创建 Handler/WebView 时因无 Looper 崩溃）
+            // Init.init 必须在主线程执行（优先传入当前前台 Activity，确保插件原生 AlertDialog 拥有有效 Window Token）
             withContext(Dispatchers.Main) {
+                val fgActivity = JtvApplication.currentForegroundActivity()
+                val activeCtx: Context = fgActivity ?: appContext
                 runCatching {
                     val initCls = loader.loadClass("com.github.catvod.spider.Init")
                     val mCtx = runCatching { initCls.getMethod("init", Context::class.java) }.getOrNull()
                     if (mCtx != null) {
-                        mCtx.invoke(null, appContext)
+                        mCtx.invoke(null, activeCtx)
                     } else if (appContext is android.app.Application) {
                         initCls.getMethod("init", android.app.Application::class.java).invoke(null, appContext)
+                    }
+                    if (fgActivity != null) {
+                        runCatching {
+                            initCls.getMethod("setActivity", Activity::class.java).invoke(null, fgActivity)
+                        }
                     }
                 }
                 runCatching {
@@ -408,7 +417,7 @@ class TvBoxSpiderManager(
                         ?: runCatching { loader.loadClass("com.github.catvod.Proxy") }.getOrNull()
                     proxyCls?.let { cls ->
                         runCatching { cls.getMethod("init").invoke(null) }
-                            .onFailure { runCatching { cls.getMethod("init", Context::class.java).invoke(null, appContext) } }
+                            .onFailure { runCatching { cls.getMethod("init", Context::class.java).invoke(null, activeCtx) } }
                     }
                 }
             }
@@ -492,6 +501,25 @@ class TvBoxSpiderManager(
         return rawExt
     }
 
+    private fun ensureSpiderActivityInjected(loader: ClassLoader?) {
+        val fgActivity = JtvApplication.currentForegroundActivity() ?: return
+        val clsLoader = loader ?: return
+        runCatching {
+            val initCls = clsLoader.loadClass("com.github.catvod.spider.Init")
+            val setAct = runCatching { initCls.getMethod("setActivity", Activity::class.java) }.getOrNull()
+            if (setAct != null) {
+                setAct.invoke(null, fgActivity)
+            } else {
+                val curAct = runCatching {
+                    initCls.getMethod("getActivity").invoke(null) as? Activity
+                }.getOrNull()
+                if (curAct == null || curAct.isFinishing || curAct.isDestroyed) {
+                    runCatching { initCls.getMethod("init", Context::class.java).invoke(null, fgActivity) }
+                }
+            }
+        }
+    }
+
     private suspend fun getSpiderInstance(site: TvBoxSite, configSpiderUrl: String): Any? = withContext(Dispatchers.IO) {
         val jarSpec = site.jar.ifBlank { configSpiderUrl }
         val cleanJar = cleanJarUrl(jarSpec)
@@ -510,12 +538,13 @@ class TvBoxSpiderManager(
             val instance = clazz.getDeclaredConstructor().newInstance()
             val rawExtText = resolveExtString(site.ext, forceDownloadJson = false)
             val extText = injectCloudDriveAuthIntoExt(site, rawExtText)
+            val initCtx: Context = JtvApplication.currentForegroundActivity() ?: appContext
             val init2 = runCatching { clazz.getMethod("init", Context::class.java, String::class.java) }.getOrNull()
             if (init2 != null) {
-                init2.invoke(instance, appContext, extText)
+                init2.invoke(instance, initCtx, extText)
             } else {
                 val init1 = runCatching { clazz.getMethod("init", Context::class.java) }.getOrNull()
-                init1?.invoke(instance, appContext)
+                init1?.invoke(instance, initCtx)
             }
             spiderInstances[cacheKey] = instance
             instance
@@ -710,6 +739,9 @@ class TvBoxSpiderManager(
             }
             val inst = getSpiderInstance(site, configSpiderUrl)
             if (inst != null) {
+                withContext(Dispatchers.Main) {
+                    ensureSpiderActivityInjected(inst.javaClass.classLoader)
+                }
                 val raw = runCatching {
                     inst.javaClass.getMethod("detailContent", List::class.java)
                         .invoke(inst, listOf(vodId)) as? String

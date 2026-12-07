@@ -1110,6 +1110,7 @@ fun TvBoxScreen(
 
     // 弹窗状态
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showCloudDriveFallbackDialog by remember { mutableStateOf(false) }
     var tvSearchThreads by remember { mutableIntStateOf(repo.getSearchThreads()) }
     var tvDownloadThreads by remember { mutableIntStateOf(repo.getDownloadThreads()) }
     var tvShowInGallery by remember { mutableStateOf(repo.getShowDownloadedInGallery()) }
@@ -1904,9 +1905,22 @@ fun TvBoxScreen(
                     isLoadingDetail = false
                     return@launch
                 }
+                val isConfigOrCloudSite = site.name.contains("云盘") ||
+                    site.name.contains("配置") ||
+                    site.api.contains("Config", ignoreCase = true)
+                val itemHint = "${item.vodName} ${item.vodId}".lowercase()
+                val isConfigOrCloudItem = isConfigOrCloudSite ||
+                    itemHint.contains("网盘") ||
+                    itemHint.contains("登入") ||
+                    itemHint.contains("登录") ||
+                    itemHint.contains("清除") ||
+                    itemHint.contains("cookie") ||
+                    itemHint.contains("token") ||
+                    itemHint.contains("排序")
+
                 var detail = runCatching { repo.fetchVodDetail(site, item.vodId) }.getOrNull()?.takeIf { it.playLines.isNotEmpty() }
                 var lastErr: Throwable? = null
-                if (detail == null) {
+                if (detail == null && !isConfigOrCloudItem) {
                     val alts = searchResultItems.filter {
                         it.vodName.equals(item.vodName, ignoreCase = true) && it.siteKey != item.siteKey
                     }.take(4)
@@ -1935,6 +1949,41 @@ fun TvBoxScreen(
                     }
                     selectedDetail = detail
                     playEpisode(detail, safeLine, resumeEp, resumePosMs)
+                } else if (isConfigOrCloudItem) {
+                    val isClearAction = itemHint.contains("清除") || itemHint.contains("清理") ||
+                        ((itemHint.contains("cookie") || itemHint.contains("token")) && (itemHint.contains("清") || itemHint.contains("删") || itemHint.contains("重置")))
+                    if (isClearAction) {
+                        val clearedLabels = mutableListOf<String>()
+                        if (itemHint.contains("阿里") || itemHint.contains("阿狸") || itemHint.contains("ali")) {
+                            TvBoxCloudDriveAuthManager.clearCredential(context, CloudDriveType.ALI)
+                            clearedLabels += "阿里"
+                        }
+                        if (itemHint.contains("夸克") || itemHint.contains("夸父") || itemHint.contains("quark")) {
+                            TvBoxCloudDriveAuthManager.clearCredential(context, CloudDriveType.QUARK)
+                            clearedLabels += "夸克"
+                        }
+                        if (itemHint.contains("uc") || itemHint.contains("优汐")) {
+                            TvBoxCloudDriveAuthManager.clearCredential(context, CloudDriveType.UC)
+                            clearedLabels += "UC"
+                        }
+                        if (itemHint.contains("百度") || itemHint.contains("嘟嘟") || itemHint.contains("baidu")) {
+                            TvBoxCloudDriveAuthManager.clearCredential(context, CloudDriveType.BAIDU)
+                            clearedLabels += "百度"
+                        }
+                        if (clearedLabels.isEmpty()) {
+                            CloudDriveType.entries.forEach { TvBoxCloudDriveAuthManager.clearCredential(context, it) }
+                            clearedLabels += "全部网盘"
+                        }
+                        repo.clearSpiderInstances()
+                        Toast.makeText(context, "已清除${clearedLabels.joinToString("、")}本地 Cookie/Token", Toast.LENGTH_SHORT).show()
+                    } else if (itemHint.contains("登入") || itemHint.contains("登录") || itemHint.contains("扫码") || itemHint.contains("网盘")) {
+                        kotlinx.coroutines.delay(220)
+                        val fg = com.jaben.jtv.JtvApplication.currentForegroundActivity()
+                        val pluginDialogShown = fg != null && !fg.hasWindowFocus()
+                        if (!pluginDialogShown) {
+                            showCloudDriveFallbackDialog = true
+                        }
+                    }
                 } else {
                     Toast.makeText(context, lastErr?.message ?: "该站点暂不可用，请切换其他片源", Toast.LENGTH_SHORT).show()
                 }
@@ -3412,7 +3461,7 @@ fun TvBoxScreen(
 
                     Spacer(Modifier.weight(1f))
 
-                    val anyTopDialogOpen = showHistoryDialog || showSettingsDialog || showAppSettingsDialog || showTopQrDialog || showSkipSettingsDialog || (pendingUpdateInfo != null)
+                    val anyTopDialogOpen = showHistoryDialog || showSettingsDialog || showCloudDriveFallbackDialog || showAppSettingsDialog || showTopQrDialog || showSkipSettingsDialog || (pendingUpdateInfo != null)
                     LaunchedEffect(anyTopDialogOpen) {
                         if (!anyTopDialogOpen && pendingRestoreFocus != null) {
                             kotlinx.coroutines.delay(60L)
@@ -4428,6 +4477,13 @@ fun TvBoxScreen(
                 TvBoxPlayerPreferences.saveForShow(context, selectedDetail?.item?.vodName.orEmpty(), updated)
             },
             onDismiss = { showSkipSettingsDialog = false }
+        )
+    }
+
+    if (showCloudDriveFallbackDialog) {
+        TvBoxCloudDriveLoginDialog(
+            onDismiss = { showCloudDriveFallbackDialog = false },
+            onCredentialChanged = { repo.clearSpiderInstances() }
         )
     }
 
