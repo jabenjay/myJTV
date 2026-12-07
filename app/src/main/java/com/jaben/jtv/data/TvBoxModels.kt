@@ -75,18 +75,36 @@ data class TvBoxSite(
             return (a.contains("xbpq") || a.contains("xyqhiker") || a.contains("xyq")) && ext.trim().isNotEmpty()
         }
 
+    private val apiNoQueryLower: String
+        get() = api.trim().substringBefore('?').substringBefore('#').lowercase()
+
+    private val extNoQueryLower: String
+        get() = ext.trim().substringBefore('?').substringBefore('#').lowercase()
+
+    val isPythonSpider: Boolean
+        get() = apiNoQueryLower.endsWith(".py") ||
+            extNoQueryLower.endsWith(".py") ||
+            api.trim().startsWith("py_", ignoreCase = true)
+
+    val isJsSpider: Boolean
+        get() = !isPythonSpider && (
+            apiNoQueryLower.endsWith(".js") ||
+            extNoQueryLower.endsWith(".js") ||
+            api.contains("drpy", ignoreCase = true)
+        )
+
     val isSpiderPlugin: Boolean
         get() = api.trim().startsWith("csp_", ignoreCase = true)
 
     val isHttpDirectSupported: Boolean
-        get() = isAppYsV2 || ((type == 0 || type == 1 || type == 4 ||
+        get() = !isPythonSpider && !isJsSpider && (isAppYsV2 || ((type == 0 || type == 1 || type == 4 ||
             api.startsWith("http://", ignoreCase = true) ||
             api.startsWith("https://", ignoreCase = true) ||
             ext.contains("provide/vod", ignoreCase = true)) &&
-            effectiveApi.startsWith("http", ignoreCase = true))
+            effectiveApi.startsWith("http", ignoreCase = true)))
 
     val isAnySupported: Boolean
-        get() = isHttpDirectSupported || isSpiderPlugin || isXbpqOrXyq
+        get() = isHttpDirectSupported || isSpiderPlugin || isXbpqOrXyq || isPythonSpider || isJsSpider
 }
 
 data class TvBoxParse(

@@ -1546,7 +1546,7 @@ fun TvBoxScreen(
         if (detail.item.siteKey == "__local__" || isDirectMediaUrl(rawUrl)) {
             sniffingWebUrl = null
             resolvedStreamUrl = if (rawUrl.startsWith("/")) android.net.Uri.fromFile(java.io.File(rawUrl)).toString() else rawUrl
-        } else if (curPlaySite != null && curPlaySite.isSpiderPlugin && !curPlaySite.isHttpDirectSupported) {
+        } else if (curPlaySite != null && (curPlaySite.isSpiderPlugin || curPlaySite.isPythonSpider || curPlaySite.isJsSpider) && !curPlaySite.isHttpDirectSupported) {
             isResolvingSpiderPlay = true
             sharedExoPlayer.stop()
             sharedExoPlayer.clearMediaItems()

@@ -1,6 +1,10 @@
 package com.jaben.jtv.data
 
 import android.content.Context
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
+import com.dokar.quickjs.binding.function
+import com.dokar.quickjs.quickJs
 import dalvik.system.DexClassLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -35,6 +39,16 @@ class TvBoxSpiderManager(
     private val appContext = context.applicationContext
     private val jarCacheDir = File(appContext.codeCacheDir, "tvbox_spiders").apply { mkdirs() }
     private val optDir = File(appContext.codeCacheDir, "tvbox_spiders_opt").apply { mkdirs() }
+    private val pyCacheDir = File(appContext.codeCacheDir, "tvbox_py_spiders").apply { mkdirs() }
+    private val jsCacheDir = File(appContext.codeCacheDir, "tvbox_js_spiders").apply { mkdirs() }
+    private val pyScriptPathCache = ConcurrentHashMap<String, String>()
+    private val jsScriptTextCache = ConcurrentHashMap<String, String>()
+    private val pyStartLock = Any()
+    @Volatile
+    private var pyStarted = false
+    private val drpyRunnerCode: String by lazy {
+        appContext.assets.open("tvbox_drpy_runner.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }
     private val loaderMutex = Mutex()
     private val classLoaders = ConcurrentHashMap<String, DexClassLoader>()
     private val failedJarCooldown = ConcurrentHashMap<String, Long>()
@@ -42,6 +56,195 @@ class TvBoxSpiderManager(
     fun clearInstances() {
         spiderInstances.clear()
         failedJarCooldown.clear()
+        pyScriptPathCache.clear()
+        jsScriptTextCache.clear()
+        runCatching {
+            if (Python.isStarted()) {
+                Python.getInstance().getModule("py_spider_runner").callAttr("clear_cache")
+            }
+        }
+    }
+
+    private fun ensurePythonStarted(): Python {
+        if (!pyStarted || !Python.isStarted()) {
+            synchronized(pyStartLock) {
+                if (!Python.isStarted()) {
+                    Python.start(AndroidPlatform(appContext))
+                }
+                pyStarted = true
+            }
+        }
+        return Python.getInstance()
+    }
+
+    private fun pickScriptUrl(site: TvBoxSite, extSuffix: String): String {
+        val apiClean = site.effectiveApi.trim()
+        val extClean = site.ext.trim()
+        val apiNoQ = apiClean.substringBefore('?').substringBefore('#').lowercase()
+        val extNoQ = extClean.substringBefore('?').substringBefore('#').lowercase()
+        return when {
+            extNoQ.endsWith(extSuffix) && extClean.startsWith("http", ignoreCase = true) -> extClean
+            apiNoQ.endsWith(extSuffix) && apiClean.startsWith("http", ignoreCase = true) -> apiClean
+            else -> ""
+        }
+    }
+
+    private suspend fun resolvePythonScriptPath(site: TvBoxSite): String? = withContext(Dispatchers.IO) {
+        val scriptUrl = pickScriptUrl(site, ".py")
+        if (scriptUrl.isBlank()) return@withContext null
+        pyScriptPathCache[scriptUrl]?.let { cached ->
+            if (File(cached).exists()) return@withContext cached
+        }
+        val hash = md5Hex(scriptUrl)
+        val outFile = File(pyCacheDir, "$hash.py")
+        if (!outFile.exists() || outFile.length() < 32L) {
+            val bytes = runCatching { downloadBytes(scriptUrl, 10_000) }.getOrNull() ?: return@withContext null
+            outFile.writeBytes(bytes)
+        }
+        pyScriptPathCache[scriptUrl] = outFile.absolutePath
+        outFile.absolutePath
+    }
+
+    private suspend fun resolveJsScriptText(site: TvBoxSite): String? = withContext(Dispatchers.IO) {
+        val scriptUrl = pickScriptUrl(site, ".js")
+        if (scriptUrl.isBlank()) return@withContext null
+        jsScriptTextCache[scriptUrl]?.let { return@withContext it }
+        val hash = md5Hex(scriptUrl)
+        val outFile = File(jsCacheDir, "$hash.js")
+        val rawText = if (outFile.exists() && outFile.length() >= 16L) {
+            outFile.readText(Charsets.UTF_8)
+        } else {
+            val bytes = runCatching { downloadBytes(scriptUrl, 10_000) }.getOrNull() ?: return@withContext null
+            val txt = String(bytes, Charsets.UTF_8)
+            outFile.writeText(txt, Charsets.UTF_8)
+            txt
+        }
+        val normalized = preprocessJsSpider(rawText)
+        jsScriptTextCache[scriptUrl] = normalized
+        normalized
+    }
+
+    private fun preprocessJsSpider(raw: String): String {
+        val noImports = raw.replace(Regex("^\s*import\s+.*?;?\s*$", RegexOption.MULTILINE), "")
+        return noImports
+            .replace(Regex("\bexport\s+default\s+"), "var __JS_SPIDER__ = ")
+            .replace(Regex("\bexport\s+function\s+"), "function ")
+            .replace(Regex("\bexport\s+(const|let|var)\s+"), "$1 ")
+    }
+
+    private fun executeSyncHttpForJs(
+        urlStr: String,
+        method: String,
+        headersJson: String,
+        body: String,
+        timeoutMs: Int
+    ): String {
+        return runCatching {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                if (this is HttpsURLConnection) {
+                    sslFactory?.let { sslSocketFactory = it }
+                    hostnameVerifier = trustAllHosts
+                }
+                requestMethod = method.ifBlank { "GET" }
+                instanceFollowRedirects = true
+                val t = timeoutMs.coerceIn(2_000, 15_000)
+                connectTimeout = t
+                readTimeout = t
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                if (headersJson.isNotBlank() && headersJson.trim().startsWith("{")) {
+                    runCatching {
+                        val hObj = JSONObject(headersJson)
+                        hObj.keys().forEach { k ->
+                            val v = hObj.optString(k)
+                            if (k.isNotBlank() && v.isNotBlank()) setRequestProperty(k, v)
+                        }
+                    }
+                }
+                if (requestMethod == "POST" && body.isNotEmpty()) {
+                    doOutput = true
+                    outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                }
+            }
+            try {
+                val code = conn.responseCode
+                val stream = if (code in 200..399) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+                val content = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val hdrs = JSONObject()
+                conn.headerFields.forEach { (k, v) ->
+                    if (!k.isNullOrBlank() && !v.isNullOrEmpty()) {
+                        hdrs.put(k, v.joinToString("; "))
+                    }
+                }
+                JSONObject()
+                    .put("code", code)
+                    .put("content", content)
+                    .put("headers", hdrs)
+                    .toString()
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrElse { err ->
+            JSONObject()
+                .put("code", 0)
+                .put("content", "")
+                .put("error", err.message ?: "http error")
+                .toString()
+        }
+    }
+
+    private suspend fun evalJsSpider(site: TvBoxSite, callExpr: String): String {
+        val scriptCode = resolveJsScriptText(site) ?: return ""
+        val rawExtText = resolveExtString(site.ext, forceDownloadJson = false)
+        val extText = injectCloudDriveAuthIntoExt(site, rawExtText)
+        return quickJs(Dispatchers.IO) {
+            function("__jools_req") { args ->
+                val u = args.getOrNull(0)?.toString().orEmpty()
+                val m = args.getOrNull(1)?.toString().orEmpty().ifBlank { "GET" }
+                val h = args.getOrNull(2)?.toString().orEmpty()
+                val b = args.getOrNull(3)?.toString().orEmpty()
+                val t = args.getOrNull(4)?.toString()?.toDoubleOrNull()?.toInt() ?: 8000
+                executeSyncHttpForJs(u, m, h, b, t)
+            }
+            evaluate<Any?>(drpyRunnerCode)
+            evaluate<Any?>(scriptCode)
+            evaluate<Any?>("__tvbox_init(${JSONObject.quote(extText)})")
+            evaluate<String>(callExpr)
+        }
+    }
+
+    private fun parsePlayerJsonWithHeaders(raw: String): Pair<String, Map<String, String>>? {
+        if (raw.isBlank()) return null
+        return runCatching {
+            val o = JSONObject(raw)
+            val urlVal = o.opt("url")
+            val resolvedUrl = when (urlVal) {
+                is String -> urlVal.trim().takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                is JSONArray -> {
+                    var found: String? = null
+                    for (i in 0 until urlVal.length()) {
+                        val cand = urlVal.optString(i).trim()
+                        if (cand.startsWith("http://") || cand.startsWith("https://")) {
+                            found = cand
+                            break
+                        }
+                    }
+                    found
+                }
+                else -> null
+            } ?: return@runCatching null
+
+            val headers = mutableMapOf<String, String>()
+            val hdrObj = when (val hVal = o.opt("header")) {
+                is JSONObject -> hVal
+                is String -> runCatching { JSONObject(hVal) }.getOrNull()
+                else -> null
+            }
+            hdrObj?.keys()?.forEach { k ->
+                val v = hdrObj.optString(k).trim()
+                if (k.isNotBlank() && v.isNotBlank()) headers[k] = v
+            }
+            resolvedUrl to headers
+        }.getOrNull()
     }
 
     suspend fun prewarmPlugins(prioritySites: List<TvBoxSite>, configSpiderUrl: String) = withContext(Dispatchers.IO) {
@@ -324,6 +527,24 @@ class TvBoxSpiderManager(
 
     suspend fun homeContent(site: TvBoxSite, configSpiderUrl: String): Pair<List<VodCategory>, List<VodItem>>? =
         withContext(Dispatchers.IO) {
+            if (site.isPythonSpider) {
+                val pyPath = resolvePythonScriptPath(site)
+                if (pyPath != null) {
+                    val raw = runCatching {
+                        val extText = injectCloudDriveAuthIntoExt(site, resolveExtString(site.ext, forceDownloadJson = false))
+                        ensurePythonStarted().getModule("py_spider_runner")
+                            .callAttr("home_content", pyPath, extText).toString()
+                    }.onFailure { onLog?.invoke("[PY-HOME-ERR] ${site.name}: ${it.message}") }.getOrDefault("")
+                    val parsed = parseSpiderHomeResult(raw, site)
+                    if (parsed.first.isNotEmpty() || parsed.second.isNotEmpty()) return@withContext parsed
+                }
+            }
+            if (site.isJsSpider) {
+                val raw = runCatching { evalJsSpider(site, "__tvbox_home()") }
+                    .onFailure { onLog?.invoke("[JS-HOME-ERR] ${site.name}: ${it.message}") }.getOrDefault("")
+                val parsed = parseSpiderHomeResult(raw, site)
+                if (parsed.first.isNotEmpty() || parsed.second.isNotEmpty()) return@withContext parsed
+            }
             val inst = getSpiderInstance(site, configSpiderUrl)
             if (inst != null) {
                 val hcMethod = runCatching {
@@ -361,6 +582,25 @@ class TvBoxSpiderManager(
 
     suspend fun categoryContent(site: TvBoxSite, configSpiderUrl: String, tid: String, page: Int): List<VodItem>? =
         withContext(Dispatchers.IO) {
+            if (site.isPythonSpider) {
+                val pyPath = resolvePythonScriptPath(site)
+                if (pyPath != null) {
+                    val raw = runCatching {
+                        val extText = injectCloudDriveAuthIntoExt(site, resolveExtString(site.ext, forceDownloadJson = false))
+                        ensurePythonStarted().getModule("py_spider_runner")
+                            .callAttr("category_content", pyPath, extText, tid, page.toString(), "{}").toString()
+                    }.getOrDefault("")
+                    val items = parseSpiderVodList(raw, site)
+                    if (items.isNotEmpty()) return@withContext items
+                }
+            }
+            if (site.isJsSpider) {
+                val raw = runCatching {
+                    evalJsSpider(site, "__tvbox_category(${JSONObject.quote(tid)}, $page, '{}')")
+                }.getOrDefault("")
+                val items = parseSpiderVodList(raw, site)
+                if (items.isNotEmpty()) return@withContext items
+            }
             val inst = getSpiderInstance(site, configSpiderUrl)
             if (inst != null) {
                 val raw = runCatching {
@@ -389,6 +629,35 @@ class TvBoxSpiderManager(
         }
 
     private suspend fun searchContentInternal(site: TvBoxSite, configSpiderUrl: String, keyword: String): List<VodItem> {
+            if (site.isPythonSpider) {
+                val pyPath = resolvePythonScriptPath(site)
+                if (pyPath != null) {
+                    val res = runCatching {
+                        val extText = injectCloudDriveAuthIntoExt(site, resolveExtString(site.ext, forceDownloadJson = false))
+                        ensurePythonStarted().getModule("py_spider_runner")
+                            .callAttr("search_content", pyPath, extText, keyword, false, "1").toString()
+                    }
+                    if (res.isFailure) {
+                        onLog?.invoke("[ERR-PY] ${site.name}: ${res.exceptionOrNull()?.message}")
+                    } else {
+                        val items = parseSpiderVodList(res.getOrNull().orEmpty(), site)
+                        if (items.isNotEmpty()) return items
+                    }
+                }
+                return emptyList()
+            }
+            if (site.isJsSpider) {
+                val res = runCatching {
+                    evalJsSpider(site, "__tvbox_search(${JSONObject.quote(keyword)}, false, 1)")
+                }
+                if (res.isFailure) {
+                    onLog?.invoke("[ERR-JS] ${site.name}: ${res.exceptionOrNull()?.message}")
+                } else {
+                    val items = parseSpiderVodList(res.getOrNull().orEmpty(), site)
+                    if (items.isNotEmpty()) return items
+                }
+                return emptyList()
+            }
             val inst = getSpiderInstance(site, configSpiderUrl)
             if (inst != null) {
                 val res = runCatching {
@@ -420,6 +689,25 @@ class TvBoxSpiderManager(
 
     suspend fun detailContent(site: TvBoxSite, configSpiderUrl: String, vodId: String): VodDetail? =
         withContext(Dispatchers.IO) {
+            if (site.isPythonSpider) {
+                val pyPath = resolvePythonScriptPath(site)
+                if (pyPath != null) {
+                    val raw = runCatching {
+                        val extText = injectCloudDriveAuthIntoExt(site, resolveExtString(site.ext, forceDownloadJson = false))
+                        ensurePythonStarted().getModule("py_spider_runner")
+                            .callAttr("detail_content", pyPath, extText, vodId).toString()
+                    }.getOrDefault("")
+                    val detail = parseSpiderDetail(raw, site)
+                    if (detail != null) return@withContext detail
+                }
+            }
+            if (site.isJsSpider) {
+                val raw = runCatching {
+                    evalJsSpider(site, "__tvbox_detail(${JSONObject.quote(vodId)})")
+                }.getOrDefault("")
+                val detail = parseSpiderDetail(raw, site)
+                if (detail != null) return@withContext detail
+            }
             val inst = getSpiderInstance(site, configSpiderUrl)
             if (inst != null) {
                 val raw = runCatching {
@@ -441,6 +729,21 @@ class TvBoxSpiderManager(
         flag: String,
         id: String
     ): Pair<String, Map<String, String>>? = withContext(Dispatchers.IO) {
+        if (site.isPythonSpider) {
+            val pyPath = resolvePythonScriptPath(site) ?: return@withContext null
+            val raw = runCatching {
+                val extText = injectCloudDriveAuthIntoExt(site, resolveExtString(site.ext, forceDownloadJson = false))
+                ensurePythonStarted().getModule("py_spider_runner")
+                    .callAttr("player_content", pyPath, extText, flag, id, "[]").toString()
+            }.getOrDefault("")
+            return@withContext parsePlayerJsonWithHeaders(raw)
+        }
+        if (site.isJsSpider) {
+            val raw = runCatching {
+                evalJsSpider(site, "__tvbox_play(${JSONObject.quote(flag)}, ${JSONObject.quote(id)}, '[]')")
+            }.getOrDefault("")
+            return@withContext parsePlayerJsonWithHeaders(raw)
+        }
         val inst = getSpiderInstance(site, configSpiderUrl) ?: return@withContext null
         val raw = runCatching {
             inst.javaClass.getMethod(
@@ -450,38 +753,7 @@ class TvBoxSpiderManager(
                 List::class.java
             ).invoke(inst, flag, id, emptyList<String>()) as? String
         }.getOrNull().orEmpty()
-        if (raw.isBlank()) return@withContext null
-        runCatching {
-            val o = JSONObject(raw)
-            val urlVal = o.opt("url")
-            val resolvedUrl = when (urlVal) {
-                is String -> urlVal.trim().takeIf { it.startsWith("http://") || it.startsWith("https://") }
-                is JSONArray -> {
-                    var found: String? = null
-                    for (i in 0 until urlVal.length()) {
-                        val cand = urlVal.optString(i).trim()
-                        if (cand.startsWith("http://") || cand.startsWith("https://")) {
-                            found = cand
-                            break
-                        }
-                    }
-                    found
-                }
-                else -> null
-            } ?: return@runCatching null
-
-            val headers = mutableMapOf<String, String>()
-            val hdrObj = when (val hVal = o.opt("header")) {
-                is JSONObject -> hVal
-                is String -> runCatching { JSONObject(hVal) }.getOrNull()
-                else -> null
-            }
-            hdrObj?.keys()?.forEach { k ->
-                val v = hdrObj.optString(k).trim()
-                if (k.isNotBlank() && v.isNotBlank()) headers[k] = v
-            }
-            resolvedUrl to headers
-        }.getOrNull()
+        parsePlayerJsonWithHeaders(raw)
     }
 
     suspend fun playerContent(site: TvBoxSite, configSpiderUrl: String, flag: String, id: String): String? =
