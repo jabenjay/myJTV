@@ -690,11 +690,27 @@ class TvBoxSpiderManager(
             val inst = getSpiderInstance(site, configSpiderUrl)
             if (inst != null) {
                 val res = runCatching {
-                    inst.javaClass.getMethod(
-                        "searchContent",
-                        String::class.java,
-                        Boolean::class.javaPrimitiveType
-                    ).invoke(inst, keyword, false) as? String
+                    val m2 = runCatching {
+                        inst.javaClass.getMethod("searchContent", String::class.java, Boolean::class.javaPrimitiveType)
+                    }.getOrNull()
+                    if (m2 != null) {
+                        m2.invoke(inst, keyword, false) as? String
+                    } else {
+                        val m3 = runCatching {
+                            inst.javaClass.getMethod(
+                                "searchContent",
+                                String::class.java,
+                                Boolean::class.javaPrimitiveType,
+                                String::class.java
+                            )
+                        }.getOrNull()
+                        if (m3 != null) {
+                            m3.invoke(inst, keyword, false, "1") as? String
+                        } else {
+                            inst.javaClass.getMethod("searchContent", String::class.java)
+                                .invoke(inst, keyword) as? String
+                        }
+                    }
                 }
                 if (res.isFailure) {
                     val err = res.exceptionOrNull()

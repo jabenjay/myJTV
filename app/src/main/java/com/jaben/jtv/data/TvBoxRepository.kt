@@ -441,7 +441,10 @@ class TvBoxRepository(context: Context) {
         }
     }
 
-    suspend fun collectHttpDirectSites(currentSites: List<TvBoxSite>): List<TvBoxSite> = withContext(Dispatchers.IO) {
+    suspend fun collectHttpDirectSites(
+        currentSites: List<TvBoxSite>,
+        forceRefreshAll: Boolean = false
+    ): List<TvBoxSite> = withContext(Dispatchers.IO) {
         val result = mutableListOf<TvBoxSite>()
         val seenKeys = mutableSetOf<String>()
         currentSites.filter { it.isAnySupported && it.searchable }.forEach { s ->
@@ -451,41 +454,42 @@ class TvBoxRepository(context: Context) {
             if (seenKeys.add(siteDedupeSignature(s))) result.add(s)
         }
         val subs = getSubscriptions()
-        val uncachedSubs = mutableListOf<TvBoxSubscription>()
+        val toFetchSubs = mutableListOf<TvBoxSubscription>()
+        val multiRepoTargets = mutableListOf<Pair<TvBoxSubscription, TvBoxRepoEntry>>()
+
         for (sub in subs) {
-            val cached = getCachedConfig(sub.id)
-            val cfg = cached ?: if (sub.id == BUILTIN_CMS_DIRECT_ID || sub.url == "builtin://cms_direct") {
-                TvBoxParsedConfig(sites = BUILTIN_DIRECT_CMS_SITES)
-            } else {
-                uncachedSubs.add(sub)
-                null
+            if (sub.id == BUILTIN_CMS_DIRECT_ID || sub.url == "builtin://cms_direct") {
+                BUILTIN_DIRECT_CMS_SITES.forEach { s ->
+                    if (seenKeys.add(siteDedupeSignature(s))) result.add(s)
+                }
+                continue
             }
-            cfg?.sites?.filter { it.isAnySupported && it.searchable }?.forEach { s ->
-                if (seenKeys.add(siteDedupeSignature(s))) {
-                    result.add(s)
+            val cached = getCachedConfig(sub.id)
+            if (cached != null) {
+                cached.sites.filter { it.isAnySupported && it.searchable }.forEach { s ->
+                    if (seenKeys.add(siteDedupeSignature(s))) result.add(s)
+                }
+                if (cached.repos.isNotEmpty()) {
+                    cached.repos.take(10).forEach { r -> multiRepoTargets.add(sub to r) }
                 }
             }
-            if (result.size >= 400) break
-        }
-        val multiRepoTargets = mutableListOf<Pair<TvBoxSubscription, TvBoxRepoEntry>>()
-        for (sub in subs) {
-            val cached = getCachedConfig(sub.id)
-            if (cached != null && cached.repos.isNotEmpty()) {
-                cached.repos.take(6).forEach { r -> multiRepoTargets.add(sub to r) }
+            if (forceRefreshAll || cached == null) {
+                toFetchSubs.add(sub)
             }
         }
-        if (uncachedSubs.isNotEmpty()) {
+
+        if (toFetchSubs.isNotEmpty()) {
             val ch = Channel<Pair<TvBoxSubscription, TvBoxParsedConfig>>(Channel.UNLIMITED)
             val bg = kotlinx.coroutines.CoroutineScope(searchDispatcher)
-            val jobs = uncachedSubs.map { sub ->
+            val jobs = toFetchSubs.map { sub ->
                 bg.launch {
                     val cfg = runCatching { loadConfig(sub) }.getOrNull()
-                    if (cfg != null) ch.trySend(sub to cfg) else ch.trySend(sub to TvBoxParsedConfig())
+                    ch.trySend(sub to (cfg ?: TvBoxParsedConfig()))
                 }
             }
             val loadedPairs = mutableListOf<Pair<TvBoxSubscription, TvBoxParsedConfig>>()
-            withTimeoutOrNull(3_500L) {
-                repeat(uncachedSubs.size) {
+            withTimeoutOrNull(10_000L) {
+                repeat(toFetchSubs.size) {
                     val pair = ch.receive()
                     if (pair.second.sites.isNotEmpty() || pair.second.repos.isNotEmpty()) {
                         loadedPairs.add(pair)
@@ -498,12 +502,12 @@ class TvBoxRepository(context: Context) {
                 cfg.sites.filter { it.isAnySupported && it.searchable }.forEach { s ->
                     if (seenKeys.add(siteDedupeSignature(s))) result.add(s)
                 }
-                cfg.repos.take(6).forEach { r -> multiRepoTargets.add(sub to r) }
-                if (result.size >= 400) break
+                cfg.repos.take(10).forEach { r -> multiRepoTargets.add(sub to r) }
             }
         }
+
         if (multiRepoTargets.isNotEmpty()) {
-            val uniqueRepos = multiRepoTargets.distinctBy { it.second.url }.take(12)
+            val uniqueRepos = multiRepoTargets.distinctBy { it.second.url }.take(24)
             val ch = Channel<TvBoxParsedConfig>(Channel.UNLIMITED)
             val bg = kotlinx.coroutines.CoroutineScope(searchDispatcher)
             val jobs = uniqueRepos.map { (sub, repoEntry) ->
@@ -513,7 +517,7 @@ class TvBoxRepository(context: Context) {
                 }
             }
             val innerConfigs = mutableListOf<TvBoxParsedConfig>()
-            withTimeoutOrNull(3_000L) {
+            withTimeoutOrNull(10_000L) {
                 repeat(uniqueRepos.size) {
                     val cfg = ch.receive()
                     if (cfg.sites.isNotEmpty()) innerConfigs.add(cfg)
@@ -525,11 +529,10 @@ class TvBoxRepository(context: Context) {
                 cfg.sites.filter { it.isAnySupported && it.searchable }.forEach { s ->
                     if (seenKeys.add(siteDedupeSignature(s))) result.add(s)
                 }
-                if (result.size >= 400) break
             }
         }
-        val finalSites = result.take(400)
-        appendSearchLog("collectSites: current=${currentSites.size}, subs=${subs.size}, uncached=${uncachedSubs.size}, multiRepo=${multiRepoTargets.size} -> 收集=${finalSites.size}")
+        val finalSites = result.take(600)
+        appendSearchLog("collectSites(refresh=$forceRefreshAll): subs=${subs.size}, fetched=${toFetchSubs.size}, multiRepo=${multiRepoTargets.size} -> 去重汇总=${finalSites.size}")
         finalSites
     }
 
@@ -551,10 +554,13 @@ class TvBoxRepository(context: Context) {
         }
     }
 
-    suspend fun rebuildMergedSitesConfig(currentSites: List<TvBoxSite> = emptyList()): List<TvBoxSite> =
+    suspend fun rebuildMergedSitesConfig(
+        currentSites: List<TvBoxSite> = emptyList(),
+        forceRefreshAll: Boolean = false
+    ): List<TvBoxSite> =
         withContext(Dispatchers.IO) {
             mergedSitesMutex.withLock {
-                val merged = collectHttpDirectSites(currentSites)
+                val merged = collectHttpDirectSites(currentSites, forceRefreshAll = forceRefreshAll)
                 if (merged.isNotEmpty()) {
                     saveMergedSitesConfig(merged)
                     appendSearchLog("本地汇总去重站点库已更新: 共 ${merged.size} 个不重复站点")
@@ -562,6 +568,17 @@ class TvBoxRepository(context: Context) {
                 merged
             }
         }
+
+    suspend fun prewarmMergedCloudSpiders(sites: List<TvBoxSite>) {
+        if (!getEnableJarSpider()) return
+        val prioritized = sites
+            .filter { !it.isHttpDirectSupported && !it.isXbpqOrXyq && it.isSpiderPlugin && it.searchable }
+            .sortedByDescending { isCloudDrivePrioritySite(it) }
+            .take(16)
+        if (prioritized.isNotEmpty()) {
+            spiderManager.prewarmPlugins(prioritized, "")
+        }
+    }
 
     suspend fun getSearchableMergedSites(currentSites: List<TvBoxSite> = emptyList()): List<TvBoxSite> =
         withContext(Dispatchers.IO) {
@@ -1249,7 +1266,7 @@ class TvBoxRepository(context: Context) {
                 }
                 val part = runCatching {
                     sem.withPermit {
-                        withTimeoutOrNull(when { site.isHttpDirectSupported -> 3_800L; site.isPythonSpider -> 11_000L; site.isSpiderPlugin -> 12_000L; else -> 7_500L }) {
+                        withTimeoutOrNull(when { site.isHttpDirectSupported -> 3_800L; site.isPythonSpider -> 11_000L; site.isSpiderPlugin -> 18_000L; else -> 7_500L }) {
                             searchSite(site, keyword)
                         }.orEmpty()
                     }
@@ -1264,7 +1281,7 @@ class TvBoxRepository(context: Context) {
         var lastEmitAt = 0L
         var receivedCount = 0
         try {
-            withTimeoutOrNull(45_000L) {
+            withTimeoutOrNull(60_000L) {
                 while (receivedCount < targets.size) {
                     val part = channel.receive()
                     receivedCount++

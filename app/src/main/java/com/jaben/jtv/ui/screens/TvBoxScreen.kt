@@ -1524,7 +1524,10 @@ fun TvBoxScreen(
 
     LaunchedEffect(Unit) {
         scope.launch(Dispatchers.IO) {
-            runCatching { repo.rebuildMergedSitesConfig(parsedConfig?.sites.orEmpty()) }
+            val merged = runCatching { repo.rebuildMergedSitesConfig(parsedConfig?.sites.orEmpty(), forceRefreshAll = true) }.getOrNull().orEmpty()
+            if (merged.isNotEmpty()) {
+                runCatching { repo.prewarmMergedCloudSpiders(merged) }
+            }
         }
         val activeSub = subscriptions.firstOrNull { it.id == activeSubId } ?: subscriptions.first()
         val cached = parsedConfig
@@ -4596,6 +4599,7 @@ fun TvBoxScreen(
                 subscriptions = repo.getSubscriptions()
                 activeSubId = created.id
                 loadSubscription(created, preferFirstSite = true)
+                scope.launch(Dispatchers.IO) { runCatching { repo.rebuildMergedSitesConfig(parsedConfig?.sites.orEmpty(), forceRefreshAll = true) } }
             },
             onEditSub = { id, name, url ->
                 repo.updateSubscription(id, name, url)
@@ -4603,11 +4607,13 @@ fun TvBoxScreen(
                 if (activeSubId == id) {
                     subscriptions.firstOrNull { it.id == id }?.let { loadSubscription(it, preferFirstSite = true) }
                 }
+                scope.launch(Dispatchers.IO) { runCatching { repo.rebuildMergedSitesConfig(parsedConfig?.sites.orEmpty(), forceRefreshAll = true) } }
             },
             onDeleteSub = { id ->
                 repo.deleteSubscription(id)
                 subscriptions = repo.getSubscriptions()
                 activeSubId = repo.getActiveSubscriptionId()
+                scope.launch(Dispatchers.IO) { runCatching { repo.rebuildMergedSitesConfig(parsedConfig?.sites.orEmpty(), forceRefreshAll = false) } }
             },
             onSelectDanmaku = { id ->
                 danmakuMgr.setActiveSourceId(id)

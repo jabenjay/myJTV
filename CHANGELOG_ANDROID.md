@@ -24,3 +24,6 @@
 - **修复网盘站点（玩偶/四盘/橙/木偶等 JAR 爬虫）在全网聚合搜索中被超时截断的问题**：
   - 将网盘优先站点与直连快站、Python/JS 站点统一按优先级排入第一波并发队列（不再排在全部 HTTP 站点末尾等待）。
   - 将 `searchSitesConcurrently` 后台持续搜索总窗口从 10 秒放宽至 45 秒，单 JAR 站点首次加载超时放宽至 12 秒，确保温和并发下所有网盘与插件站点都能在后台完整跑完并实时补充结果。
+- **进入影视界面自动全量刷新合并所有订阅与多仓、预热网盘 JAR 插件**：
+  - `collectHttpDirectSites` 与 `rebuildMergedSitesConfig` 新增 `forceRefreshAll`，每次进入影视界面及增删改订阅时自动并发拉取全部订阅（含用户新增订阅与多仓子线路）并去重更新本地 `tvbox_merged_sites.json`（上限提升至 600 站）。
+  - 汇总完成后自动后台预热网盘 JAR 插件（`prewarmMergedCloudSpiders`），`TvBoxSpiderManager` 兼容 2 参/3 参/1 参 `searchContent`，单 JAR 搜索超时放宽至 18 秒、后台总搜索窗口放宽至 60 秒，提升玩偶/四盘/橙等网盘站搜片命中率。
