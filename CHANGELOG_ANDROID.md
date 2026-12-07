@@ -6,7 +6,7 @@
   - 集成 Chaquopy 插件并预置 `requests`、`beautifulsoup4`、`pycryptodome`、`lxml` 依赖，保留 `arm64-v8a` 与 `armeabi-v7a` ABI 兼容。
   - 新增 `app/src/main/python/base/spider.py`（实现 TVBox 标准 `Spider` 基类与网络/HTML/正则/缓存/代理工具方法）与 `app/src/main/python/py_spider_runner.py`（动态加载 `.py` 爬虫、按 `(script_path, ext)` 缓存实例、自动适配 2 参/3 参 `searchContent` 与 `playerContent`）。
   - `TvBoxSpiderManager` 增加线程安全懒加载初始化与 `.py` 脚本缓存（`codeCacheDir/tvbox_py_spiders/`，支持 GitHub 镜像加速回退）。
-- **本地 QuickJS (`.js` / `drpy2` / `__JS_SPIDER__`) 爬虫引擎（`quickjs-kt:1.0.18`）**：
+- **本地 QuickJS (`.js` / `drpy2` / `__JS_SPIDER__`) 爬虫引擎（`quickjs-kt:1.0.15`）**：
   - 新增 `app/src/main/assets/tvbox_drpy_runner.js` 桥接层，提供 `req`/`request`/`fetch`、`local.get/set`、`atob`/`btoa`、`urljoin`、`urlencode` 与 `pdfa`/`pdfh`/`pd`/`jsp` 选择器，同时兼容现代 `__JS_SPIDER__`（自动剥离 `import` 并转换 `export default`）与经典 `drpy2` `var rule` 规则对象。
   - `TvBoxSpiderManager` 通过 `quickJs(Dispatchers.IO)` 注入同步 HTTP 桥接 `__jools_req`（底层基于 `HttpURLConnection`），并缓存 `.js` 脚本至 `codeCacheDir/tvbox_js_spiders/`。
 - **站点识别与业务全链路接入**：
