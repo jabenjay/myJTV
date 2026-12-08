@@ -165,9 +165,9 @@ class TvBoxDanmakuManager(context: Context) {
     }
 
     private fun normalizeSeriesOffsetKey(vodTitle: String): String =
-        vodTitle.replace(Regex("[（(\[【].*?[）)\]】]"), "")
+        vodTitle.replace(Regex("[（(\\[【].*?[）)\\]】]"), "")
             .lowercase(Locale.ROOT)
-            .replace(Regex("[\s\p{P}·：:]+"), "")
+            .replace(Regex("[\\s\\p{P}·：:]+"), "")
             .trim()
 
     fun getSeriesOffsetSec(vodTitle: String): Float {
@@ -206,7 +206,7 @@ class TvBoxDanmakuManager(context: Context) {
         if (comments.size < 30) return null
         val early = comments.filter { it.timeSec in 5f..220f }
         if (early.isEmpty()) return null
-        val markerRegex = Regex("(?:空降|指路|正片|跳过片头|片头结束)[^0-9]{0,6}(\d{1,2})[:：分](\d{2})")
+        val markerRegex = Regex("(?:空降|指路|正片|跳过片头|片头结束)[^0-9]{0,6}(\\d{1,2})[:：分](\\d{2})")
         val votes = mutableListOf<Int>()
         for (c in early) {
             if (c.timeSec > 180f) break
