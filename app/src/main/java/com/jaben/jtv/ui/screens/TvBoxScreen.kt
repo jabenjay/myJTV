@@ -18,6 +18,8 @@ import com.jaben.jtv.ui.components.TvFocusBorderColor
 import com.jaben.jtv.ui.components.TvFocusCard
 import com.jaben.jtv.ui.components.TvSingleLineText
 import com.jaben.jtv.ui.components.TvSurfaceDark
+import com.jaben.jtv.ui.components.TvSurfaceElevated
+import com.jaben.jtv.ui.components.TvSurfaceSelected
 import com.jaben.jtv.ui.components.isDpadConfirmKey
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.focus.FocusRequester
@@ -6970,6 +6972,7 @@ private fun TvBoxOrganizeDialog(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TvBoxSettingsDialog(
     downloadManager: BrowserDownloadManager,
