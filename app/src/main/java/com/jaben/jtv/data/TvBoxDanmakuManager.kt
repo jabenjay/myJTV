@@ -462,7 +462,7 @@ class TvBoxDanmakuManager(context: Context) {
         root.put(key, JSONObject().apply {
             put("animeId", animeId.trim())
             put("animeTitle", animeTitle.trim())
-            put("sourceId", getActiveSource().id)
+            put("sourceId", prefs.getString(KEY_ACTIVE_SOURCE_ID, BUILTIN_SOURCE_ID).orEmpty())
             put("epDelta", delta)
         })
         while (root.length() > 200) {

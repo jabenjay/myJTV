@@ -6770,7 +6770,7 @@ private class TvDanmakuRenderView(context: android.content.Context) : android.vi
         val curSec = (smoothPosMsD / 1000.0).toFloat() + settings.offsetSec
         val effectiveMaxCount = if (settings.maxCount > 0) settings.maxCount else (maxTracks * 6).coerceIn(48, 120)
 
-        val minT = curSec - maxOf(scrollDuration, fixedDuration) - 2.0f
+        val minT = curSec - maxOf(scrollDuration, fixedDuration) - 4.0f
         var l = 0
         var r = comments.size
         while (l < r) {
@@ -6808,9 +6808,9 @@ private class TvDanmakuRenderView(context: android.content.Context) : android.vi
         }
 
         val maxSpawnPerFrame = if (settings.maxCount > 0) {
-            (effectiveMaxCount / 8).coerceIn(1, 4)
+            (effectiveMaxCount / 6).coerceIn(2, 6)
         } else {
-            maxTracks.coerceIn(2, 8)
+            maxTracks.coerceIn(4, 10)
         }
         if (endIdx >= l) {
             var i = endIdx
@@ -6997,7 +6997,7 @@ fun TvBoxDanmakuOverlay(
                                         bestT = t
                                     }
                                 }
-                                if (bestT >= 0 && earliestT - c.timeSec <= 1.8f) {
+                                if (bestT >= 0 && earliestT - c.timeSec <= 3.5f) {
                                     chosen = bestT
                                     startT = earliestT
                                 }
@@ -7006,7 +7006,7 @@ fun TvBoxDanmakuOverlay(
                             chosen = i % maxTracks
                         }
                         if (chosen >= 0) {
-                            trackTailClearT[chosen] = startT + (tw + 42f) / v
+                            trackTailClearT[chosen] = startT + (tw + 24f) / v
                             trackExitT[chosen] = startT + scrollDuration
                             tracks[i] = chosen
                             spawnTimes[i] = startT
