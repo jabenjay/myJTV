@@ -1460,7 +1460,7 @@ class TvBoxRepository(context: Context) {
     private fun isCloudDrivePrioritySite(site: TvBoxSite): Boolean {
         val hint = "${site.name} ${site.api} ${site.key}".lowercase(Locale.ROOT)
         return listOf(
-            "玩偶", "四盘", "网盘", "木偶", "蜡笔", "闪电", "二小", "虎斑", "雷鲸",
+            "玩偶", "四盘", "4盘", "网盘", "木偶", "蜡笔", "闪电", "二小", "虎斑", "雷鲸",
             "欧哥", "至臻", "多多", "天翼", "夸克", "阿里", "百度", "云盘", "橙", "小纸条", "米搜",
             "wogg", "fourpan", "pansou", "pansearch", "quark", "alipan", "yunpan", "yiso", "pan"
         ).any { hint.contains(it) }
@@ -1533,7 +1533,7 @@ class TvBoxRepository(context: Context) {
                     pluginSem.withPermit {
                         val toMs = when {
                             site.isPythonSpider -> 11_000L
-                            site.isSpiderPlugin -> 12_000L
+                            site.isSpiderPlugin -> 16_000L
                             else -> 7_500L
                         }
                         withTimeoutOrNull(toMs) {

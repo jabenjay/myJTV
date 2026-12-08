@@ -57,3 +57,6 @@
 - **修复白天模式主页背景未切换、左上角源名及海报标题看不清的问题，统一纯正中性底色**：
   - `TvBoxScreen` 的 `Scaffold` 补充 `containerColor = TvBgColor`，并修复左上角当前源名称与首页海报卡片标题硬编码浅色文字，改用高对比度 `TvTextPrimary`。
   - `TvThemePreset` 调整为暗色共用舒适中性深灰底、亮色共用柔和中性浅灰底，各主题仅切换重点色（焦点框、选中态、强调色），避免大面积背景染色造成视觉疲劳。
+- **修复网盘插件搜索内部并发瓶颈 & 搜索页输入/结果标题白色对比度问题**：
+  - 将 `TvBoxSpiderManager.spiderSearchSem` 从 2 提升至 6，与 `pluginSem(6)` 对齐，消除 4 个并发协程在内部排队超时的问题；同时将网盘 JAR 站点单站搜索超时放宽至 16 秒并补充 `"4盘"` 关键词加权。
+  - 修复 `TvSearchPane` 搜索框输入文字、搜索结果页标题「搜到 X 条结果」及扫码弹窗标题的硬编码 `Color.White`，改为高对比度 `TvTextPrimary`。

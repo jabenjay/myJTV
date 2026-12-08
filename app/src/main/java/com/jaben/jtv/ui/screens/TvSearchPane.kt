@@ -381,7 +381,7 @@ fun TvSearchPane(
                             },
                             singleLine = true,
                             textStyle = TextStyle(
-                                color = Color.White,
+                                color = TvTextPrimary,
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.SemiBold
                             ),
@@ -765,7 +765,7 @@ fun TvSearchPane(
                     Column(modifier = Modifier.weight(1f)) {
                         TvSingleLineText(
                             text = "“$activeSearchKeyword” 搜到 ${searchResultItems.size} 条结果",
-                            color = Color.White,
+                            color = TvTextPrimary,
                             fontSize = 18.5.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -951,7 +951,7 @@ fun TvSearchPane(
             ) {
                 TvSingleLineText(
                     text = "手机扫码推送输入",
-                    color = Color.White,
+                    color = TvTextPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
