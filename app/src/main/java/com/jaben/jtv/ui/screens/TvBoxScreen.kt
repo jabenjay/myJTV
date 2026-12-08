@@ -3695,7 +3695,7 @@ fun TvBoxScreen(
                             showOrganizeDialog = true
                         },
                         focusRequester = organizeBtnFocus,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(50),
                         containerColor = if (organizeState.isRunning) TvSurfaceSelected.copy(alpha = 0.25f) else TvSurfaceDark,
                         modifier = Modifier.onPreviewKeyEvent { ev ->
                             if (ev.type == KeyEventType.KeyDown &&

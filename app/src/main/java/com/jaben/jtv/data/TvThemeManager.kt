@@ -34,6 +34,19 @@ enum class TvThemePreset(
         textPrimaryHex = 0xFFE8EEF5,
         textSecondaryHex = 0xFF9AA8BC
     ),
+    DARK_AURORA(
+        id = "dark_aurora",
+        displayName = "苹果极光",
+        isDark = true,
+        bgHex = 0xFF10141B,
+        surfaceHex = 0xFF19202B,
+        elevatedHex = 0xFF232C3B,
+        accentHex = 0xFF2DD4BF,
+        selectedHex = 0xFF14B8A6,
+        accentDeepHex = 0xFF0D9488,
+        textPrimaryHex = 0xFFF1F5F9,
+        textSecondaryHex = 0xFF94A3B8
+    ),
     DARK_PURPLE(
         id = "dark_purple",
         displayName = "暗夜紫罗兰",
@@ -125,6 +138,19 @@ enum class TvThemePreset(
         selectedHex = 0xFF8B5CF6,
         accentDeepHex = 0xFF6D28D9,
         textPrimaryHex = 0xFF161E29,
+        textSecondaryHex = 0xFF475569
+    ),
+    LIGHT_FROST(
+        id = "light_frost",
+        displayName = "冰川银雾",
+        isDark = false,
+        bgHex = 0xFFEAEFF5,
+        surfaceHex = 0xFFF8FAFC,
+        elevatedHex = 0xFFE0E7F1,
+        accentHex = 0xFF2563EB,
+        selectedHex = 0xFF3B82F6,
+        accentDeepHex = 0xFF1D4ED8,
+        textPrimaryHex = 0xFF0F172A,
         textSecondaryHex = 0xFF475569
     );
 

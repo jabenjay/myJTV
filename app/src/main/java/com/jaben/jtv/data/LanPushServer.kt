@@ -104,7 +104,7 @@ object LanPushServer {
     var currentPlayerPrefs: TvPlayerPrefsState = TvPlayerPrefsState()
 
     @Volatile
-    var currentWatchHistory: List<WatchHistoryItem> = emptyList()
+    var currentWatchHistory: List<TvBoxWatchHistory> = emptyList()
 
     @Volatile
     var currentSearchHistory: List<String> = emptyList()
@@ -352,7 +352,8 @@ object LanPushServer {
                                 put("vodName", h.vodName)
                                 put("siteKey", h.siteKey)
                                 put("siteName", h.siteName)
-                                put("siteApi", h.siteApi)
+                                put("siteApi", "")
+                                put("lineIndex", h.lineIndex)
                                 put("episodeName", h.episodeName)
                                 put("episodeIndex", h.episodeIndex)
                                 put("positionMs", h.positionMs)

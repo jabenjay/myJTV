@@ -97,7 +97,11 @@ fun TvFocusCard(
     content: @Composable BoxScope.(isFocused: Boolean) -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale = if (isFocused && enabled) focusScale else 1f
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused && enabled) focusScale else 1f,
+        animationSpec = tween(durationMillis = 140),
+        label = "tvFocusScale"
+    )
     val bg = when {
         isFocused -> focusedContainerColor
         selected -> selectedContainerColor
@@ -122,7 +126,12 @@ fun TvFocusCard(
                 scaleX = scale
                 scaleY = scale
             }
-
+            .shadow(
+                elevation = if (isFocused && enabled) 10.dp else 0.dp,
+                shape = shape,
+                ambientColor = focusedBorderColor.copy(alpha = 0.45f),
+                spotColor = focusedBorderColor.copy(alpha = 0.55f)
+            )
             .clip(shape)
             .background(bg, shape)
             .border(
@@ -171,7 +180,7 @@ fun TvActionButton(
     enabled: Boolean = true,
     accent: Boolean = false,
     fontSize: TextUnit = 16.sp,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
     focusRequester: FocusRequester? = null,
     marqueeWhenFocused: Boolean = false,
     onFocused: (() -> Unit)? = null
@@ -196,7 +205,7 @@ fun TvActionButton(
         enabled = enabled,
         selected = selected,
         focusScale = 1.05f,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(50),
         containerColor = baseBg,
         focusedContainerColor = focusBg,
         selectedContainerColor = baseBg,
