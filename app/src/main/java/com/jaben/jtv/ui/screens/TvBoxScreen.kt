@@ -8758,14 +8758,45 @@ private fun TvBoxDanmakuStyleDialog(
                         draft = draft.copy(speedFactor = stepped)
                     }
                 )
+                val offsetInt = draft.offsetSec.roundToInt()
+                val offsetLabel = when {
+                    offsetInt == 0 -> "0s"
+                    kotlin.math.abs(offsetInt) >= 60 -> {
+                        val sign = if (offsetInt > 0) "+" else "-"
+                        val absSec = kotlin.math.abs(offsetInt)
+                        val m = absSec / 60
+                        val s = absSec % 60
+                        if (s == 0) "${sign}${m}分 (${sign}${absSec}s)" else "${sign}${m}分${s}秒 (${sign}${absSec}s)"
+                    }
+                    else -> String.format(Locale.US, "%+ds", offsetInt)
+                }
                 TvDanmakuSliderRow(
                     label = "时间偏移",
-                    valueText = String.format(Locale.US, "%+.1fs", draft.offsetSec),
+                    valueText = offsetLabel,
                     value = draft.offsetSec,
-                    valueRange = -15f..15f,
-                    step = 0.5f,
-                    onValueChange = { draft = draft.copy(offsetSec = (it * 2f).roundToInt() / 2f) }
+                    valueRange = -210f..210f,
+                    step = 1f,
+                    onValueChange = { draft = draft.copy(offsetSec = it.roundToInt().toFloat().coerceIn(-210f, 210f)) }
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(-30 to "-30s", -5 to "-5s", 0 to "归零", 5 to "+5s", 30 to "+30s").forEach { (delta, lbl) ->
+                        TvActionButton(
+                            text = lbl,
+                            selected = delta == 0 && offsetInt == 0,
+                            accent = delta == 0 && offsetInt == 0,
+                            fontSize = 13.sp,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                            onClick = {
+                                val next = if (delta == 0) 0f else (draft.offsetSec + delta).roundToInt().toFloat().coerceIn(-210f, 210f)
+                                draft = draft.copy(offsetSec = next)
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             }
         }
     }
