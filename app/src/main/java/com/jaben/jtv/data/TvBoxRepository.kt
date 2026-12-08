@@ -596,7 +596,7 @@ class TvBoxRepository(context: Context) {
         val prioritized = sites
             .filter { !it.isHttpDirectSupported && !it.isXbpqOrXyq && it.isSpiderPlugin && it.searchable }
             .sortedByDescending { isCloudDrivePrioritySite(it) }
-            .take(16)
+            .take(4)
         if (prioritized.isNotEmpty()) {
             spiderManager.prewarmPlugins(prioritized, "")
         }
@@ -647,6 +647,7 @@ class TvBoxRepository(context: Context) {
             val multiRepos = mutableListOf<Pair<TvBoxSubscription, TvBoxRepoEntry>>()
             val sem = Semaphore(6)
             var doneSubs = 0
+            var lastUiEmitMs = 0L
 
             fun appendSitesFrom(sites: List<TvBoxSite>): Int {
                 var added = 0
@@ -707,13 +708,17 @@ class TvBoxRepository(context: Context) {
                     logs.add(logLine)
                     synchronized(siteLock) {
                         doneSubs++
-                        _organizeState.value = _organizeState.value.copy(
-                            completedSteps = doneSubs,
-                            currentLabel = "${sub.name}（已完成 $doneSubs/${uniqueSubs.size}）",
-                            collectedSiteCount = collectedSites.size,
-                            duplicateSkippedCount = dupCount,
-                            subLogs = logs.toList()
-                        )
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastUiEmitMs >= 450L || doneSubs >= uniqueSubs.size) {
+                            lastUiEmitMs = nowMs
+                            _organizeState.value = _organizeState.value.copy(
+                                completedSteps = doneSubs,
+                                currentLabel = "${sub.name}（已完成 $doneSubs/${uniqueSubs.size}）",
+                                collectedSiteCount = collectedSites.size,
+                                duplicateSkippedCount = dupCount,
+                                subLogs = logs.takeLast(80)
+                            )
+                        }
                     }
                 }
             }
@@ -745,13 +750,17 @@ class TvBoxRepository(context: Context) {
                         }
                         synchronized(siteLock) {
                             doneSubs++
-                            _organizeState.value = _organizeState.value.copy(
-                                completedSteps = doneSubs,
-                                currentLabel = "子仓 ${repoEntry.name}（$doneSubs/$totalWithRepos）",
-                                collectedSiteCount = collectedSites.size,
-                                duplicateSkippedCount = dupCount,
-                                subLogs = logs.toList()
-                            )
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastUiEmitMs >= 450L || doneSubs >= totalWithRepos) {
+                                lastUiEmitMs = nowMs
+                                _organizeState.value = _organizeState.value.copy(
+                                    completedSteps = doneSubs,
+                                    currentLabel = "子仓 ${repoEntry.name}（$doneSubs/$totalWithRepos）",
+                                    collectedSiteCount = collectedSites.size,
+                                    duplicateSkippedCount = dupCount,
+                                    subLogs = logs.takeLast(80)
+                                )
+                            }
                         }
                     }
                 }

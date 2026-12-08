@@ -1315,7 +1315,7 @@ fun TvBoxScreen(
         parsedConfig = cfg
         prewarmPluginJob?.cancel()
         prewarmPluginJob = scope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.delay(800L)
+            kotlinx.coroutines.delay(4_000L)
             runCatching { repo.prewarmSpiderPlugins(cfg) }
         }
         cfg.sites.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
@@ -1542,8 +1542,11 @@ fun TvBoxScreen(
                 com.jaben.jtv.data.TvThemeManager.refreshAutoTheme()
             }
         }
-        // 每次进入应用自动在后台更新全部订阅源并执行一次去重整理
-        repo.startOrganizeAllSources()
+        // 延迟 3 秒再在后台更新全部订阅源并执行去重整理，避免刚进首页时抢占主线程与解码资源
+        scope.launch {
+            kotlinx.coroutines.delay(3_000L)
+            repo.startOrganizeAllSources()
+        }
         val activeSub = subscriptions.firstOrNull { it.id == activeSubId } ?: subscriptions.first()
         val cached = parsedConfig
         if (cached != null) {
@@ -6672,7 +6675,7 @@ fun TvBoxDanmakuOverlay(
 
     val activeIndices = remember(comments) { ArrayList<Int>(128) }
     val activeSet = remember(comments) { HashSet<Int>(128) }
-    val textBitmapCache = remember(comments, fontPx) { android.util.LruCache<Int, Bitmap>(96) }
+    val textBitmapCache = remember(comments, fontPx) { android.util.LruCache<Int, Bitmap>(128) }
     val bitmapPaint = remember { android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG) }
     val fontMetrics = remember(fontPx) { fillPaint.fontMetrics }
     val padPx = (strokePaint.strokeWidth + 2f).toInt().coerceAtLeast(3)
@@ -6680,6 +6683,64 @@ fun TvBoxDanmakuOverlay(
     val textBaseY = padPx - fontMetrics.ascent
     DisposableEffect(comments, fontPx) {
         onDispose { textBitmapCache.evictAll() }
+    }
+
+    // 后台线程提前 2.5 秒预渲染即将入屏的弹幕位图，彻底避免主线程批量 createBitmap 造成掉帧卡顿
+    LaunchedEffect(comments, layoutData, fontPx, isPlaying, settings.offsetSec) {
+        val assignedTracks = layoutData.first
+        val widths = layoutData.second
+        if (comments.isEmpty() || assignedTracks.size != comments.size) return@LaunchedEffect
+        withContext(Dispatchers.Default) {
+            val bgFill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = fontPx
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                style = android.graphics.Paint.Style.FILL
+            }
+            val bgStroke = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = fontPx
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                style = android.graphics.Paint.Style.STROKE
+                strokeWidth = (fontPx * 0.11f).coerceIn(2.2f, 4.2f)
+                strokeJoin = android.graphics.Paint.Join.ROUND
+                color = 0xD2000000.toInt()
+            }
+            while (true) {
+                val curSec = smoothPosMsF / 1000f + settings.offsetSec
+                val winStart = curSec - 0.5f
+                val winEnd = curSec + 2.8f
+                var l = 0
+                var r = comments.size
+                while (l < r) {
+                    val m = (l + r) ushr 1
+                    if (comments[m].timeSec < winStart) l = m + 1 else r = m
+                }
+                var rendered = 0
+                var i = l
+                while (i < comments.size && comments[i].timeSec <= winEnd && rendered < 24) {
+                    if (assignedTracks[i] >= 0 && textBitmapCache.get(i) == null) {
+                        val tw = widths[i]
+                        if (tw > 0f && tw < 2000f) {
+                            val c = comments[i]
+                            val bw = (tw + padPx * 2f).toInt().coerceIn(8, 2048)
+                            val bmp = runCatching {
+                                Bitmap.createBitmap(bw, bmpHeightPx, Bitmap.Config.ARGB_8888).also { b ->
+                                    val cnv = android.graphics.Canvas(b)
+                                    bgFill.color = (c.colorInt and 0x00FFFFFF) or (0xFF shl 24)
+                                    cnv.drawText(c.text, padPx.toFloat(), textBaseY, bgStroke)
+                                    cnv.drawText(c.text, padPx.toFloat(), textBaseY, bgFill)
+                                }
+                            }.getOrNull()
+                            if (bmp != null) {
+                                textBitmapCache.put(i, bmp)
+                                rendered++
+                            }
+                        }
+                    }
+                    i++
+                }
+                kotlinx.coroutines.delay(if (rendered >= 24) 60L else 220L)
+            }
+        }
     }
 
     Canvas(
@@ -6757,6 +6818,7 @@ fun TvBoxDanmakuOverlay(
         val strokeAlpha = (210 * settings.opacity).toInt().coerceIn(0, 255)
         bitmapPaint.alpha = alphaInt
         val totalSpan = size.width + 32f
+        var createdThisFrame = 0
         for (k in 0 until activeIndices.size) {
             val idx = activeIndices[k]
             val track = assignedTracks[idx]
@@ -6764,7 +6826,8 @@ fun TvBoxDanmakuOverlay(
             val age = curSec - c.timeSec
             val tw = widths[idx]
             var cachedBmp = textBitmapCache.get(idx)
-            if (cachedBmp == null && tw > 0f && tw < 2000f) {
+            if (cachedBmp == null && createdThisFrame < 2 && tw > 0f && tw < 2000f) {
+                createdThisFrame++
                 val bw = (tw + padPx * 2f).toInt().coerceIn(8, 2048)
                 cachedBmp = runCatching {
                     Bitmap.createBitmap(bw, bmpHeightPx, Bitmap.Config.ARGB_8888).also { bmp ->
@@ -7867,14 +7930,14 @@ private fun TvBoxSettingsDialog(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
+                    TvConfirmImeOutlinedTextField(
                         value = draftName,
                         onValueChange = { draftName = it },
                         label = { Text(if (tab == 0) "影视源名称（可选）" else "弹幕源名称（可选）", fontSize = 12.sp) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
+                    TvConfirmImeOutlinedTextField(
                         value = draftUrl,
                         onValueChange = { draftUrl = it },
                         label = { Text(if (tab == 0) "TVBox 配置接口 URL" else "LogVar 弹幕接口 URL", fontSize = 12.sp) },
@@ -8230,10 +8293,11 @@ private fun TvBoxCloudDriveLoginDialog(
                 }
 
                 if (showManualInput) {
-                    OutlinedTextField(
+                    TvConfirmImeOutlinedTextField(
                         value = manualDraft,
                         onValueChange = { manualDraft = it },
                         label = { Text("${selectedDrive.displayName} Token / Cookie") },
+                        singleLine = false,
                         maxLines = 3,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -8254,6 +8318,62 @@ private fun TvBoxCloudDriveLoginDialog(
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("完成") }
         }
+    )
+}
+
+@Composable
+private fun TvConfirmImeOutlinedTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    singleLine: Boolean = true,
+    maxLines: Int = if (singleLine) 1 else 3,
+    imeAction: androidx.compose.ui.text.input.ImeAction = androidx.compose.ui.text.input.ImeAction.Done,
+    onImeAction: (() -> Unit)? = null
+) {
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
+    var imeUnlocked by remember { mutableStateOf(false) }
+
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = label,
+        singleLine = singleLine,
+        maxLines = maxLines,
+        readOnly = !imeUnlocked,
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = imeAction),
+        keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+            onDone = {
+                imeUnlocked = false
+                keyboardController?.hide()
+                onImeAction?.invoke()
+            },
+            onSearch = {
+                imeUnlocked = false
+                keyboardController?.hide()
+                onImeAction?.invoke()
+            }
+        ),
+        modifier = modifier
+            .onFocusChanged { state ->
+                if (!state.isFocused) {
+                    imeUnlocked = false
+                }
+            }
+            .onPreviewKeyEvent { ev ->
+                if (!imeUnlocked && ev.type == KeyEventType.KeyDown && isDpadConfirmKey(ev.nativeKeyEvent.keyCode)) {
+                    imeUnlocked = true
+                    scope.launch {
+                        kotlinx.coroutines.delay(50L)
+                        keyboardController?.show()
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
     )
 }
 
@@ -8311,11 +8431,20 @@ fun TvBoxDanmakuSearchDialog(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
+                    TvConfirmImeOutlinedTextField(
                         value = keyword,
                         onValueChange = { keyword = it },
-                        label = { Text("输入剧名", fontSize = 12.sp) },
+                        label = { Text("输入剧名（按确认键呼出输入法）", fontSize = 12.sp) },
                         singleLine = true,
+                        imeAction = androidx.compose.ui.text.input.ImeAction.Search,
+                        onImeAction = {
+                            scope.launch {
+                                isBusy = true; errMsg = null; selectedAnime = null; episodes = emptyList()
+                                val res = runCatching { danmakuMgr.searchAnime(keyword) }
+                                if (res.isSuccess) animes = res.getOrThrow() else errMsg = res.exceptionOrNull()?.message
+                                isBusy = false
+                            }
+                        },
                         modifier = Modifier.weight(1f)
                     )
                     FilledTonalButton(onClick = {

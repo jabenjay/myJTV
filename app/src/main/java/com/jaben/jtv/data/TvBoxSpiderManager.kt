@@ -292,15 +292,15 @@ class TvBoxSpiderManager(
             prioritySites.forEach { s ->
                 if (s.jar.isNotBlank()) add(s.jar)
             }
-        }.map { cleanJarUrl(it) }.filter { it.startsWith("http", ignoreCase = true) }.distinct().take(4)
+        }.map { cleanJarUrl(it) }.filter { it.startsWith("http", ignoreCase = true) }.distinct().take(2)
 
         for (jar in jarUrls) {
             runCatching { getClassLoader(jar) }
-            kotlinx.coroutines.delay(120L)
+            kotlinx.coroutines.delay(260L)
         }
-        for (site in prioritySites.take(8)) {
+        for (site in prioritySites.take(4)) {
             runCatching { getSpiderInstance(site, configSpiderUrl) }
-            kotlinx.coroutines.delay(80L)
+            kotlinx.coroutines.delay(180L)
         }
     }
     private val spiderInstances = ConcurrentHashMap<String, Any>()

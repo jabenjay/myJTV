@@ -256,63 +256,156 @@ class TvBoxDanmakuManager(context: Context) {
         }
     }
 
+    private data class DanmakuCandidate(
+        val episodeId: String,
+        val label: String,
+        val matchScore: Int
+    )
+
+    private fun parseCnOrArabicInt(raw: String): Int? {
+        val s = raw.trim()
+        s.toIntOrNull()?.let { return it }
+        val digits = mapOf('零' to 0, '一' to 1, '二' to 2, '两' to 2, '三' to 3, '四' to 4, '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9)
+        if (s == "十") return 10
+        if (s.length == 2 && s[0] == '十') {
+            val u = digits[s[1]] ?: return null
+            return 10 + u
+        }
+        if (s.length == 2 && s[1] == '十') {
+            val t = digits[s[0]] ?: return null
+            return t * 10
+        }
+        if (s.length == 3 && s[1] == '十') {
+            val t = digits[s[0]] ?: return null
+            val u = digits[s[2]] ?: return null
+            return t * 10 + u
+        }
+        if (s.length == 1) return digits[s[0]]
+        return null
+    }
+
+    private fun extractSeasonNumber(title: String): Int? {
+        val t = title.trim()
+        Regex("第\\s*([一二两三四五六七八九十0-9]+)\\s*[季部辑]").find(t)?.let { m ->
+            parseCnOrArabicInt(m.groupValues[1])?.let { if (it in 1..30) return it }
+        }
+        Regex("(?:^|\\s|[^a-zA-Z])S0?([1-9][0-9]?)(?:$|\\s|E|[^0-9])", RegexOption.IGNORE_CASE).find(t)?.let { m ->
+            m.groupValues[1].toIntOrNull()?.let { if (it in 1..30) return it }
+        }
+        Regex("Season\\s*([1-9][0-9]?)", RegexOption.IGNORE_CASE).find(t)?.let { m ->
+            m.groupValues[1].toIntOrNull()?.let { if (it in 1..30) return it }
+        }
+        Regex("[\\u4e00-\\u9fa5a-zA-Z]\\s*([2-9]|1[0-9])$").find(t)?.let { m ->
+            m.groupValues[1].toIntOrNull()?.let { return it }
+        }
+        return null
+    }
+
+    private fun stripSeasonTokens(title: String): String {
+        return title
+            .replace(Regex("第\\s*[一二两三四五六七八九十0-9]+\\s*[季部辑].*$"), "")
+            .replace(Regex("(?:^|\\s)S0?[1-9][0-9]?\\b", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\bSeason\\s*[1-9][0-9]?\\b", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("([\\u4e00-\\u9fa5a-zA-Z])\\s*(?:[2-9]|1[0-9])$"), "$1")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun normalizeTitleForMatch(title: String): String =
+        title.lowercase(Locale.ROOT).replace(Regex("[\\s\\p{P}·：:]+"), "")
+
+    private fun scoreTitleAndSeason(targetRaw: String, targetSeason: Int?, candAnimeTitle: String): Int {
+        val targetBase = normalizeTitleForMatch(stripSeasonTokens(targetRaw))
+        val candBase = normalizeTitleForMatch(stripSeasonTokens(candAnimeTitle))
+        val candSeason = extractSeasonNumber(candAnimeTitle)
+
+        var score = when {
+            targetBase.isNotEmpty() && candBase == targetBase -> 1500
+            targetBase.isNotEmpty() && (candBase.contains(targetBase) || targetBase.contains(candBase)) -> 700
+            else -> -1200
+        }
+        score += when {
+            targetSeason != null && candSeason == targetSeason -> 2200
+            targetSeason == 1 && candSeason == null -> 1400
+            targetSeason != null && targetSeason > 1 && candSeason == null -> -1600
+            targetSeason != null && candSeason != null && candSeason != targetSeason -> -3200
+            targetSeason == null && (candSeason == null || candSeason == 1) -> 900
+            targetSeason == null && candSeason != null && candSeason > 1 -> -900
+            else -> 0
+        }
+        return score
+    }
+
     /**
-     * 自动匹配并加载弹幕：聚合 /api/v2/match 与 search/anime -> bangumi 的候选集，
-     * 并发拉取弹幕并按弹幕数量从多到少排序；默认选最多的一条，若失败或为空则顺延选第二多、第三多…
+     * 自动匹配并加载弹幕：结合剧名、季/部数与集数精确打分匹配，同匹配度下优先弹幕更丰富的一条
      */
     suspend fun autoFetchDanmaku(
         vodTitle: String,
         episodeName: String,
         episodeIndex: Int
     ): Pair<String, List<DanmakuComment>> {
-        val primary = runCatching { autoFetchDanmakuOnce(vodTitle, episodeName, episodeIndex) }.getOrNull()
+        val primary = runCatching { autoFetchDanmakuOnce(vodTitle, episodeName, episodeIndex, vodTitle) }.getOrNull()
         if (primary != null && primary.second.isNotEmpty()) return primary
         val stripped = vodTitle
             .replace(Regex("[（(\\[【].*?[）)\\]】]"), "")
             .trim()
         val fallbacks = buildList {
+            val noSeason = stripSeasonTokens(stripped)
+            if (noSeason.length >= 2 && noSeason != stripped) add(noSeason)
             val colonPrefix = stripped.split(Regex("[：:·]|\\s+-\\s+"), limit = 2).firstOrNull()?.trim().orEmpty()
-            if (colonPrefix.length >= 2 && colonPrefix != stripped) add(colonPrefix)
-            val noSeason = stripped.replace(Regex("第[一二三四五六七八九十0-9]+季.*$"), "").trim()
-            if (noSeason.length >= 2 && noSeason != stripped && !contains(noSeason)) add(noSeason)
+            if (colonPrefix.length >= 2 && colonPrefix != stripped && !contains(colonPrefix)) add(colonPrefix)
             val spacePrefix = stripped.split(Regex("\\s+"), limit = 2).firstOrNull()?.trim().orEmpty()
             if (spacePrefix.length >= 2 && spacePrefix != stripped && !contains(spacePrefix)) add(spacePrefix)
         }
         for (fb in fallbacks) {
-            val res = runCatching { autoFetchDanmakuOnce(fb, episodeName, episodeIndex) }.getOrNull()
+            val res = runCatching { autoFetchDanmakuOnce(fb, episodeName, episodeIndex, vodTitle) }.getOrNull()
             if (res != null && res.second.isNotEmpty()) return res
         }
         return primary ?: ("" to emptyList())
     }
 
     private suspend fun autoFetchDanmakuOnce(
-        vodTitle: String,
+        queryTitle: String,
         episodeName: String,
-        episodeIndex: Int
+        episodeIndex: Int,
+        originalVodTitle: String = queryTitle
     ): Pair<String, List<DanmakuComment>> = coroutineScope {
         val (baseUrl, isHidden) = resolveActiveBaseUrl()
-        val cleanTitle = vodTitle
+        val cleanOriginal = originalVodTitle
             .replace(Regex("[（(\\[【].*?[）)\\]】]"), "")
             .trim()
-            .ifBlank { vodTitle.trim() }
+            .ifBlank { originalVodTitle.trim() }
+        val cleanQuery = queryTitle
+            .replace(Regex("[（(\\[【].*?[）)\\]】]"), "")
+            .trim()
+            .ifBlank { queryTitle.trim() }
+        val targetSeason = extractSeasonNumber(cleanOriginal)
+        val baseSeriesTitle = stripSeasonTokens(cleanOriginal).ifBlank { cleanQuery }
         val epNum = extractEpisodeNumber(episodeName) ?: (episodeIndex + 1)
+        val sTag = "S${(targetSeason ?: 1).toString().padStart(2, '0')}"
         val fileName = if (epNum > 0) {
-            "$cleanTitle S01E${epNum.toString().padStart(2, '0')}"
+            "$baseSeriesTitle ${sTag}E${epNum.toString().padStart(2, '0')}"
         } else {
-            cleanTitle
+            cleanQuery
         }
 
-        val candidates = LinkedHashMap<String, String>() // episodeId -> label
+        val candidates = LinkedHashMap<String, DanmakuCandidate>()
+        fun putCandidate(cand: DanmakuCandidate) {
+            val prev = candidates[cand.episodeId]
+            if (prev == null || cand.matchScore > prev.matchScore) {
+                candidates[cand.episodeId] = cand
+            }
+        }
 
-        // 1. 并发执行 /api/v2/match 和 /api/v2/search/anime 收集所有候选剧集
         val matchDeferred = async {
             runCatching {
                 val payload = JSONObject().apply { put("fileName", fileName) }.toString()
                 httpPostJson(buildEndpoint(baseUrl, "/api/v2/match"), payload, isHidden)
             }.getOrNull()
         }
-        val searchDeferred = async {
-            runCatching { searchAnime(cleanTitle) }.getOrDefault(emptyList())
+        val searchQueries = listOf(cleanQuery, baseSeriesTitle).filter { it.isNotBlank() }.distinct()
+        val searchDeferreds = searchQueries.map { q ->
+            async { runCatching { searchAnime(q) }.getOrDefault(emptyList()) }
         }
 
         val matchResp = matchDeferred.await()
@@ -320,54 +413,78 @@ class TvBoxDanmakuManager(context: Context) {
             val matchObj = runCatching { JSONObject(matchResp) }.getOrNull()
             val matches = matchObj?.optJSONArray("matches")
             if (matches != null) {
-                val count = minOf(matches.length(), 6)
+                val count = minOf(matches.length(), 8)
                 for (i in 0 until count) {
                     val m = matches.optJSONObject(i) ?: continue
                     val epId = m.opt("episodeId")?.toString().orEmpty()
                     if (epId.isNotBlank() && epId != "0" && epId != "null") {
+                        val aTitle = m.optString("animeTitle").orEmpty()
+                        val eTitle = m.optString("episodeTitle").orEmpty()
+                        val mEp = extractEpisodeNumber(eTitle)
+                        val epScore = when {
+                            mEp != null && mEp == epNum -> 1500
+                            mEp != null && mEp != epNum -> -2200
+                            else -> 200
+                        }
+                        val score = scoreTitleAndSeason(cleanOriginal, targetSeason, aTitle) + epScore
                         val label = buildString {
-                            append(m.optString("animeTitle").orEmpty())
-                            val et = m.optString("episodeTitle").orEmpty()
-                            if (et.isNotBlank()) append(" · $et")
+                            append(aTitle)
+                            if (eTitle.isNotBlank()) append(" · $eTitle")
                         }.ifBlank { fileName }
-                        candidates.putIfAbsent(epId, label)
+                        putCandidate(DanmakuCandidate(epId, label, score))
                     }
                 }
             }
         }
 
-        val animes = searchDeferred.await().take(6)
-        if (animes.isNotEmpty()) {
-            val animeEps = animes.map { anime ->
+        val mergedAnimes = searchDeferreds.awaitAll().flatten().distinctBy { it.animeId }
+            .sortedByDescending { scoreTitleAndSeason(cleanOriginal, targetSeason, it.title) }
+            .take(8)
+
+        if (mergedAnimes.isNotEmpty()) {
+            val animeEps = mergedAnimes.map { anime ->
                 async {
+                    val titleScore = scoreTitleAndSeason(cleanOriginal, targetSeason, anime.title)
+                    if (titleScore < -1000) return@async null
                     val eps = runCatching { getEpisodes(anime.animeId) }.getOrDefault(emptyList())
-                    val targetEp = eps.firstOrNull { it.episodeNumber == epNum }
-                        ?: eps.getOrNull(episodeIndex)
-                        ?: eps.firstOrNull()
-                    if (targetEp != null && targetEp.episodeId.isNotBlank() && targetEp.episodeId != "0") {
-                        targetEp.episodeId to "${anime.title} · ${targetEp.episodeTitle}"
-                    } else null
+                    if (eps.isEmpty()) return@async null
+                    val exactEp = eps.firstOrNull { it.episodeNumber == epNum }
+                        ?: eps.firstOrNull { extractEpisodeNumber(it.episodeTitle) == epNum }
+                    val idxEp = if (exactEp == null && epNum in 1..eps.size) eps.getOrNull(epNum - 1) else null
+                    val targetEp = exactEp ?: idxEp ?: return@async null
+                    if (targetEp.episodeId.isBlank() || targetEp.episodeId == "0") return@async null
+                    val epScore = if (exactEp != null) 1500 else 700
+                    DanmakuCandidate(
+                        episodeId = targetEp.episodeId,
+                        label = "${anime.title} · ${targetEp.episodeTitle}",
+                        matchScore = titleScore + epScore
+                    )
                 }
             }.awaitAll()
-            for (pair in animeEps) {
-                if (pair != null) {
-                    candidates.putIfAbsent(pair.first, pair.second)
-                }
+            for (c in animeEps) {
+                if (c != null) putCandidate(c)
             }
         }
 
         if (candidates.isEmpty()) return@coroutineScope "" to emptyList()
 
-        // 2. 并发拉取候选弹幕（最多取前 8 个去重候选），按弹幕数量降序排列，失败或空结果自动顺延下一名
-        val fetched = candidates.entries.take(8).map { (epId, label) ->
+        val topCandidates = candidates.values
+            .filter { it.matchScore > -1500 }
+            .ifEmpty { candidates.values.toList() }
+            .sortedByDescending { it.matchScore }
+            .take(8)
+
+        val fetched = topCandidates.map { cand ->
             async {
-                val comments = runCatching { fetchCommentsByEpisodeId(epId) }.getOrNull()
-                if (!comments.isNullOrEmpty()) label to comments else null
+                val comments = runCatching { fetchCommentsByEpisodeId(cand.episodeId) }.getOrNull()
+                if (!comments.isNullOrEmpty()) cand to comments else null
             }
         }.awaitAll().filterNotNull()
 
-        val sorted = fetched.sortedByDescending { it.second.size }
-        sorted.firstOrNull() ?: ("" to emptyList())
+        val best = fetched.maxByOrNull { (cand, comments) ->
+            cand.matchScore + (comments.size.coerceAtMost(5000) / 15)
+        }
+        best?.let { (cand, comments) -> cand.label to comments } ?: ("" to emptyList())
     }
 
     suspend fun searchAnime(keyword: String): List<DanmakuAnimeResult> {
@@ -518,7 +635,20 @@ class TvBoxDanmakuManager(context: Context) {
     }
 
     private fun extractEpisodeNumber(name: String): Int? {
-        val m = Regex("(\\d+)").find(name) ?: return null
+        val cleaned = name.trim()
+            .replace(Regex("(?i)(?:4k|2k|1080p|720p|2160p|480p|60fps|h264|h265|hevc)"), " ")
+            .replace(Regex("第\\s*[一二两三四五六七八九十0-9]+\\s*[季部辑]"), " ")
+            .replace(Regex("(?i)\\bS\\d{1,2}(?=E|\\s|$)"), " ")
+        Regex("第\\s*(\\d{1,4})\\s*[集话話回期]").find(cleaned)?.let { m ->
+            m.groupValues[1].toIntOrNull()?.let { return it }
+        }
+        Regex("(?i)E[Pp]?\\s*(\\d{1,4})").find(cleaned)?.let { m ->
+            m.groupValues[1].toIntOrNull()?.let { return it }
+        }
+        Regex("第\\s*([一二两三四五六七八九十]+)\\s*[集话話回期]").find(cleaned)?.let { m ->
+            parseCnOrArabicInt(m.groupValues[1])?.let { return it }
+        }
+        val m = Regex("(\\d{1,4})").find(cleaned) ?: return null
         return m.groupValues[1].toIntOrNull()
     }
 }
