@@ -107,7 +107,7 @@ class TvBoxRepository(context: Context) {
     private val gson = Gson()
 
     private val searchDispatcher by lazy {
-        java.util.concurrent.Executors.newFixedThreadPool(10).asCoroutineDispatcher()
+        java.util.concurrent.Executors.newFixedThreadPool(24).asCoroutineDispatcher()
     }
 
 
@@ -1474,22 +1474,27 @@ class TvBoxRepository(context: Context) {
     ): List<VodItem> = withContext(Dispatchers.IO) {
         val allowJar = getEnableJarSpider()
         val dedupedSites = sites.distinctBy { siteDedupeSignature(it) }
-        val eligible = dedupedSites.filter { s ->
-            s.searchable && (
-                s.isHttpDirectSupported ||
-                s.isXbpqOrXyq ||
-                s.isPythonSpider ||
-                s.isJsSpider ||
-                (allowJar && s.isSpiderPlugin)
-            )
-        }
-        // 将网盘优先站点（玩偶/四盘/木偶/蜡笔/橙等）、高优先级直连站与 Python/JS 站统一按优先级排序，确保网盘与快站在第一波并发起跑
-        val targets = eligible.sortedByDescending { site ->
-            val cloudBoost = if (isCloudDrivePrioritySite(site)) 25 else 0
-            siteLaunchPriority(site) + cloudBoost
-        }
-        val effectiveThreads = threads.coerceIn(4, 6)
-        appendSearchLog("searchStart: kw=\"$keyword\", totalSites=${sites.size}, targets=${targets.size}, threads=$effectiveThreads")
+        val httpTargets = dedupedSites
+            .filter { it.searchable && it.isHttpDirectSupported }
+            .sortedByDescending { siteLaunchPriority(it) }
+        val pluginTargets = dedupedSites
+            .filter { s ->
+                s.searchable && !s.isHttpDirectSupported && (
+                    s.isXbpqOrXyq ||
+                    s.isPythonSpider ||
+                    s.isJsSpider ||
+                    (allowJar && s.isSpiderPlugin)
+                )
+            }
+            .sortedByDescending { site ->
+                val cloudBoost = if (isCloudDrivePrioritySite(site)) 25 else 0
+                siteLaunchPriority(site) + cloudBoost
+            }
+            .take(100)
+        val targets = httpTargets + pluginTargets
+        val httpThreads = threads.coerceIn(10, 16)
+        val pluginThreads = 6
+        appendSearchLog("searchStart: kw=\"$keyword\", http=${httpTargets.size}($httpThreads), plugin=${pluginTargets.size}($pluginThreads)")
         if (targets.isEmpty()) return@withContext emptyList()
         val normKw = normalizeSearchText(keyword)
         fun isHighRelevance(item: VodItem): Boolean {
@@ -1498,19 +1503,20 @@ class TvBoxRepository(context: Context) {
             return normTitle == normKw || normTitle.startsWith(normKw) || normTitle.contains(normKw)
         }
 
-        val sem = Semaphore(effectiveThreads)
+        // 双通道独立信号量：HTTP 直连与插件/网盘互不阻塞
+        val httpSem = Semaphore(httpThreads)
+        val pluginSem = Semaphore(pluginThreads)
         val channel = Channel<List<VodItem>>(Channel.UNLIMITED)
         val errHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
         val bgScope = kotlinx.coroutines.CoroutineScope(searchDispatcher + kotlinx.coroutines.SupervisorJob() + errHandler)
-        val jobs = targets.map { site ->
+        val httpJobs = httpTargets.map { site ->
             bgScope.launch {
-                // 曾经 403/404/444 失败过的站点稍晚起跑，让高可用站点自然先出结果排在最前面
                 if (getSiteReputation(site.key) < 0) {
-                    kotlinx.coroutines.delay(350L)
+                    kotlinx.coroutines.delay(250L)
                 }
                 val part = runCatching {
-                    sem.withPermit {
-                        withTimeoutOrNull(when { site.isHttpDirectSupported -> 3_800L; site.isPythonSpider -> 11_000L; site.isSpiderPlugin -> 18_000L; else -> 7_500L }) {
+                    httpSem.withPermit {
+                        withTimeoutOrNull(4_500L) {
                             searchSite(site, keyword)
                         }.orEmpty()
                     }
@@ -1518,6 +1524,27 @@ class TvBoxRepository(context: Context) {
                 channel.trySend(part)
             }
         }
+        val pluginJobs = pluginTargets.map { site ->
+            bgScope.launch {
+                if (getSiteReputation(site.key) < 0) {
+                    kotlinx.coroutines.delay(350L)
+                }
+                val part = runCatching {
+                    pluginSem.withPermit {
+                        val toMs = when {
+                            site.isPythonSpider -> 11_000L
+                            site.isSpiderPlugin -> 12_000L
+                            else -> 7_500L
+                        }
+                        withTimeoutOrNull(toMs) {
+                            searchSite(site, keyword)
+                        }.orEmpty()
+                    }
+                }.getOrDefault(emptyList())
+                channel.trySend(part)
+            }
+        }
+        val jobs = httpJobs + pluginJobs
 
         val highRelList = mutableListOf<VodItem>()
         val lowRelList = mutableListOf<VodItem>()
