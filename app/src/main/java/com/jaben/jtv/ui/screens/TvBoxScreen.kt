@@ -277,8 +277,8 @@ import java.net.URLEncoder
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val tvBoxImageCache = object : android.util.LruCache<String, Bitmap>(120) {}
-private val tvBoxTitlePosterCache = object : android.util.LruCache<String, Bitmap>(80) {}
+private val tvBoxImageCache = object : android.util.LruCache<String, Bitmap>(72) {}
+private val tvBoxTitlePosterCache = object : android.util.LruCache<String, Bitmap>(48) {}
 private val tvBoxPosterFetchSem = kotlinx.coroutines.sync.Semaphore(8)
 private val tvBoxPosterOkClient by lazy {
     val trustAll = arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
@@ -411,6 +411,7 @@ private fun scrapePosterUrlMultiChannel(title: String): String? {
 
 
 
+    if (tvBoxScrapedUrlCache.size > 300) tvBoxScrapedUrlCache.clear()
     tvBoxScrapedUrlCache[clean] = ""
     return null
 }
@@ -6552,10 +6553,10 @@ fun TvBoxDanmakuOverlay(
                     val playerPos = latestPosProvider().toFloat()
                     val drift = playerPos - smoothPosMsF
                     val absDrift = kotlin.math.abs(drift)
-                    if (absDrift > 650f) {
+                    if (absDrift > 1200f) {
                         smoothPosMsF = playerPos
-                    } else if (absDrift > 80f) {
-                        smoothPosMsF += drift * 0.08f
+                    } else if (absDrift > 220f) {
+                        smoothPosMsF += drift * 0.04f
                     }
                 }
             }
@@ -6585,7 +6586,7 @@ fun TvBoxDanmakuOverlay(
 
     val scrollDuration = 7.0f / settings.speedFactor.coerceAtLeast(0.1f)
     val fixedDuration = 4.0f
-    val maxTracks = if (canvasHeightPx > 0f) ((canvasHeightPx * settings.areaFraction) / lineHeightPx).toInt().coerceAtLeast(2) else 8
+    val maxTracks = if (canvasHeightPx > 0f) ((canvasHeightPx * settings.areaFraction) / lineHeightPx).toInt().coerceAtLeast(1) else 8
     val halfTracks = (maxTracks / 2).coerceAtLeast(1)
 
     var layoutData by remember { mutableStateOf<Pair<IntArray, FloatArray>>(IntArray(0) to FloatArray(0)) }
@@ -6671,6 +6672,15 @@ fun TvBoxDanmakuOverlay(
 
     val activeIndices = remember(comments) { ArrayList<Int>(128) }
     val activeSet = remember(comments) { HashSet<Int>(128) }
+    val textBitmapCache = remember(comments, fontPx) { android.util.LruCache<Int, Bitmap>(96) }
+    val bitmapPaint = remember { android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG) }
+    val fontMetrics = remember(fontPx) { fillPaint.fontMetrics }
+    val padPx = (strokePaint.strokeWidth + 2f).toInt().coerceAtLeast(3)
+    val bmpHeightPx = (fontMetrics.descent - fontMetrics.ascent + padPx * 2f).toInt().coerceAtLeast(8)
+    val textBaseY = padPx - fontMetrics.ascent
+    DisposableEffect(comments, fontPx) {
+        onDispose { textBitmapCache.evictAll() }
+    }
 
     Canvas(
         modifier = modifier
@@ -6716,6 +6726,7 @@ fun TvBoxDanmakuOverlay(
                 activeIndices[writePos++] = idx
             } else {
                 activeSet.remove(idx)
+                textBitmapCache.remove(idx)
             }
         }
         while (activeIndices.size > writePos) {
@@ -6728,7 +6739,7 @@ fun TvBoxDanmakuOverlay(
                 if (assignedTracks[i] >= 0 && !activeSet.contains(i)) {
                     val c = comments[i]
                     val isFixed = (c.mode == 4 || c.mode == 5)
-                    val entryWindow = if (isFixed) 1.0f else 1.2f
+                    val entryWindow = if (isFixed) 0.5f else 0.10f
                     val age = curSec - c.timeSec
                     if (age in 0f..entryWindow) {
                         activeSet.add(i)
@@ -6744,7 +6755,7 @@ fun TvBoxDanmakuOverlay(
         val nativeCanvas = drawContext.canvas.nativeCanvas
         val alphaInt = (255 * settings.opacity).toInt().coerceIn(0, 255)
         val strokeAlpha = (210 * settings.opacity).toInt().coerceIn(0, 255)
-        strokePaint.color = strokeAlpha shl 24
+        bitmapPaint.alpha = alphaInt
         val totalSpan = size.width + 32f
         for (k in 0 until activeIndices.size) {
             val idx = activeIndices[k]
@@ -6752,27 +6763,44 @@ fun TvBoxDanmakuOverlay(
             val c = comments[idx]
             val age = curSec - c.timeSec
             val tw = widths[idx]
-            fillPaint.color = (c.colorInt and 0x00FFFFFF) or (alphaInt shl 24)
-            when (c.mode) {
-                5 -> {
-                    val x = (size.width - tw) * 0.5f
-                    val y = track * lineHeightPx + fontPx + 8f
-                    nativeCanvas.drawText(c.text, x, y, strokePaint)
-                    nativeCanvas.drawText(c.text, x, y, fillPaint)
+            var cachedBmp = textBitmapCache.get(idx)
+            if (cachedBmp == null && tw > 0f && tw < 2000f) {
+                val bw = (tw + padPx * 2f).toInt().coerceIn(8, 2048)
+                cachedBmp = runCatching {
+                    Bitmap.createBitmap(bw, bmpHeightPx, Bitmap.Config.ARGB_8888).also { bmp ->
+                        val cnv = android.graphics.Canvas(bmp)
+                        strokePaint.color = 0xD2000000.toInt()
+                        fillPaint.color = (c.colorInt and 0x00FFFFFF) or (0xFF shl 24)
+                        cnv.drawText(c.text, padPx.toFloat(), textBaseY, strokePaint)
+                        cnv.drawText(c.text, padPx.toFloat(), textBaseY, fillPaint)
+                    }
+                }.getOrNull()
+                if (cachedBmp != null) {
+                    textBitmapCache.put(idx, cachedBmp)
                 }
-                4 -> {
-                    val x = (size.width - tw) * 0.5f
-                    val y = size.height - track * lineHeightPx - 16f
-                    nativeCanvas.drawText(c.text, x, y, strokePaint)
-                    nativeCanvas.drawText(c.text, x, y, fillPaint)
-                }
+            }
+            val x = when (c.mode) {
+                4, 5 -> (size.width - tw) * 0.5f
                 else -> {
                     val progress = (age / scrollDuration).coerceIn(0f, 1f)
-                    val x = size.width - progress * (totalSpan + tw)
-                    val y = track * lineHeightPx + fontPx + 8f
-                    nativeCanvas.drawText(c.text, x, y, strokePaint)
-                    nativeCanvas.drawText(c.text, x, y, fillPaint)
+                    size.width - progress * (totalSpan + tw)
                 }
+            }
+            if (cachedBmp != null) {
+                val topY = when (c.mode) {
+                    4 -> size.height - track * lineHeightPx - bmpHeightPx - 4f
+                    else -> track * lineHeightPx + 4f
+                }
+                nativeCanvas.drawBitmap(cachedBmp, x - padPx, topY, bitmapPaint)
+            } else {
+                strokePaint.color = strokeAlpha shl 24
+                fillPaint.color = (c.colorInt and 0x00FFFFFF) or (alphaInt shl 24)
+                val y = when (c.mode) {
+                    4 -> size.height - track * lineHeightPx - 16f
+                    else -> track * lineHeightPx + fontPx + 8f
+                }
+                nativeCanvas.drawText(c.text, x, y, strokePaint)
+                nativeCanvas.drawText(c.text, x, y, fillPaint)
             }
         }
     }
@@ -8583,9 +8611,12 @@ private fun TvBoxDanmakuStyleDialog(
                     label = "显示区域",
                     valueText = "${(draft.areaFraction * 100).roundToInt()}%",
                     value = draft.areaFraction,
-                    valueRange = 0.25f..1.0f,
+                    valueRange = 0.10f..1.0f,
                     step = 0.05f,
-                    onValueChange = { draft = draft.copy(areaFraction = it) }
+                    onValueChange = {
+                        val stepped = ((it * 20f).roundToInt() / 20f).coerceIn(0.10f, 1.0f)
+                        draft = draft.copy(areaFraction = stepped)
+                    }
                 )
                 TvDanmakuSliderRow(
                     label = "弹幕速度",

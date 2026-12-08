@@ -40,10 +40,14 @@ class JtvApplication : Application(), ImageLoaderFactory {
         val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             val isMain = thread == android.os.Looper.getMainLooper().thread
-            val sw = java.io.StringWriter().also { throwable.printStackTrace(java.io.PrintWriter(it)) }.toString()
-            val fromSpider = sw.contains("com.github.catvod.") || sw.contains("tvbox_spiders")
-            if (!isMain && fromSpider && throwable !is OutOfMemoryError) {
-                runCatching { AppLogManager.log("SPIDER-THREAD-ERR", "${thread.name}: ${throwable.javaClass.simpleName}: ${throwable.message}") }
+            if (!isMain && throwable !is OutOfMemoryError && throwable !is StackOverflowError) {
+                val sw = runCatching {
+                    java.io.StringWriter().also { throwable.printStackTrace(java.io.PrintWriter(it)) }.toString()
+                }.getOrDefault(throwable.message.orEmpty())
+                val firstLines = sw.lineSequence().take(4).joinToString(" | ")
+                runCatching {
+                    AppLogManager.log("BG-THREAD-ERR", "${thread.name}: $firstLines")
+                }
             } else {
                 prevHandler?.uncaughtException(thread, throwable)
             }
