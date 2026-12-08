@@ -5003,6 +5003,20 @@ fun TvBoxScreen(
             initialKeyword = selectedDetail?.item?.vodName.orEmpty(),
             danmakuMgr = danmakuMgr,
             onDismiss = { showDanmakuSearchDialog = false },
+            onEpisodeBound = { anime, ep ->
+                val curDetail = selectedDetail
+                if (curDetail != null) {
+                    val curEp = curDetail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
+                    danmakuMgr.saveSeriesDanmakuBinding(
+                        vodTitle = curDetail.item.vodName,
+                        animeId = anime.animeId,
+                        animeTitle = anime.title,
+                        pickedDanmakuEpNum = ep.episodeNumber,
+                        vodEpisodeName = curEp?.name.orEmpty(),
+                        vodEpisodeIndex = currentEpisodeIndex
+                    )
+                }
+            },
             onPicked = { label, comments ->
                 danmakuLabel = label
                 danmakuComments = comments
@@ -8620,6 +8634,7 @@ fun TvBoxDanmakuSearchDialog(
     initialKeyword: String,
     danmakuMgr: TvBoxDanmakuManager,
     onDismiss: () -> Unit,
+    onEpisodeBound: ((DanmakuAnimeResult, DanmakuEpisodeResult) -> Unit)? = null,
     onPicked: (String, List<DanmakuComment>) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -8721,6 +8736,7 @@ fun TvBoxDanmakuSearchDialog(
                                         val res = runCatching { danmakuMgr.fetchCommentsByEpisodeId(ep.episodeId) }
                                         isBusy = false
                                         if (res.isSuccess) {
+                                            onEpisodeBound?.invoke(selectedAnime!!, ep)
                                             onPicked("${selectedAnime!!.title} · ${ep.episodeTitle}", res.getOrThrow())
                                         } else {
                                             errMsg = res.exceptionOrNull()?.message
@@ -10064,6 +10080,16 @@ private fun TvBoxDownloadedTab(
             initialKeyword = folderName,
             danmakuMgr = danmakuMgr,
             onDismiss = { manualDanmakuTarget = null },
+            onEpisodeBound = { anime, ep ->
+                danmakuMgr.saveSeriesDanmakuBinding(
+                    vodTitle = folderName,
+                    animeId = anime.animeId,
+                    animeTitle = anime.title,
+                    pickedDanmakuEpNum = ep.episodeNumber,
+                    vodEpisodeName = targetItem.episodeTitle.ifBlank { targetItem.fileName },
+                    vodEpisodeIndex = 0
+                )
+            },
             onPicked = { _, comments ->
                 if (comments.isNotEmpty()) {
                     danmakuMgr.saveLocalDanmaku(targetItem.fileName, comments)

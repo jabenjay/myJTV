@@ -1,9 +1,8 @@
 # JTV Android TV 更新日志
 
 ## 本次更新
-- **修复全屏播放时点击暂停 / 继续播放画面闪黑的问题**：
-  - 为 `PlayerView` 配置透明快门背景（`setShutterBackgroundColor(Color.TRANSPARENT)`）与画面帧保留（`setKeepContentOnPlayerReset(true)`），消除状态切换瞬间的黑帧闪烁。
-  - 移除弹幕视图额外强制开启的离屏 FBO 层（`LAYER_TYPE_HARDWARE`），避免与底层 `SurfaceView` 合成穿孔冲突导致暂停/恢复时黑屏闪一下。
-  - 消除 `LaunchedEffect(userPaused)` 中的重复 `doPause()`/`doPlay()` 调用。
-- **Apple TV 外观主题、手机控制台与原生弹幕引擎**：
-  - 含新增「苹果极光」「冰川银雾」主题、胶囊按钮与焦点微光、手机端长按编辑订阅源及原生 `Choreographer` 弹幕引擎。
+- **弹幕分片记忆功能（换集、重启电视后自动沿用选定弹幕剧集）**：
+  - 在「手动搜索弹幕」中为某部影片选择过一次弹幕（如第 19 集选定某个版本的弹幕）后，系统会按影片持久化记住你选定的弹幕剧目（`animeId`）及集数偏差（`epDelta`）。
+  - 无论是连续切换下一集，还是关闭电视重启后再看第 20 集，都会自动优先从你上次选定的那部弹幕剧目中匹配对应的第 20 集（自动过滤预告/花絮、精准对齐集数），不再重新乱跳其他源或集数。
+- **全屏暂停/恢复防闪黑、Apple TV 外观与手机控制台**：
+  - 含 `PlayerView` 透明快门防闪黑、新增「苹果极光」「冰川银雾」主题、手机长按编辑订阅源及原生 `Choreographer` 弹幕引擎。
