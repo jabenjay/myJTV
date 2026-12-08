@@ -13,20 +13,48 @@ object AppCacheCleaner {
     private const val PREFS_NAME = "jools_cache_cleaner"
     private const val KEY_LAST_CLEAN_MS = "last_clean_ms"
     private const val AUTO_CLEAN_INTERVAL_MS = 6L * 60L * 60L * 1000L
-    private const val MAX_CACHE_BYTES = 180L * 1024L * 1024L
-    private const val TARGET_CACHE_BYTES = 80L * 1024L * 1024L
+    private const val MAX_CACHE_BYTES = 120L * 1024L * 1024L
+    private const val TARGET_CACHE_BYTES = 50L * 1024L * 1024L
+    private const val MAX_SPIDER_CACHE_BYTES = 80L * 1024L * 1024L
     private const val SHARE_EXPIRE_MS = 2L * 60L * 60L * 1000L
     private const val TOOL_TEMP_EXPIRE_MS = 2L * 60L * 60L * 1000L
     private const val DL_PART_EXPIRE_MS = 24L * 60L * 60L * 1000L
-    private const val APK_EXPIRE_MS = 30L * 60L * 1000L
+    private const val SPIDER_CACHE_EXPIRE_MS = 7L * 24L * 60L * 60L * 1000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun scheduleAutoCleanup(context: Context) {
         val appCtx = context.applicationContext
         scope.launch {
+            // 每次启动立即清理全部已下载的安装包及残留更新临时文件
+            runCatching { cleanupDownloadedApks(appCtx) }
             runCatching { cleanupIfNeeded(appCtx) }
         }
+    }
+
+    fun cleanupDownloadedApks(context: Context): Long {
+        val appCtx = context.applicationContext
+        var freed = 0L
+        val roots = listOfNotNull(
+            appCtx.cacheDir,
+            appCtx.externalCacheDir,
+            appCtx.filesDir,
+            File(appCtx.cacheDir, "updates"),
+            File(appCtx.filesDir, "updates")
+        )
+        roots.forEach { root ->
+            if (!root.exists()) return@forEach
+            root.listFiles()?.forEach { f ->
+                val lower = f.name.lowercase()
+                if (f.isFile && (lower.endsWith(".apk") || lower.endsWith(".apk.part") || (lower.startsWith("jtv_update_") && lower.endsWith(".tmp")))) {
+                    val len = f.length()
+                    if (runCatching { f.delete() }.getOrDefault(false)) {
+                        freed += len
+                    }
+                }
+            }
+        }
+        return freed
     }
 
     fun cleanupIfNeeded(context: Context) {
@@ -107,11 +135,31 @@ object AppCacheCleaner {
             }
         }
 
-        // 3. 更新包 APK (>30m)
-        listOfNotNull(context.cacheDir, context.externalCacheDir).forEach { root ->
-            root.listFiles()?.forEach { f ->
-                if (f.isFile && f.name.endsWith(".apk", ignoreCase = true) && now - f.lastModified() > APK_EXPIRE_MS) {
-                    runCatching { f.delete() }
+        // 3. 清理全部安装包与临时文件
+        cleanupDownloadedApks(context)
+
+        // 3b. 清理超过 7 天的旧爬虫脚本/JAR缓存（总体积超 80MB 时按最久未使用裁剪）
+        val spiderDirs = listOf("tvbox_spiders", "tvbox_spiders_opt", "tvbox_py_spiders", "tvbox_js_spiders")
+            .map { File(context.codeCacheDir, it) }
+            .filter { it.exists() }
+        var spiderTotal = 0L
+        val spiderFiles = mutableListOf<File>()
+        spiderDirs.forEach { d ->
+            collectFiles(d, spiderFiles)
+        }
+        spiderFiles.forEach { f ->
+            if (now - f.lastModified() > SPIDER_CACHE_EXPIRE_MS) {
+                runCatching { f.delete() }
+            } else {
+                spiderTotal += f.length()
+            }
+        }
+        if (spiderTotal > MAX_SPIDER_CACHE_BYTES) {
+            spiderFiles.filter { it.exists() }.sortedBy { it.lastModified() }.forEach { f ->
+                if (spiderTotal <= MAX_SPIDER_CACHE_BYTES / 2) return@forEach
+                val len = f.length()
+                if (runCatching { f.delete() }.getOrDefault(false)) {
+                    spiderTotal -= len
                 }
             }
         }

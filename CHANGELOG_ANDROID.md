@@ -45,3 +45,6 @@
   - 每次进入影视界面时自动调用 `repo.startOrganizeAllSources()`，在后台并发拉取更新全部订阅源与多仓子源，完成后自动完成一次去重整理并更新本地站点池 `tvbox_merged_sites_v1.json`。
 - **搜片拆分为 HTTP 直连与插件/网盘双并行通道（消除阻塞转圈）**：
   - `TvBoxRepository.searchSitesConcurrently` 改为两条互不阻塞的独立并发通道：HTTP 直连通道（10~16 并发、单站 4.5 秒超时）与插件/网盘通道（独立 6 并发、网盘关键词优先、上限 100 站），彻底避免慢速或超时爬虫占满信号量导致直连站无法出结果的问题。
+- **启动自动清理全部已下载安装包 & 定期清理 TV 缓存垃圾**：
+  - `AppCacheCleaner.scheduleAutoCleanup` 每次启动时立即无条件删除 `cacheDir`、`externalCacheDir`、`filesDir` 下所有残留的 `.apk` / `.apk.part` / `jtv_update_*.tmp` 安装包。
+  - 针对电视盒子存储空间优化缓存水位上限（120MB 触发清理至 50MB），定期自动清理过期临时文件及超过 7 天或超 80MB 的旧爬虫/JAR 缓存。
