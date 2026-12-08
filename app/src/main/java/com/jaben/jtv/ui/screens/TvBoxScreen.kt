@@ -6549,17 +6549,17 @@ fun TvBoxDanmakuOverlay(
                 if (lastFrameNs == 0L) {
                     lastFrameNs = frameNs
                 } else {
-                    val dtMs = ((frameNs - lastFrameNs) / 1_000_000f).coerceIn(0f, 64f)
+                    val dtMs = ((frameNs - lastFrameNs) / 1_000_000f).coerceIn(0f, 120f)
                     lastFrameNs = frameNs
                     val spd = latestSpeed
                     smoothPosMsF = (smoothPosMsF + dtMs * spd).coerceAtLeast(0f)
                     val playerPos = latestPosProvider().toFloat()
                     val drift = playerPos - smoothPosMsF
                     val absDrift = kotlin.math.abs(drift)
-                    if (absDrift > 1200f) {
+                    if (absDrift > 1500f) {
                         smoothPosMsF = playerPos
-                    } else if (absDrift > 220f) {
-                        smoothPosMsF += drift * 0.04f
+                    } else if (absDrift > 650f) {
+                        smoothPosMsF += drift * 0.015f
                     }
                 }
             }
@@ -6592,12 +6592,12 @@ fun TvBoxDanmakuOverlay(
     val maxTracks = if (canvasHeightPx > 0f) ((canvasHeightPx * settings.areaFraction) / lineHeightPx).toInt().coerceAtLeast(1) else 8
     val halfTracks = (maxTracks / 2).coerceAtLeast(1)
 
-    var layoutData by remember { mutableStateOf<Pair<IntArray, FloatArray>>(IntArray(0) to FloatArray(0)) }
+    var layoutData by remember { mutableStateOf(Triple(IntArray(0), FloatArray(0), FloatArray(0))) }
 
-    // 在后台线程异步测量文本宽度并分配轨道，彻底避免加载大量弹幕或调节设置时阻塞主线程
+    // 在后台线程异步测量文本宽度并分配轨道（密集弹幕顺延至 1.8s 内空闲轨道，均匀连续进场）
     LaunchedEffect(comments, fontPx, scrollDuration, maxTracks, settings.preventOverlap, canvasWidthPx) {
         if (comments.isEmpty() || canvasWidthPx <= 0f) {
-            layoutData = IntArray(0) to FloatArray(0)
+            layoutData = Triple(IntArray(0), FloatArray(0), FloatArray(0))
             return@LaunchedEffect
         }
         val computed = withContext(Dispatchers.Default) {
@@ -6607,6 +6607,7 @@ fun TvBoxDanmakuOverlay(
             }
             val tracks = IntArray(comments.size) { -1 }
             val widths = FloatArray(comments.size)
+            val spawnTimes = FloatArray(comments.size) { comments[it].timeSec }
             val trackTailClearT = FloatArray(maxTracks) { Float.NEGATIVE_INFINITY }
             val trackExitT = FloatArray(maxTracks) { Float.NEGATIVE_INFINITY }
             val topFreeAt = FloatArray(halfTracks) { Float.NEGATIVE_INFINITY }
@@ -6647,28 +6648,43 @@ fun TvBoxDanmakuOverlay(
                     }
                     else -> {
                         val v = (canvasWidthPx + tw + 32f) / scrollDuration
-                        val tailClearT = c.timeSec + (tw + 42f) / v
-                        val exitT = c.timeSec + scrollDuration
                         var chosen = -1
+                        var startT = c.timeSec
                         if (settings.preventOverlap) {
                             for (t in 0 until maxTracks) {
-                                if (c.timeSec >= trackTailClearT[t] && exitT >= trackExitT[t]) {
+                                if (c.timeSec >= trackTailClearT[t] && (c.timeSec + scrollDuration) >= trackExitT[t]) {
                                     chosen = t
                                     break
+                                }
+                            }
+                            if (chosen < 0) {
+                                var bestT = -1
+                                var earliestT = Float.POSITIVE_INFINITY
+                                for (t in 0 until maxTracks) {
+                                    val needed = maxOf(trackTailClearT[t], trackExitT[t] - scrollDuration)
+                                    if (needed < earliestT) {
+                                        earliestT = needed
+                                        bestT = t
+                                    }
+                                }
+                                if (bestT >= 0 && earliestT - c.timeSec <= 1.8f) {
+                                    chosen = bestT
+                                    startT = earliestT
                                 }
                             }
                         } else {
                             chosen = i % maxTracks
                         }
                         if (chosen >= 0) {
-                            trackTailClearT[chosen] = tailClearT
-                            trackExitT[chosen] = exitT
+                            trackTailClearT[chosen] = startT + (tw + 42f) / v
+                            trackExitT[chosen] = startT + scrollDuration
                             tracks[i] = chosen
+                            spawnTimes[i] = startT
                         }
                     }
                 }
             }
-            tracks to widths
+            Triple(tracks, widths, spawnTimes)
         }
         layoutData = computed
     }
@@ -6685,7 +6701,7 @@ fun TvBoxDanmakuOverlay(
         onDispose { textBitmapCache.evictAll() }
     }
 
-    // 后台线程提前 2.5 秒预渲染即将入屏的弹幕位图，彻底避免主线程批量 createBitmap 造成掉帧卡顿
+    // 后台线程提前 2.8 秒预渲染即将入屏的弹幕位图，彻底避免主线程批量 createBitmap 造成掉帧卡顿
     LaunchedEffect(comments, layoutData, fontPx, isPlaying, settings.offsetSec) {
         val assignedTracks = layoutData.first
         val widths = layoutData.second
@@ -6753,11 +6769,12 @@ fun TvBoxDanmakuOverlay(
     ) {
         val assignedTracks = layoutData.first
         val widths = layoutData.second
-        if (size.width <= 0f || size.height <= 0f || comments.isEmpty() || assignedTracks.size != comments.size) return@Canvas
+        val spawnTimes = layoutData.third
+        if (size.width <= 0f || size.height <= 0f || comments.isEmpty() || assignedTracks.size != comments.size || spawnTimes.size != comments.size) return@Canvas
         val curSec = smoothPosMsF / 1000f + settings.offsetSec
         val effectiveMaxCount = if (settings.maxCount > 0) settings.maxCount else (maxTracks * 6).coerceIn(48, 120)
 
-        val minT = curSec - maxOf(scrollDuration, fixedDuration)
+        val minT = curSec - maxOf(scrollDuration, fixedDuration) - 2.0f
         var l = 0
         var r = comments.size
         while (l < r) {
@@ -6782,7 +6799,7 @@ fun TvBoxDanmakuOverlay(
             }
             val c = comments[idx]
             val maxAge = if (c.mode == 4 || c.mode == 5) fixedDuration else scrollDuration
-            val age = curSec - c.timeSec
+            val age = curSec - spawnTimes[idx]
             if (age in 0f..maxAge) {
                 activeIndices[writePos++] = idx
             } else {
@@ -6794,17 +6811,24 @@ fun TvBoxDanmakuOverlay(
             activeIndices.removeAt(activeIndices.size - 1)
         }
 
+        val maxSpawnPerFrame = if (settings.maxCount > 0) {
+            (effectiveMaxCount / 8).coerceIn(1, 4)
+        } else {
+            (maxTracks).coerceIn(2, 8)
+        }
         if (endIdx >= l) {
             var i = endIdx
-            while (i >= l && activeIndices.size < effectiveMaxCount) {
+            var spawnedThisFrame = 0
+            while (i >= l && activeIndices.size < effectiveMaxCount && spawnedThisFrame < maxSpawnPerFrame) {
                 if (assignedTracks[i] >= 0 && !activeSet.contains(i)) {
                     val c = comments[i]
                     val isFixed = (c.mode == 4 || c.mode == 5)
-                    val entryWindow = if (isFixed) 0.5f else 0.10f
-                    val age = curSec - c.timeSec
+                    val entryWindow = if (isFixed) 0.5f else 0.16f
+                    val age = curSec - spawnTimes[i]
                     if (age in 0f..entryWindow) {
                         activeSet.add(i)
                         activeIndices.add(i)
+                        spawnedThisFrame++
                     }
                 }
                 i--
@@ -6823,7 +6847,7 @@ fun TvBoxDanmakuOverlay(
             val idx = activeIndices[k]
             val track = assignedTracks[idx]
             val c = comments[idx]
-            val age = curSec - c.timeSec
+            val age = curSec - spawnTimes[idx]
             val tw = widths[idx]
             var cachedBmp = textBitmapCache.get(idx)
             if (cachedBmp == null && createdThisFrame < 2 && tw > 0f && tw < 2000f) {

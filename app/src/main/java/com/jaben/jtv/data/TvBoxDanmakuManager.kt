@@ -422,10 +422,11 @@ class TvBoxDanmakuManager(context: Context) {
                         val aTitle = m.optString("animeTitle").orEmpty()
                         val eTitle = m.optString("episodeTitle").orEmpty()
                         val mEp = extractEpisodeNumber(eTitle)
+                        if (mEp != null && mEp != epNum) continue
                         val epScore = when {
                             mEp != null && mEp == epNum -> 1500
-                            mEp != null && mEp != epNum -> -2200
-                            else -> 200
+                            epNum == 1 -> 100
+                            else -> -1200
                         }
                         val score = scoreTitleAndSeason(cleanOriginal, targetSeason, aTitle) + epScore
                         val label = buildString {
@@ -449,9 +450,15 @@ class TvBoxDanmakuManager(context: Context) {
                     if (titleScore < -1000) return@async null
                     val eps = runCatching { getEpisodes(anime.animeId) }.getOrDefault(emptyList())
                     if (eps.isEmpty()) return@async null
-                    val exactEp = eps.firstOrNull { it.episodeNumber == epNum }
-                        ?: eps.firstOrNull { extractEpisodeNumber(it.episodeTitle) == epNum }
-                    val idxEp = if (exactEp == null && epNum in 1..eps.size) eps.getOrNull(epNum - 1) else null
+                    val wantExtra = listOf("预告", "花絮", "特辑", "先导", "彩蛋", "pv", "sp", "番外")
+                        .any { episodeName.lowercase(Locale.ROOT).contains(it) }
+                    val regularEps = if (wantExtra) eps else eps.filter { epItem ->
+                        val low = epItem.episodeTitle.lowercase(Locale.ROOT)
+                        listOf("预告", "花絮", "特辑", "先导", "彩蛋", "pv", "sp").none { low.contains(it) }
+                    }.ifEmpty { eps }
+                    val exactEp = regularEps.firstOrNull { extractEpisodeNumber(it.episodeTitle) == epNum }
+                        ?: regularEps.firstOrNull { it.episodeNumber == epNum }
+                    val idxEp = if (exactEp == null && epNum in 1..regularEps.size) regularEps.getOrNull(epNum - 1) else null
                     val targetEp = exactEp ?: idxEp ?: return@async null
                     if (targetEp.episodeId.isBlank() || targetEp.episodeId == "0") return@async null
                     val epScore = if (exactEp != null) 1500 else 700
@@ -526,7 +533,10 @@ class TvBoxDanmakuManager(context: Context) {
                 val item = arr.optJSONObject(i) ?: continue
                 val epId = item.opt("episodeId")?.toString().orEmpty()
                 val epTitle = item.optString("episodeTitle").ifBlank { "第${i + 1}集" }
-                val epNum = item.optInt("episodeNumber", i + 1)
+                val rawEpNum = item.opt("episodeNumber")?.toString()?.trim().orEmpty()
+                val epNum = rawEpNum.toIntOrNull()?.takeIf { it > 0 }
+                    ?: extractEpisodeNumber(epTitle)
+                    ?: (i + 1)
                 if (epId.isNotBlank()) {
                     add(DanmakuEpisodeResult(episodeId = epId, episodeTitle = epTitle, episodeNumber = epNum))
                 }
