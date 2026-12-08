@@ -3541,12 +3541,13 @@ fun TvBoxScreen(
                         Modifier.drawBehind {
                             val orbCenter = smoothLightCenter
                             val orbRadius = (size.maxDimension * 0.42f).coerceAtLeast(360f)
-                            val primaryOrb = if (TvIsDarkTheme) {
+                            val isDarkThemeNow = com.jaben.jtv.ui.components.TvIsDarkTheme
+                            val primaryOrb = if (isDarkThemeNow) {
                                 Color.White.copy(alpha = 0.10f)
                             } else {
                                 Color.White.copy(alpha = 0.75f)
                             }
-                            val secondaryOrb = if (TvIsDarkTheme) {
+                            val secondaryOrb = if (isDarkThemeNow) {
                                 Color(0xFF94A3B8).copy(alpha = 0.07f)
                             } else {
                                 Color(0xFFCBD5E1).copy(alpha = 0.36f)
