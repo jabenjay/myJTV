@@ -1183,7 +1183,7 @@ fun TvBoxScreen(
     var showDanmakuStyleDialog by remember { mutableStateOf(false) }
     var wasPlayingBeforeDanmakuModal by remember { mutableStateOf(false) }
 
-    val anyDanmakuModalOpen = showDanmakuSearchDialog || showDanmakuStyleDialog || showDownloadsDialog || showEpisodeDownloadDialog
+    val anyDanmakuModalOpen = showDanmakuSearchDialog || showDanmakuStyleDialog || showSkipSettingsDialog || showDownloadsDialog || showEpisodeDownloadDialog
     LaunchedEffect(anyDanmakuModalOpen) {
         if (anyDanmakuModalOpen) {
             if (selectedDetail != null && !wasPlayingBeforeDanmakuModal) {
@@ -2719,7 +2719,8 @@ fun TvBoxScreen(
 
     LaunchedEffect(
         activeSite, selectedDetail, currentLineIndex, currentEpisodeIndex,
-        subscriptions, activeSubId, parsedConfig, activeRepoEntry, playerPrefs
+        subscriptions, activeSubId, parsedConfig, activeRepoEntry, playerPrefs,
+        watchHistory, tvSearchHistory, danmakuSettings
     ) {
         LanPushServer.currentStatusSite = activeSite?.name ?: "未配置"
         LanPushServer.currentSubscriptions = subscriptions
@@ -2729,6 +2730,10 @@ fun TvBoxScreen(
         LanPushServer.currentSites = parsedConfig?.sites.orEmpty()
         LanPushServer.currentActiveSiteKey = activeSite?.key.orEmpty()
         LanPushServer.currentPlayerPrefs = playerPrefs
+        LanPushServer.currentWatchHistory = watchHistory
+        LanPushServer.currentSearchHistory = tvSearchHistory
+        LanPushServer.currentDanmakuOffsetSec = danmakuSettings.offsetSec
+        LanPushServer.currentDanmakuEnabled = danmakuSettings.enabled
         val d = selectedDetail
         LanPushServer.currentPlayingTitle = if (d != null) {
             val ep = d.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()
@@ -2766,8 +2771,7 @@ fun TvBoxScreen(
                         loadSubscription(added, preferFirstSite = true)
                         Toast.makeText(context, "已接收「$subName」并加载", Toast.LENGTH_SHORT).show()
                     } else {
-                        showSettingsDialog = true
-                        Toast.makeText(context, "已添加「$subName」", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "已静默添加「$subName」", Toast.LENGTH_SHORT).show()
                     }
                 }
                 is LanPushEvent.DanmakuKeyword -> {
@@ -2775,7 +2779,8 @@ fun TvBoxScreen(
                     scope.launch {
                         isLoadingDanmaku = true
                         val res = runCatching {
-                            danmakuMgr.autoFetchDanmaku(ev.keyword, "", currentEpisodeIndex)
+                            val curEpName = selectedDetail?.playLines?.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()
+                            danmakuMgr.autoFetchDanmaku(ev.keyword, curEpName, currentEpisodeIndex)
                         }.getOrNull()
                         if (res != null && res.second.isNotEmpty()) {
                             danmakuComments = res.second
@@ -2844,7 +2849,40 @@ fun TvBoxScreen(
                         "toggle_danmaku" -> {
                             val updated = danmakuSettings.copy(enabled = !danmakuSettings.enabled)
                             danmakuSettings = updated
-                            danmakuMgr.saveSettings(updated)
+                            danmakuMgr.saveSettings(updated.copy(offsetSec = 0f))
+                        }
+                        "seek_back_30" -> {
+                            val target = (activeExoPlayer.currentPosition - 30_000L).coerceAtLeast(0L)
+                            activeExoPlayer.seekTo(target)
+                        }
+                        "vol_up" -> {
+                            val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+                            am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_RAISE, android.media.AudioManager.FLAG_SHOW_UI)
+                        }
+                        "vol_down" -> {
+                            val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+                            am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_LOWER, android.media.AudioManager.FLAG_SHOW_UI)
+                        }
+                        "mute" -> {
+                            val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                                val nextDir = if (am.isStreamMute(android.media.AudioManager.STREAM_MUSIC)) android.media.AudioManager.ADJUST_UNMUTE else android.media.AudioManager.ADJUST_MUTE
+                                am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, nextDir, android.media.AudioManager.FLAG_SHOW_UI)
+                            }
+                        }
+                        "exit_player" -> {
+                            if (isFullscreen) isFullscreen = false
+                            if (selectedDetail != null) exitDetailPlayer()
+                        }
+                        "organize_sources" -> {
+                            repo.startOrganizeAllSources()
+                            Toast.makeText(context, "已开始后台整理全部影视源", Toast.LENGTH_SHORT).show()
+                        }
+                        "clear_cache" -> {
+                            scope.launch {
+                                val freed = com.jaben.jtv.data.AppCacheCleaner.clearAllCache(context)
+                                Toast.makeText(context, "已清理缓存 ${freed / (1024 * 1024)}MB", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 }
@@ -2887,6 +2925,69 @@ fun TvBoxScreen(
                     playerPrefs = updated
                     TvBoxPlayerPreferences.saveForShow(context, selectedDetail?.item?.vodName.orEmpty(), updated)
                     Toast.makeText(context, "已同步手机端播放设置", Toast.LENGTH_SHORT).show()
+                }
+                is LanPushEvent.EditSubscription -> {
+                    repo.updateSubscription(ev.id, ev.name, ev.url)
+                    subscriptions = repo.getSubscriptions()
+                    LanPushServer.currentSubscriptions = subscriptions
+                    val updatedSub = subscriptions.firstOrNull { it.id == ev.id }
+                    if (updatedSub != null && ev.id == activeSubId) {
+                        loadSubscription(updatedSub, preferFirstSite = true)
+                    }
+                    Toast.makeText(context, "已更新订阅源：${ev.name.ifBlank { updatedSub?.name.orEmpty() }}", Toast.LENGTH_SHORT).show()
+                }
+                is LanPushEvent.DeleteSubscription -> {
+                    repo.deleteSubscription(ev.id)
+                    subscriptions = repo.getSubscriptions()
+                    LanPushServer.currentSubscriptions = subscriptions
+                    if (activeSubId == ev.id) {
+                        val fallbackSub = subscriptions.firstOrNull()
+                        if (fallbackSub != null) {
+                            activeSubId = fallbackSub.id
+                            activeRepoEntry = null
+                            loadSubscription(fallbackSub, preferFirstSite = true)
+                        }
+                    }
+                    Toast.makeText(context, "已删除订阅源", Toast.LENGTH_SHORT).show()
+                }
+                is LanPushEvent.UpdateDanmakuOffset -> {
+                    val nextOffset = if (ev.isDelta) {
+                        (danmakuSettings.offsetSec + ev.offsetSec).coerceIn(-210f, 210f)
+                    } else {
+                        ev.offsetSec.coerceIn(-210f, 210f)
+                    }
+                    val updated = danmakuSettings.copy(offsetSec = nextOffset)
+                    danmakuSettings = updated
+                    val curTitle = selectedDetail?.item?.vodName.orEmpty()
+                    if (curTitle.isNotBlank()) {
+                        danmakuMgr.saveSeriesOffsetSec(curTitle, nextOffset)
+                    }
+                    Toast.makeText(context, "弹幕偏移已调至 ${if (nextOffset > 0f) "+" else ""}${nextOffset.toInt()}s", Toast.LENGTH_SHORT).show()
+                }
+                is LanPushEvent.ResumeWatchHistory -> {
+                    isSearchPage = false
+                    isFullscreen = true
+                    openVodItem(
+                        VodItem(
+                            vodId = ev.vodId,
+                            vodName = ev.vodName,
+                            vodPic = "",
+                            vodRemarks = "",
+                            vodYear = "",
+                            vodArea = "",
+                            vodActor = "",
+                            vodDirector = "",
+                            vodContent = "",
+                            typeName = "",
+                            siteKey = ev.siteKey,
+                            siteName = "",
+                            siteApi = ev.siteApi
+                        ),
+                        resumeLine = 0,
+                        resumeEp = ev.episodeIndex,
+                        resumePosMs = ev.positionMs
+                    )
+                    Toast.makeText(context, "正在续播：${ev.vodName}", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -6536,6 +6637,237 @@ private fun TvBoxSlimSeekBar(
     }
 }
 
+private class TvDanmakuRenderView(context: android.content.Context) : android.view.View(context), android.view.Choreographer.FrameCallback {
+    var comments: List<DanmakuComment> = emptyList()
+    var assignedTracks: IntArray = IntArray(0)
+    var widths: FloatArray = FloatArray(0)
+    var spawnTimes: FloatArray = FloatArray(0)
+    var settings: DanmakuSettings = DanmakuSettings()
+    var positionProvider: () -> Long = { 0L }
+    var isPlaying: Boolean = true
+    var playbackSpeed: Float = 1.0f
+    var fontPx: Float = 40f
+    var lineHeightPx: Float = 56f
+    var scrollDuration: Float = 7.0f
+    var fixedDuration: Float = 4.0f
+    var maxTracks: Int = 8
+    var padPx: Int = 4
+    var bmpHeightPx: Int = 48
+    var textBaseY: Float = 36f
+    var textBitmapCache: android.util.LruCache<Int, Bitmap>? = null
+    var onSizeUpdated: ((Float, Float) -> Unit)? = null
+
+    private val bitmapPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+    private val fillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+        style = android.graphics.Paint.Style.FILL
+    }
+    private val strokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+        style = android.graphics.Paint.Style.STROKE
+        strokeJoin = android.graphics.Paint.Join.ROUND
+    }
+    private val activeIndices = ArrayList<Int>(128)
+    private val activeSet = HashSet<Int>(128)
+
+    @Volatile
+    var smoothPosMsD: Double = 0.0
+    private var lastFrameNs: Long = 0L
+    private var frameLoopActive: Boolean = false
+
+    fun syncClockNow() {
+        smoothPosMsD = positionProvider().toDouble().coerceAtLeast(0.0)
+        lastFrameNs = 0L
+        invalidate()
+    }
+
+    fun updateLoopState() {
+        val shouldRun = isAttachedToWindow && (isPlaying || playbackSpeed < 0f)
+        if (shouldRun && !frameLoopActive) {
+            frameLoopActive = true
+            lastFrameNs = 0L
+            smoothPosMsD = positionProvider().toDouble().coerceAtLeast(0.0)
+            android.view.Choreographer.getInstance().postFrameCallback(this)
+        } else if (!shouldRun && frameLoopActive) {
+            frameLoopActive = false
+            android.view.Choreographer.getInstance().removeFrameCallback(this)
+            smoothPosMsD = positionProvider().toDouble().coerceAtLeast(0.0)
+            invalidate()
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        updateLoopState()
+    }
+
+    override fun onDetachedFromWindow() {
+        frameLoopActive = false
+        android.view.Choreographer.getInstance().removeFrameCallback(this)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        onSizeUpdated?.invoke(w.toFloat(), h.toFloat())
+    }
+
+    override fun doFrame(frameTimeNanos: Long) {
+        if (!frameLoopActive) return
+        if (lastFrameNs == 0L) {
+            lastFrameNs = frameTimeNanos
+        } else {
+            val dtMs = ((frameTimeNanos - lastFrameNs) / 1_000_000.0).coerceIn(0.0, 120.0)
+            lastFrameNs = frameTimeNanos
+            var nextPos = (smoothPosMsD + dtMs * playbackSpeed).coerceAtLeast(0.0)
+            val playerPos = positionProvider().toDouble()
+            val drift = playerPos - nextPos
+            val absDrift = kotlin.math.abs(drift)
+            if (absDrift > 1500.0) {
+                nextPos = playerPos
+            } else if (absDrift > 650.0) {
+                nextPos += drift * 0.015
+            }
+            smoothPosMsD = nextPos
+        }
+        if (comments.isNotEmpty() && assignedTracks.size == comments.size) {
+            invalidate()
+        }
+        android.view.Choreographer.getInstance().postFrameCallback(this)
+    }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f || comments.isEmpty() || assignedTracks.size != comments.size || spawnTimes.size != comments.size) return
+
+        val curSec = (smoothPosMsD / 1000.0).toFloat() + settings.offsetSec
+        val effectiveMaxCount = if (settings.maxCount > 0) settings.maxCount else (maxTracks * 6).coerceIn(48, 120)
+
+        val minT = curSec - maxOf(scrollDuration, fixedDuration) - 2.0f
+        var l = 0
+        var r = comments.size
+        while (l < r) {
+            val m = (l + r) ushr 1
+            if (comments[m].timeSec < minT) l = m + 1 else r = m
+        }
+
+        var hiL = l
+        var hiR = comments.size
+        while (hiL < hiR) {
+            val m = (hiL + hiR) ushr 1
+            if (comments[m].timeSec <= curSec + 0.1f) hiL = m + 1 else hiR = m
+        }
+        val endIdx = hiL - 1
+
+        var writePos = 0
+        for (k in 0 until activeIndices.size) {
+            val idx = activeIndices[k]
+            if (idx !in comments.indices || assignedTracks[idx] < 0) {
+                activeSet.remove(idx)
+                continue
+            }
+            val c = comments[idx]
+            val maxAge = if (c.mode == 4 || c.mode == 5) fixedDuration else scrollDuration
+            val age = curSec - spawnTimes[idx]
+            if (age in 0f..maxAge) {
+                activeIndices[writePos++] = idx
+            } else {
+                activeSet.remove(idx)
+                textBitmapCache?.remove(idx)
+            }
+        }
+        while (activeIndices.size > writePos) {
+            activeIndices.removeAt(activeIndices.size - 1)
+        }
+
+        val maxSpawnPerFrame = if (settings.maxCount > 0) {
+            (effectiveMaxCount / 8).coerceIn(1, 4)
+        } else {
+            maxTracks.coerceIn(2, 8)
+        }
+        if (endIdx >= l) {
+            var i = endIdx
+            var spawnedThisFrame = 0
+            while (i >= l && activeIndices.size < effectiveMaxCount && spawnedThisFrame < maxSpawnPerFrame) {
+                if (assignedTracks[i] >= 0 && !activeSet.contains(i)) {
+                    val c = comments[i]
+                    val isFixed = (c.mode == 4 || c.mode == 5)
+                    val entryWindow = if (isFixed) 0.5f else 0.16f
+                    val age = curSec - spawnTimes[i]
+                    if (age in 0f..entryWindow) {
+                        activeSet.add(i)
+                        activeIndices.add(i)
+                        spawnedThisFrame++
+                    }
+                }
+                i--
+            }
+        }
+
+        if (activeIndices.isEmpty()) return
+
+        val alphaInt = (255 * settings.opacity).toInt().coerceIn(0, 255)
+        val strokeAlpha = (210 * settings.opacity).toInt().coerceIn(0, 255)
+        bitmapPaint.alpha = alphaInt
+        fillPaint.textSize = fontPx
+        strokePaint.textSize = fontPx
+        strokePaint.strokeWidth = (fontPx * 0.11f).coerceIn(2.2f, 4.2f)
+
+        val totalSpan = w + 32f
+        val cache = textBitmapCache
+        var createdThisFrame = 0
+        for (k in 0 until activeIndices.size) {
+            val idx = activeIndices[k]
+            val track = assignedTracks[idx]
+            val c = comments[idx]
+            val age = curSec - spawnTimes[idx]
+            val tw = widths[idx]
+            var cachedBmp = cache?.get(idx)
+            if (cachedBmp == null && cache != null && createdThisFrame < 2 && tw > 0f && tw < 2000f) {
+                createdThisFrame++
+                val bw = (tw + padPx * 2f).toInt().coerceIn(8, 2048)
+                cachedBmp = runCatching {
+                    Bitmap.createBitmap(bw, bmpHeightPx, Bitmap.Config.ARGB_8888).also { bmp ->
+                        val cnv = android.graphics.Canvas(bmp)
+                        strokePaint.color = 0xD2000000.toInt()
+                        fillPaint.color = (c.colorInt and 0x00FFFFFF) or (0xFF shl 24)
+                        cnv.drawText(c.text, padPx.toFloat(), textBaseY, strokePaint)
+                        cnv.drawText(c.text, padPx.toFloat(), textBaseY, fillPaint)
+                    }
+                }.getOrNull()
+                if (cachedBmp != null) {
+                    cache.put(idx, cachedBmp)
+                }
+            }
+            val x = when (c.mode) {
+                4, 5 -> (w - tw) * 0.5f
+                else -> {
+                    val progress = (age / scrollDuration).coerceIn(0f, 1f)
+                    w - progress * (totalSpan + tw)
+                }
+            }
+            if (cachedBmp != null) {
+                val topY = when (c.mode) {
+                    4 -> h - track * lineHeightPx - bmpHeightPx - 4f
+                    else -> track * lineHeightPx + 4f
+                }
+                canvas.drawBitmap(cachedBmp, x - padPx, topY, bitmapPaint)
+            } else {
+                strokePaint.color = strokeAlpha shl 24
+                fillPaint.color = (c.colorInt and 0x00FFFFFF) or (alphaInt shl 24)
+                val y = when (c.mode) {
+                    4 -> h - track * lineHeightPx - 16f
+                    else -> track * lineHeightPx + fontPx + 8f
+                }
+                canvas.drawText(c.text, x, y, strokePaint)
+                canvas.drawText(c.text, x, y, fillPaint)
+            }
+        }
+    }
+}
+
 @Composable
 fun TvBoxDanmakuOverlay(
     comments: List<DanmakuComment>,
@@ -6545,56 +6877,17 @@ fun TvBoxDanmakuOverlay(
     isPlaying: Boolean = true,
     playbackSpeed: Float = 1.0f
 ) {
+    val context = LocalContext.current
     val density = LocalDensity.current
     val latestPosProvider by rememberUpdatedState(positionProvider)
-    val latestSpeed by rememberUpdatedState(playbackSpeed)
-    var smoothPosMsF by remember { mutableFloatStateOf(positionProvider().toFloat()) }
-
-    LaunchedEffect(isPlaying, playbackSpeed < 0f) {
-        if (!isPlaying && playbackSpeed >= 0f) {
-            smoothPosMsF = latestPosProvider().toFloat()
-            return@LaunchedEffect
-        }
-        var lastFrameNs = 0L
-        smoothPosMsF = latestPosProvider().toFloat()
-        while (isPlaying || latestSpeed < 0f) {
-            androidx.compose.runtime.withFrameNanos { frameNs ->
-                if (lastFrameNs == 0L) {
-                    lastFrameNs = frameNs
-                } else {
-                    val dtMs = ((frameNs - lastFrameNs) / 1_000_000f).coerceIn(0f, 120f)
-                    lastFrameNs = frameNs
-                    val spd = latestSpeed
-                    smoothPosMsF = (smoothPosMsF + dtMs * spd).coerceAtLeast(0f)
-                    val playerPos = latestPosProvider().toFloat()
-                    val drift = playerPos - smoothPosMsF
-                    val absDrift = kotlin.math.abs(drift)
-                    if (absDrift > 1500f) {
-                        smoothPosMsF = playerPos
-                    } else if (absDrift > 650f) {
-                        smoothPosMsF += drift * 0.015f
-                    }
-                }
-            }
-        }
-    }
 
     val fontPx = with(density) { settings.fontSizeSp.sp.toPx() }
     val lineHeightPx = with(density) { (settings.fontSizeSp + 8f).sp.toPx() }
-    val fillPaint = remember(fontPx) {
+    val fillPaintForMetrics = remember(fontPx) {
         android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             textSize = fontPx
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             style = android.graphics.Paint.Style.FILL
-        }
-    }
-    val strokePaint = remember(fontPx) {
-        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = fontPx
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            style = android.graphics.Paint.Style.STROKE
-            strokeWidth = (fontPx * 0.11f).coerceIn(2.2f, 4.2f)
-            strokeJoin = android.graphics.Paint.Join.ROUND
         }
     }
     var canvasWidthPx by remember { mutableFloatStateOf(0f) }
@@ -6607,7 +6900,6 @@ fun TvBoxDanmakuOverlay(
 
     var layoutData by remember { mutableStateOf(Triple(IntArray(0), FloatArray(0), FloatArray(0))) }
 
-    // 在后台线程异步测量文本宽度并分配轨道（密集弹幕顺延至 1.8s 内空闲轨道，均匀连续进场）
     LaunchedEffect(comments, fontPx, scrollDuration, maxTracks, settings.preventOverlap, canvasWidthPx) {
         if (comments.isEmpty() || canvasWidthPx <= 0f) {
             layoutData = Triple(IntArray(0), FloatArray(0), FloatArray(0))
@@ -6702,19 +6994,26 @@ fun TvBoxDanmakuOverlay(
         layoutData = computed
     }
 
-    val activeIndices = remember(comments) { ArrayList<Int>(128) }
-    val activeSet = remember(comments) { HashSet<Int>(128) }
     val textBitmapCache = remember(comments, fontPx) { android.util.LruCache<Int, Bitmap>(128) }
-    val bitmapPaint = remember { android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG) }
-    val fontMetrics = remember(fontPx) { fillPaint.fontMetrics }
-    val padPx = (strokePaint.strokeWidth + 2f).toInt().coerceAtLeast(3)
+    val fontMetrics = remember(fontPx) { fillPaintForMetrics.fontMetrics }
+    val strokeW = (fontPx * 0.11f).coerceIn(2.2f, 4.2f)
+    val padPx = (strokeW + 2f).toInt().coerceAtLeast(3)
     val bmpHeightPx = (fontMetrics.descent - fontMetrics.ascent + padPx * 2f).toInt().coerceAtLeast(8)
     val textBaseY = padPx - fontMetrics.ascent
     DisposableEffect(comments, fontPx) {
         onDispose { textBitmapCache.evictAll() }
     }
 
-    // 后台线程提前 2.8 秒预渲染即将入屏的弹幕位图，彻底避免主线程批量 createBitmap 造成掉帧卡顿
+    val renderView = remember {
+        TvDanmakuRenderView(context).apply {
+            setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+            onSizeUpdated = { w, h ->
+                canvasWidthPx = w
+                canvasHeightPx = h
+            }
+        }
+    }
+
     LaunchedEffect(comments, layoutData, fontPx, isPlaying, settings.offsetSec) {
         val assignedTracks = layoutData.first
         val widths = layoutData.second
@@ -6729,12 +7028,12 @@ fun TvBoxDanmakuOverlay(
                 textSize = fontPx
                 typeface = android.graphics.Typeface.DEFAULT_BOLD
                 style = android.graphics.Paint.Style.STROKE
-                strokeWidth = (fontPx * 0.11f).coerceIn(2.2f, 4.2f)
+                strokeWidth = strokeW
                 strokeJoin = android.graphics.Paint.Join.ROUND
                 color = 0xD2000000.toInt()
             }
             while (true) {
-                val curSec = smoothPosMsF / 1000f + settings.offsetSec
+                val curSec = (renderView.smoothPosMsD / 1000.0).toFloat() + settings.offsetSec
                 val winStart = curSec - 0.5f
                 val winEnd = curSec + 2.8f
                 var l = 0
@@ -6772,138 +7071,30 @@ fun TvBoxDanmakuOverlay(
         }
     }
 
-    Canvas(
-        modifier = modifier
-            .clipToBounds()
-            .onSizeChanged { sz ->
-                canvasWidthPx = sz.width.toFloat()
-                canvasHeightPx = sz.height.toFloat()
-            }
-    ) {
-        val assignedTracks = layoutData.first
-        val widths = layoutData.second
-        val spawnTimes = layoutData.third
-        if (size.width <= 0f || size.height <= 0f || comments.isEmpty() || assignedTracks.size != comments.size || spawnTimes.size != comments.size) return@Canvas
-        val curSec = smoothPosMsF / 1000f + settings.offsetSec
-        val effectiveMaxCount = if (settings.maxCount > 0) settings.maxCount else (maxTracks * 6).coerceIn(48, 120)
-
-        val minT = curSec - maxOf(scrollDuration, fixedDuration) - 2.0f
-        var l = 0
-        var r = comments.size
-        while (l < r) {
-            val m = (l + r) ushr 1
-            if (comments[m].timeSec < minT) l = m + 1 else r = m
-        }
-
-        var hiL = l
-        var hiR = comments.size
-        while (hiL < hiR) {
-            val m = (hiL + hiR) ushr 1
-            if (comments[m].timeSec <= curSec + 0.1f) hiL = m + 1 else hiR = m
-        }
-        val endIdx = hiL - 1
-
-        var writePos = 0
-        for (k in 0 until activeIndices.size) {
-            val idx = activeIndices[k]
-            if (idx !in comments.indices || assignedTracks[idx] < 0) {
-                activeSet.remove(idx)
-                continue
-            }
-            val c = comments[idx]
-            val maxAge = if (c.mode == 4 || c.mode == 5) fixedDuration else scrollDuration
-            val age = curSec - spawnTimes[idx]
-            if (age in 0f..maxAge) {
-                activeIndices[writePos++] = idx
-            } else {
-                activeSet.remove(idx)
-                textBitmapCache.remove(idx)
-            }
-        }
-        while (activeIndices.size > writePos) {
-            activeIndices.removeAt(activeIndices.size - 1)
-        }
-
-        val maxSpawnPerFrame = if (settings.maxCount > 0) {
-            (effectiveMaxCount / 8).coerceIn(1, 4)
-        } else {
-            (maxTracks).coerceIn(2, 8)
-        }
-        if (endIdx >= l) {
-            var i = endIdx
-            var spawnedThisFrame = 0
-            while (i >= l && activeIndices.size < effectiveMaxCount && spawnedThisFrame < maxSpawnPerFrame) {
-                if (assignedTracks[i] >= 0 && !activeSet.contains(i)) {
-                    val c = comments[i]
-                    val isFixed = (c.mode == 4 || c.mode == 5)
-                    val entryWindow = if (isFixed) 0.5f else 0.16f
-                    val age = curSec - spawnTimes[i]
-                    if (age in 0f..entryWindow) {
-                        activeSet.add(i)
-                        activeIndices.add(i)
-                        spawnedThisFrame++
-                    }
-                }
-                i--
-            }
-        }
-
-        if (activeIndices.isEmpty()) return@Canvas
-
-        val nativeCanvas = drawContext.canvas.nativeCanvas
-        val alphaInt = (255 * settings.opacity).toInt().coerceIn(0, 255)
-        val strokeAlpha = (210 * settings.opacity).toInt().coerceIn(0, 255)
-        bitmapPaint.alpha = alphaInt
-        val totalSpan = size.width + 32f
-        var createdThisFrame = 0
-        for (k in 0 until activeIndices.size) {
-            val idx = activeIndices[k]
-            val track = assignedTracks[idx]
-            val c = comments[idx]
-            val age = curSec - spawnTimes[idx]
-            val tw = widths[idx]
-            var cachedBmp = textBitmapCache.get(idx)
-            if (cachedBmp == null && createdThisFrame < 2 && tw > 0f && tw < 2000f) {
-                createdThisFrame++
-                val bw = (tw + padPx * 2f).toInt().coerceIn(8, 2048)
-                cachedBmp = runCatching {
-                    Bitmap.createBitmap(bw, bmpHeightPx, Bitmap.Config.ARGB_8888).also { bmp ->
-                        val cnv = android.graphics.Canvas(bmp)
-                        strokePaint.color = 0xD2000000.toInt()
-                        fillPaint.color = (c.colorInt and 0x00FFFFFF) or (0xFF shl 24)
-                        cnv.drawText(c.text, padPx.toFloat(), textBaseY, strokePaint)
-                        cnv.drawText(c.text, padPx.toFloat(), textBaseY, fillPaint)
-                    }
-                }.getOrNull()
-                if (cachedBmp != null) {
-                    textBitmapCache.put(idx, cachedBmp)
-                }
-            }
-            val x = when (c.mode) {
-                4, 5 -> (size.width - tw) * 0.5f
-                else -> {
-                    val progress = (age / scrollDuration).coerceIn(0f, 1f)
-                    size.width - progress * (totalSpan + tw)
-                }
-            }
-            if (cachedBmp != null) {
-                val topY = when (c.mode) {
-                    4 -> size.height - track * lineHeightPx - bmpHeightPx - 4f
-                    else -> track * lineHeightPx + 4f
-                }
-                nativeCanvas.drawBitmap(cachedBmp, x - padPx, topY, bitmapPaint)
-            } else {
-                strokePaint.color = strokeAlpha shl 24
-                fillPaint.color = (c.colorInt and 0x00FFFFFF) or (alphaInt shl 24)
-                val y = when (c.mode) {
-                    4 -> size.height - track * lineHeightPx - 16f
-                    else -> track * lineHeightPx + fontPx + 8f
-                }
-                nativeCanvas.drawText(c.text, x, y, strokePaint)
-                nativeCanvas.drawText(c.text, x, y, fillPaint)
-            }
-        }
-    }
+    androidx.compose.ui.viewinterop.AndroidView(
+        factory = { renderView },
+        update = { view ->
+            view.comments = comments
+            view.assignedTracks = layoutData.first
+            view.widths = layoutData.second
+            view.spawnTimes = layoutData.third
+            view.settings = settings
+            view.positionProvider = { latestPosProvider() }
+            view.isPlaying = isPlaying
+            view.playbackSpeed = playbackSpeed
+            view.fontPx = fontPx
+            view.lineHeightPx = lineHeightPx
+            view.scrollDuration = scrollDuration
+            view.fixedDuration = fixedDuration
+            view.maxTracks = maxTracks
+            view.padPx = padPx
+            view.bmpHeightPx = bmpHeightPx
+            view.textBaseY = textBaseY
+            view.textBitmapCache = textBitmapCache
+            view.updateLoopState()
+        },
+        modifier = modifier.clipToBounds()
+    )
 }
 
 @Composable

@@ -36,6 +36,17 @@ sealed interface LanPushEvent {
         val autoPlayNext: Boolean,
         val preferSoftwareDecoder: Boolean
     ) : LanPushEvent
+    data class EditSubscription(val id: String, val name: String, val url: String) : LanPushEvent
+    data class DeleteSubscription(val id: String) : LanPushEvent
+    data class UpdateDanmakuOffset(val offsetSec: Float, val isDelta: Boolean = false) : LanPushEvent
+    data class ResumeWatchHistory(
+        val vodId: String,
+        val siteKey: String,
+        val siteApi: String,
+        val vodName: String,
+        val episodeIndex: Int,
+        val positionMs: Long
+    ) : LanPushEvent
 }
 
 /**
@@ -91,6 +102,18 @@ object LanPushServer {
 
     @Volatile
     var currentPlayerPrefs: TvPlayerPrefsState = TvPlayerPrefsState()
+
+    @Volatile
+    var currentWatchHistory: List<WatchHistoryItem> = emptyList()
+
+    @Volatile
+    var currentSearchHistory: List<String> = emptyList()
+
+    @Volatile
+    var currentDanmakuOffsetSec: Float = 0f
+
+    @Volatile
+    var currentDanmakuEnabled: Boolean = true
 
     fun start(context: Context? = null) {
         if (running) {
@@ -201,6 +224,8 @@ object LanPushServer {
                         put("skipOutroSec", prefs.skipOutroSec)
                         put("autoPlayNext", prefs.autoPlayNext)
                         put("preferSoftwareDecoder", prefs.preferSoftwareDecoder)
+                        put("danmakuOffsetSec", currentDanmakuOffsetSec.toDouble())
+                        put("danmakuEnabled", currentDanmakuEnabled)
                     }.toString()
                     writeResponse(sock, 200, "application/json; charset=utf-8", json)
                 }
@@ -210,6 +235,8 @@ object LanPushServer {
                             put(JSONObject().apply {
                                 put("id", s.id)
                                 put("name", s.name)
+                                put("url", s.url)
+                                put("isPreset", s.isPreset)
                                 put("active", s.id == currentActiveSubId)
                             })
                         }
@@ -315,6 +342,75 @@ object LanPushServer {
                         _events.tryEmit(LanPushEvent.DirectPlayUrl(url, title))
                         AppLogManager.log("LAN", "收到手机推送直链播放: $url")
                         writeJsonOk(sock, "已推送直链到电视播放")
+                    }
+                }
+                req.method == "GET" && path == "/api/history" -> {
+                    val watchArr = JSONArray().apply {
+                        currentWatchHistory.take(20).forEach { h ->
+                            put(JSONObject().apply {
+                                put("vodId", h.vodId)
+                                put("vodName", h.vodName)
+                                put("siteKey", h.siteKey)
+                                put("siteName", h.siteName)
+                                put("siteApi", h.siteApi)
+                                put("episodeName", h.episodeName)
+                                put("episodeIndex", h.episodeIndex)
+                                put("positionMs", h.positionMs)
+                            })
+                        }
+                    }
+                    val searchArr = JSONArray().apply {
+                        currentSearchHistory.take(20).forEach { put(it) }
+                    }
+                    val json = JSONObject().apply {
+                        put("watch", watchArr)
+                        put("search", searchArr)
+                    }.toString()
+                    writeResponse(sock, 200, "application/json; charset=utf-8", json)
+                }
+                req.method == "POST" && path == "/api/edit_sub" -> {
+                    val params = parsePayload(req.body, req.contentType)
+                    val id = params["id"].orEmpty().trim()
+                    val name = params["name"].orEmpty().trim()
+                    val url = params["url"].orEmpty().trim()
+                    if (id.isBlank() || (!url.startsWith("http://", true) && !url.startsWith("https://", true) && !url.startsWith("builtin://", true))) {
+                        writeJsonError(sock, 400, "请输入有效的订阅名称和 http/https 接口地址")
+                    } else {
+                        _events.tryEmit(LanPushEvent.EditSubscription(id, name, url))
+                        AppLogManager.log("LAN", "手机端编辑订阅源: $name -> $url")
+                        writeJsonOk(sock, "已保存订阅源修改")
+                    }
+                }
+                req.method == "POST" && path == "/api/delete_sub" -> {
+                    val params = parsePayload(req.body, req.contentType)
+                    val id = params["id"].orEmpty().trim()
+                    if (id.isBlank()) {
+                        writeJsonError(sock, 400, "订阅 ID 不能为空")
+                    } else {
+                        _events.tryEmit(LanPushEvent.DeleteSubscription(id))
+                        writeJsonOk(sock, "已删除该订阅源")
+                    }
+                }
+                req.method == "POST" && path == "/api/danmaku_offset" -> {
+                    val params = parsePayload(req.body, req.contentType)
+                    val sec = params["offsetSec"]?.toFloatOrNull() ?: 0f
+                    val isDelta = params["isDelta"]?.lowercase() == "true"
+                    _events.tryEmit(LanPushEvent.UpdateDanmakuOffset(sec, isDelta))
+                    writeJsonOk(sock, if (isDelta) "弹幕时间已微调" else "弹幕时间偏移已更新")
+                }
+                req.method == "POST" && path == "/api/resume_watch" -> {
+                    val params = parsePayload(req.body, req.contentType)
+                    val vodId = params["vodId"].orEmpty()
+                    val siteKey = params["siteKey"].orEmpty()
+                    val siteApi = params["siteApi"].orEmpty()
+                    val vodName = params["vodName"].orEmpty()
+                    val epIdx = params["episodeIndex"]?.toIntOrNull() ?: 0
+                    val posMs = params["positionMs"]?.toLongOrNull() ?: 0L
+                    if (vodId.isBlank() || vodName.isBlank()) {
+                        writeJsonError(sock, 400, "影片参数不完整")
+                    } else {
+                        _events.tryEmit(LanPushEvent.ResumeWatchHistory(vodId, siteKey, siteApi, vodName, epIdx, posMs))
+                        writeJsonOk(sock, "正在电视端续播：$vodName")
                     }
                 }
                 else -> {
@@ -457,12 +553,13 @@ object LanPushServer {
 <style>
   :root {
     --bg: #0b101b; --card: #131b2e; --border: #23304d;
-    --primary: #38bdf8; --text: #f1f5f9; --muted: #94a3b8;
+    --primary: #38bdf8; --text: #f1f5f9; --muted: #94a3b8; --danger: #ef4444;
   }
   * { box-sizing: border-box; }
   body {
     margin: 0; padding: 14px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     background: var(--bg); color: var(--text); max-width: 560px; margin-inline: auto; padding-bottom: 64px;
+    -webkit-tap-highlight-color: transparent;
   }
   .header {
     display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;
@@ -472,9 +569,9 @@ object LanPushServer {
   .brand { font-size: 20px; font-weight: 800; letter-spacing: 0.5px; }
   .brand span { color: var(--primary); }
   .status { font-size: 12px; color: var(--muted); text-align: right; line-height: 1.4; max-width: 62%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+  .tabs { display: flex; gap: 5px; margin-bottom: 12px; }
   .tab {
-    flex: 1; padding: 9px 6px; text-align: center; border-radius: 10px; font-size: 13px; font-weight: 700;
+    flex: 1; padding: 9px 4px; text-align: center; border-radius: 10px; font-size: 12.5px; font-weight: 700;
     background: var(--card); color: var(--muted); border: 1px solid var(--border); cursor: pointer;
   }
   .tab.active { background: rgba(56,189,248,0.18); color: var(--primary); border-color: var(--primary); }
@@ -484,7 +581,8 @@ object LanPushServer {
     background: var(--card); border: 1px solid var(--border); border-radius: 14px;
     padding: 14px; margin-bottom: 12px;
   }
-  .card h3 { margin: 0 0 10px 0; font-size: 14px; font-weight: 700; color: #e2e8f0; }
+  .card h3 { margin: 0 0 8px 0; font-size: 14px; font-weight: 700; color: #e2e8f0; display: flex; justify-content: space-between; align-items: center; }
+  .hint { font-size: 11.5px; color: var(--muted); margin: 0 0 10px 0; }
   input, select {
     width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
     background: #0b1120; color: var(--text); font-size: 14px; outline: none; margin-bottom: 10px;
@@ -492,27 +590,48 @@ object LanPushServer {
   input:focus { border-color: var(--primary); }
   .row { display: flex; gap: 8px; }
   .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 8px; }
-  .grid2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 8px; }
+  .grid5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-bottom: 8px; }
   button {
-    width: 100%; padding: 10px 12px; border: none; border-radius: 10px; font-size: 13px;
+    width: 100%; padding: 10px 10px; border: none; border-radius: 10px; font-size: 13px;
     font-weight: 700; cursor: pointer; background: var(--primary); color: #06121e;
   }
   button.secondary { background: #1e293b; color: #e2e8f0; border: 1px solid var(--border); }
+  button.danger { background: rgba(239,68,68,0.16); color: #f87171; border: 1px solid rgba(239,68,68,0.4); }
   button:active { opacity: 0.82; }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 6px; }
   .chip {
-    font-size: 12px; padding: 6px 10px; border-radius: 999px; background: #1e293b;
+    font-size: 12px; padding: 7px 11px; border-radius: 999px; background: #1e293b;
     color: #cbd5e1; border: 1px solid var(--border); cursor: pointer;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
   }
   .chip.active { background: rgba(56,189,248,0.22); color: var(--primary); border-color: var(--primary); font-weight: 700; }
+  .histItem {
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    padding: 10px 12px; border-radius: 10px; background: #0f172a; border: 1px solid var(--border);
+    margin-bottom: 8px; cursor: pointer;
+  }
+  .histItem:active { opacity: 0.8; }
+  .histTitle { font-size: 13.5px; font-weight: 700; color: #f1f5f9; }
+  .histMeta { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
   .fieldRow { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 10px; }
   .fieldRow label { font-size: 13px; color: #cbd5e1; }
   .fieldRow input[type=number] { width: 96px; margin: 0; text-align: center; }
+  .modalMask {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.68); display: none;
+    align-items: center; justify-content: center; padding: 16px; z-index: 120;
+  }
+  .modalMask.show { display: flex; }
+  .modalBox {
+    width: 100%; max-width: 440px; background: var(--card); border: 1px solid var(--primary);
+    border-radius: 16px; padding: 16px;
+  }
+  .modalBox h3 { margin: 0 0 12px 0; font-size: 16px; color: var(--primary); }
   #toast {
     position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
     background: #0f172a; color: #38bdf8; border: 1px solid #38bdf8;
     padding: 9px 16px; border-radius: 999px; font-size: 13px; font-weight: 600;
-    opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 99;
+    opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 199;
   }
   #toast.show { opacity: 1; }
 </style>
@@ -526,7 +645,8 @@ object LanPushServer {
   <div class="tabs">
     <div class="tab active" onclick="switchTab('search', this)">搜片 / 遥控</div>
     <div class="tab" onclick="switchTab('sources', this)">选源 / 换站</div>
-    <div class="tab" onclick="switchTab('settings', this)">设置 / 直链</div>
+    <div class="tab" onclick="switchTab('history', this)">历史 / 续播</div>
+    <div class="tab" onclick="switchTab('settings', this)">弹幕 / 设置</div>
   </div>
 
   <div id="pane-search" class="pane active">
@@ -553,11 +673,21 @@ object LanPushServer {
         <button onclick="sendRemote('play_pause')">播放 / 暂停</button>
         <button class="secondary" onclick="sendRemote('seek_fwd')">快进 10s ▶</button>
       </div>
-      <div class="grid2">
+      <div class="grid3">
+        <button class="secondary" onclick="sendRemote('seek_back_30')">⏪ 快退 30s</button>
         <button class="secondary" onclick="sendRemote('prev_ep')">上一集</button>
         <button class="secondary" onclick="sendRemote('next_ep')">下一集</button>
+      </div>
+      <div class="grid3">
+        <button class="secondary" onclick="sendRemote('vol_down')">音量 －</button>
+        <button class="secondary" onclick="sendRemote('mute')">静音切换</button>
+        <button class="secondary" onclick="sendRemote('vol_up')">音量 ＋</button>
+      </div>
+      <div class="grid2">
         <button class="secondary" onclick="sendRemote('toggle_fullscreen')">全屏 / 退出全屏</button>
         <button class="secondary" onclick="sendRemote('toggle_danmaku')">弹幕开 / 关</button>
+        <button class="secondary" onclick="sendRemote('exit_player')">退出当前播放</button>
+        <button class="secondary" onclick="sendRemote('organize_sources')">一键整理全部源</button>
       </div>
     </div>
   </div>
@@ -575,6 +705,7 @@ object LanPushServer {
 
     <div class="card">
       <h3>切换订阅源</h3>
+      <p class="hint">轻触切换订阅源；长按任意订阅源可编辑名称、修改接口地址或删除</p>
       <div class="chips" id="subChips">加载中...</div>
     </div>
 
@@ -585,11 +716,39 @@ object LanPushServer {
 
     <div class="card">
       <h3>切换影视站点</h3>
+      <input id="siteFilter" type="text" placeholder="筛选站点名称..." oninput="filterSiteChips()" />
       <div class="chips" id="siteChips">加载中...</div>
     </div>
   </div>
 
+  <div id="pane-history" class="pane">
+    <div class="card">
+      <h3>最近观看记录 <span class="hint" style="margin:0;" onclick="refreshHistory()">点此刷新</span></h3>
+      <div id="watchHistoryList"><p class="hint">加载中...</p></div>
+    </div>
+    <div class="card">
+      <h3>历史搜片词</h3>
+      <div class="chips" id="searchHistoryChips"><span class="hint">加载中...</span></div>
+    </div>
+  </div>
+
   <div id="pane-settings" class="pane">
+    <div class="card">
+      <h3>手机遥控弹幕时间偏移 <span id="dmOffsetBadge" style="color:var(--primary);font-size:13px;">0s</span></h3>
+      <p class="hint">仅针对当前电视正在播放的影片生效，支持 -210s ~ +210s 实时微调</p>
+      <div class="grid5">
+        <button class="secondary" onclick="adjustDanmakuOffset(-30, true)">-30s</button>
+        <button class="secondary" onclick="adjustDanmakuOffset(-5, true)">-5s</button>
+        <button onclick="adjustDanmakuOffset(0, false)">归零</button>
+        <button class="secondary" onclick="adjustDanmakuOffset(5, true)">+5s</button>
+        <button class="secondary" onclick="adjustDanmakuOffset(30, true)">+30s</button>
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <input id="dmKw" type="text" placeholder="手动推送弹幕搜索关键词" style="margin:0;flex:1;" />
+        <button class="secondary" onclick="pushDanmaku()" style="width:auto;padding:0 16px;">搜弹幕</button>
+      </div>
+    </div>
+
     <div class="card">
       <h3>播放增强设置（实时同步电视）</h3>
       <div class="fieldRow">
@@ -612,23 +771,43 @@ object LanPushServer {
     </div>
 
     <div class="card">
-      <h3>弹幕搜索 / 直链投屏</h3>
-      <input id="dmKw" type="text" placeholder="输入弹幕搜索关键词" />
-      <button class="secondary" onclick="pushDanmaku()" style="margin-bottom:12px;">推送弹幕关键词</button>
+      <h3>直链投屏 / 维护工具</h3>
       <input id="playUrl" type="url" placeholder="输入 m3u8 / mp4 直链地址直接播放" />
-      <button class="secondary" onclick="pushPlay()">推送直链立即播放</button>
+      <div class="row">
+        <button class="secondary" onclick="pushPlay()">推送直链播放</button>
+        <button class="secondary" onclick="sendRemote('clear_cache')">清理电视缓存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="editSubModal" class="modalMask" onclick="if(event.target===this) closeEditSub()">
+    <div class="modalBox">
+      <h3>编辑订阅源</h3>
+      <input id="editSubId" type="hidden" />
+      <label class="hint" style="display:block;margin-bottom:4px;">订阅名称</label>
+      <input id="editSubName" type="text" placeholder="输入订阅名称" />
+      <label class="hint" style="display:block;margin-bottom:4px;">接口链接 (URL)</label>
+      <input id="editSubUrl" type="url" placeholder="输入 http/https 配置链接" />
+      <div class="row" style="margin-top:6px;">
+        <button onclick="submitEditSub()">保存修改</button>
+        <button class="secondary" onclick="closeEditSub()">取消</button>
+      </div>
+      <button id="deleteSubBtn" class="danger" style="margin-top:8px;" onclick="submitDeleteSub()">删除此订阅源</button>
     </div>
   </div>
 
   <div id="toast">已发送到电视</div>
 
 <script>
+let cachedSites = [];
+
 function switchTab(name, el) {
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
   document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
   el.classList.add('active');
   document.getElementById('pane-' + name).classList.add('active');
   if (name === 'sources') refreshSources();
+  if (name === 'history') refreshHistory();
 }
 
 function showToast(msg, ok = true) {
@@ -685,12 +864,95 @@ async function selectSource(kind, idOrKey) {
   setTimeout(refreshSources, 600);
 }
 
+function openEditSub(item) {
+  document.getElementById('editSubId').value = item.id || '';
+  document.getElementById('editSubName').value = item.name || '';
+  document.getElementById('editSubUrl').value = item.url || '';
+  document.getElementById('deleteSubBtn').style.display = item.isPreset ? 'none' : 'block';
+  document.getElementById('editSubModal').classList.add('show');
+}
+
+function closeEditSub() {
+  document.getElementById('editSubModal').classList.remove('show');
+}
+
+async function submitEditSub() {
+  const id = document.getElementById('editSubId').value.trim();
+  const name = document.getElementById('editSubName').value.trim();
+  const url = document.getElementById('editSubUrl').value.trim();
+  if (!url) return showToast('请输入接口地址', false);
+  const res = await postJson('/api/edit_sub', { id, name, url });
+  if (res && res.ok) {
+    closeEditSub();
+    setTimeout(refreshSources, 500);
+  }
+}
+
+async function submitDeleteSub() {
+  const id = document.getElementById('editSubId').value.trim();
+  if (!id) return;
+  if (!confirm('确认删除这个订阅源吗？')) return;
+  const res = await postJson('/api/delete_sub', { id });
+  if (res && res.ok) {
+    closeEditSub();
+    setTimeout(refreshSources, 500);
+  }
+}
+
+function attachLongPress(el, onLongPress, onTap) {
+  let timer = null;
+  let longFired = false;
+  const start = (e) => {
+    longFired = false;
+    timer = setTimeout(() => {
+      longFired = true;
+      if (navigator.vibrate) navigator.vibrate(25);
+      onLongPress();
+    }, 520);
+  };
+  const cancel = () => {
+    if (timer) { clearTimeout(timer); timer = null; }
+  };
+  el.addEventListener('touchstart', start, { passive: true });
+  el.addEventListener('touchend', cancel);
+  el.addEventListener('touchmove', cancel);
+  el.addEventListener('touchcancel', cancel);
+  el.addEventListener('mousedown', (e) => { if (e.button === 0) start(e); });
+  el.addEventListener('mouseup', cancel);
+  el.addEventListener('mouseleave', cancel);
+  el.oncontextmenu = (e) => { e.preventDefault(); cancel(); onLongPress(); };
+  el.onclick = (e) => {
+    if (longFired) { e.preventDefault(); longFired = false; return; }
+    onTap();
+  };
+}
+
+function filterSiteChips() {
+  const q = (document.getElementById('siteFilter').value || '').trim().toLowerCase();
+  const list = q ? cachedSites.filter(s => (s.name || '').toLowerCase().includes(q)) : cachedSites;
+  const el = document.getElementById('siteChips');
+  el.innerHTML = '';
+  list.forEach(item => {
+    const sp = document.createElement('span');
+    sp.className = 'chip' + (item.active ? ' active' : '');
+    sp.textContent = item.name;
+    sp.onclick = () => selectSource('site', item.key);
+    el.appendChild(sp);
+  });
+}
+
 function saveSettings() {
   const skipIntroSec = parseInt(document.getElementById('skipIntro').value || '0', 10) || 0;
   const skipOutroSec = parseInt(document.getElementById('skipOutro').value || '0', 10) || 0;
   const autoPlayNext = document.getElementById('autoNext').checked;
   const preferSoftwareDecoder = document.getElementById('preferSw').checked;
   postJson('/api/settings', { skipIntroSec, skipOutroSec, autoPlayNext, preferSoftwareDecoder });
+}
+
+function adjustDanmakuOffset(sec, isDelta) {
+  postJson('/api/danmaku_offset', { offsetSec: sec, isDelta }).then(() => {
+    setTimeout(refreshStatus, 300);
+  });
 }
 
 function pushDanmaku() {
@@ -709,26 +971,70 @@ async function refreshSources() {
   try {
     const r = await fetch('/api/sources');
     const d = await r.json();
-    const renderChips = (elId, arr, kind, valKey) => {
-      const el = document.getElementById(elId);
-      el.innerHTML = '';
-      (arr || []).forEach(item => {
-        const sp = document.createElement('span');
-        sp.className = 'chip' + (item.active ? ' active' : '');
-        sp.textContent = item.name;
-        sp.onclick = () => selectSource(kind, item[valKey]);
-        el.appendChild(sp);
-      });
-    };
-    renderChips('subChips', d.subs, 'sub', 'id');
+    const subEl = document.getElementById('subChips');
+    subEl.innerHTML = '';
+    (d.subs || []).forEach(item => {
+      const sp = document.createElement('span');
+      sp.className = 'chip' + (item.active ? ' active' : '');
+      sp.textContent = item.name;
+      attachLongPress(sp, () => openEditSub(item), () => selectSource('sub', item.id));
+      subEl.appendChild(sp);
+    });
     const repoCard = document.getElementById('repoCard');
     if (d.repos && d.repos.length > 0) {
       repoCard.style.display = 'block';
-      renderChips('repoChips', d.repos, 'repo', 'url');
+      const repoEl = document.getElementById('repoChips');
+      repoEl.innerHTML = '';
+      d.repos.forEach(item => {
+        const sp = document.createElement('span');
+        sp.className = 'chip' + (item.active ? ' active' : '');
+        sp.textContent = item.name;
+        sp.onclick = () => selectSource('repo', item.url);
+        repoEl.appendChild(sp);
+      });
     } else {
       repoCard.style.display = 'none';
     }
-    renderChips('siteChips', d.sites, 'site', 'key');
+    cachedSites = d.sites || [];
+    filterSiteChips();
+  } catch (e) {}
+}
+
+async function refreshHistory() {
+  try {
+    const r = await fetch('/api/history');
+    const d = await r.json();
+    const wEl = document.getElementById('watchHistoryList');
+    wEl.innerHTML = '';
+    if (!d.watch || d.watch.length === 0) {
+      wEl.innerHTML = '<p class="hint">暂无观看记录</p>';
+    } else {
+      d.watch.forEach(h => {
+        const div = document.createElement('div');
+        div.className = 'histItem';
+        const min = Math.floor((h.positionMs || 0) / 60000);
+        const sec = Math.floor(((h.positionMs || 0) % 60000) / 1000);
+        const timeStr = (h.positionMs > 0) ? (min + ':' + String(sec).padStart(2, '0')) : '刚开播';
+        div.innerHTML = '<div><div class="histTitle">' + (h.vodName || '') + '</div><div class="histMeta">' +
+          (h.siteName || h.siteKey || '') + ' · ' + (h.episodeName || ('第' + ((h.episodeIndex || 0) + 1) + '集')) + ' · ' + timeStr +
+          '</div></div><span style="color:var(--primary);font-size:12px;font-weight:700;">续播 ▶</span>';
+        div.onclick = () => postJson('/api/resume_watch', h);
+        wEl.appendChild(div);
+      });
+    }
+    const sEl = document.getElementById('searchHistoryChips');
+    sEl.innerHTML = '';
+    if (!d.search || d.search.length === 0) {
+      sEl.innerHTML = '<span class="hint">暂无搜索记录</span>';
+    } else {
+      d.search.forEach(kw => {
+        const sp = document.createElement('span');
+        sp.className = 'chip';
+        sp.textContent = kw;
+        sp.onclick = () => quickSearch(kw);
+        sEl.appendChild(sp);
+      });
+    }
   } catch (e) {}
 }
 
@@ -741,6 +1047,8 @@ async function refreshStatus() {
     if (document.activeElement.id !== 'skipOutro') document.getElementById('skipOutro').value = d.skipOutroSec ?? 0;
     document.getElementById('autoNext').checked = d.autoPlayNext !== false;
     document.getElementById('preferSw').checked = !!d.preferSoftwareDecoder;
+    const off = Math.round(d.danmakuOffsetSec || 0);
+    document.getElementById('dmOffsetBadge').textContent = (off > 0 ? '+' : '') + off + 's';
   } catch (e) {
     document.getElementById('tvStatus').textContent = '局域网连接中';
   }
