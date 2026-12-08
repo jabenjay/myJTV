@@ -5446,9 +5446,17 @@ private fun TvBoxPlayerSection(
             prevUserPausedProp = userPaused
             if (streamUrl.isNotBlank()) {
                 if (userPaused) {
-                    doPause()
+                    if (useNativeMediaPlayer) {
+                        if (nativePrepared && nativeMediaPlayer?.isPlaying == true) doPause()
+                    } else if (exoPlayer.playWhenReady) {
+                        doPause()
+                    }
                 } else {
-                    doPlay()
+                    if (useNativeMediaPlayer) {
+                        if (nativePrepared && nativeMediaPlayer?.isPlaying != true) doPlay()
+                    } else if (!exoPlayer.playWhenReady) {
+                        doPlay()
+                    }
                 }
             }
         }
@@ -5848,6 +5856,9 @@ private fun TvBoxPlayerSection(
                         useController = false
                         resizeMode = activeResizeMode
                         keepScreenOn = true
+                        setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        setKeepContentOnPlayerReset(true)
+                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
@@ -7006,7 +7017,6 @@ fun TvBoxDanmakuOverlay(
 
     val renderView = remember {
         TvDanmakuRenderView(context).apply {
-            setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
             onSizeUpdated = { w, h ->
                 canvasWidthPx = w
                 canvasHeightPx = h
