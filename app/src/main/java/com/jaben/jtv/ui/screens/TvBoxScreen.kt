@@ -3348,6 +3348,7 @@ fun TvBoxScreen(
         }
         Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
+            containerColor = TvBgColor,
             topBar = {
                 var showTopRepoMenu by remember { mutableStateOf(false) }
                 Row(
@@ -3398,7 +3399,7 @@ fun TvBoxScreen(
                                     } else {
                                         activeRepoEntry?.let { "${activeSub.name}·${it.name}" } ?: activeSub.name
                                     },
-                                    color = Color.White,
+                                    color = TvTextPrimary,
                                     fontSize = 17.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = if (selectedDetail != null) Modifier.widthIn(max = 260.dp) else Modifier
@@ -4378,7 +4379,7 @@ fun TvBoxScreen(
                                                             }
                                                             TvSingleLineText(
                                                                 text = item.vodName,
-                                                                color = if (isFocused) Color.White else Color(0xFFE2E8F0),
+                                                                color = TvTextPrimary,
                                                                 fontSize = 16.sp,
                                                                 fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
                                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
