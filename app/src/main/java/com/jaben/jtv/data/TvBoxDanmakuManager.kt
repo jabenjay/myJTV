@@ -31,6 +31,7 @@ class TvBoxDanmakuManager(context: Context) {
         private const val KEY_SOURCE_ORDER = "danmaku_source_order"
         private const val KEY_ACTIVE_SOURCE_ID = "active_danmaku_source_id"
         private const val KEY_SETTINGS = "danmaku_settings"
+        private const val KEY_SERIES_OFFSETS = "danmaku_series_offsets"
 
         // XOR-obfuscated bytes so the real default endpoint is never stored or displayed in plaintext
         private const val SECRET_KEY = 0x5A
@@ -163,6 +164,81 @@ class TvBoxDanmakuManager(context: Context) {
         }.getOrDefault(DanmakuSettings())
     }
 
+    private fun normalizeSeriesOffsetKey(vodTitle: String): String =
+        vodTitle.replace(Regex("[（(\[【].*?[）)\]】]"), "")
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[\s\p{P}·：:]+"), "")
+            .trim()
+
+    fun getSeriesOffsetSec(vodTitle: String): Float {
+        val key = normalizeSeriesOffsetKey(vodTitle)
+        if (key.isEmpty()) return 0f
+        val raw = prefs.getString(KEY_SERIES_OFFSETS, null) ?: return 0f
+        return runCatching {
+            val obj = JSONObject(raw)
+            if (obj.has(key)) obj.optDouble(key, 0.0).toFloat().coerceIn(-210f, 210f) else 0f
+        }.getOrDefault(0f)
+    }
+
+    fun saveSeriesOffsetSec(vodTitle: String, offsetSec: Float) {
+        val key = normalizeSeriesOffsetKey(vodTitle)
+        if (key.isEmpty()) return
+        val clamped = offsetSec.coerceIn(-210f, 210f)
+        val obj = runCatching {
+            JSONObject(prefs.getString(KEY_SERIES_OFFSETS, null) ?: "{}")
+        }.getOrElse { JSONObject() }
+        if (kotlin.math.abs(clamped) < 0.01f) {
+            obj.remove(key)
+        } else {
+            obj.put(key, clamped.toDouble())
+        }
+        while (obj.length() > 200) {
+            val firstKey = obj.keys().asSequence().firstOrNull() ?: break
+            obj.remove(firstKey)
+        }
+        prefs.edit().putString(KEY_SERIES_OFFSETS, obj.toString()).apply()
+    }
+
+    /**
+     * 根据弹幕中的「空降/正片/指路」时间点或前 4 分钟密度突变，估算原片片头结束时间（秒）
+     */
+    fun detectDanmakuIntroEndSec(comments: List<DanmakuComment>): Int? {
+        if (comments.size < 30) return null
+        val early = comments.filter { it.timeSec in 5f..220f }
+        if (early.isEmpty()) return null
+        val markerRegex = Regex("(?:空降|指路|正片|跳过片头|片头结束)[^0-9]{0,6}(\d{1,2})[:：分](\d{2})")
+        val votes = mutableListOf<Int>()
+        for (c in early) {
+            if (c.timeSec > 180f) break
+            val m = markerRegex.find(c.text) ?: continue
+            val min = m.groupValues[1].toIntOrNull() ?: continue
+            val sec = m.groupValues[2].toIntOrNull() ?: continue
+            val total = min * 60 + sec
+            if (total in 45..210) votes.add(((total + 2) / 5) * 5)
+        }
+        if (votes.isNotEmpty()) {
+            return votes.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+        }
+        // 密度法：按 10s 分桶，寻找 40s~180s 内由低谷跃升至主线高密度的边界
+        val buckets = IntArray(22)
+        for (c in early) {
+            val b = (c.timeSec / 10f).toInt().coerceIn(0, 21)
+            buckets[b]++
+        }
+        var bestBucket = -1
+        var bestRatio = 0f
+        for (b in 5..17) {
+            val prevAvg = ((buckets[b - 1] + buckets[b - 2]) / 2f).coerceAtLeast(1f)
+            val curAvg = (buckets[b] + buckets[b + 1]) / 2f
+            val ratio = curAvg / prevAvg
+            if (buckets[b] >= 8 && ratio >= 2.3f && ratio > bestRatio) {
+                bestRatio = ratio
+                bestBucket = b
+            }
+        }
+        return if (bestBucket >= 5) bestBucket * 10 else null
+    }
+
     fun saveSettings(s: DanmakuSettings) {
         val obj = JSONObject().apply {
             put("enabled", s.enabled)
@@ -170,7 +246,7 @@ class TvBoxDanmakuManager(context: Context) {
             put("fontSizeSp", s.fontSizeSp.toDouble())
             put("areaFraction", s.areaFraction.toDouble())
             put("speedFactor", s.speedFactor.toDouble())
-            put("offsetSec", s.offsetSec.toDouble())
+            put("offsetSec", 0.0)
             put("preventOverlap", s.preventOverlap)
             put("maxCount", s.maxCount)
         }

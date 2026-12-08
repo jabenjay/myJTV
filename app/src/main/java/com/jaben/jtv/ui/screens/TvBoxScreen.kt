@@ -1613,6 +1613,10 @@ fun TvBoxScreen(
         val token = ++activePlaybackToken
         failoverJob?.cancel()
 
+        val seriesOffset = danmakuMgr.getSeriesOffsetSec(detail.item.vodName)
+        if (danmakuSettings.offsetSec != seriesOffset) {
+            danmakuSettings = danmakuSettings.copy(offsetSec = seriesOffset)
+        }
         val rawUrl = ep.url.trim()
         val curPlaySite = (if (detail.item.siteApi.isNotEmpty()) {
             parsedConfig?.sites?.firstOrNull { it.effectiveApi == detail.item.siteApi }
@@ -4920,11 +4924,20 @@ fun TvBoxScreen(
 
     // ==================== 弹幕外观设置弹窗 ====================
     if (showDanmakuStyleDialog) {
+        val currentVodName = selectedDetail?.item?.vodName.orEmpty()
+        val detectedIntroSec = remember(danmakuComments) {
+            danmakuMgr.detectDanmakuIntroEndSec(danmakuComments)
+        }
         TvBoxDanmakuStyleDialog(
             settings = danmakuSettings,
+            seriesTitle = currentVodName,
+            detectedIntroSec = detectedIntroSec,
             onChange = { updated ->
                 danmakuSettings = updated
-                danmakuMgr.saveSettings(updated)
+                danmakuMgr.saveSettings(updated.copy(offsetSec = 0f))
+                if (currentVodName.isNotBlank()) {
+                    danmakuMgr.saveSeriesOffsetSec(currentVodName, updated.offsetSec)
+                }
             },
             onDismiss = { showDanmakuStyleDialog = false }
         )
@@ -8646,6 +8659,8 @@ private fun TvDanmakuSliderRow(
 @Composable
 private fun TvBoxDanmakuStyleDialog(
     settings: DanmakuSettings,
+    seriesTitle: String = "",
+    detectedIntroSec: Int? = null,
     onChange: (DanmakuSettings) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -8820,6 +8835,24 @@ private fun TvBoxDanmakuStyleDialog(
                             modifier = Modifier.weight(1f)
                         )
                     }
+                }
+                if (seriesTitle.isNotBlank()) {
+                    Text(
+                        text = "时间偏移仅对《$seriesTitle》所有剧集生效，其他影片默认 0s",
+                        color = TvTextSecondary,
+                        fontSize = 11.5.sp
+                    )
+                }
+                if (detectedIntroSec != null && detectedIntroSec >= 45) {
+                    TvActionButton(
+                        text = "识别到弹幕片头约 ${detectedIntroSec}s · 若源已剪片头点此对齐 (+${detectedIntroSec}s)",
+                        accent = kotlin.math.abs(offsetInt - detectedIntroSec) <= 2,
+                        fontSize = 12.5.sp,
+                        onClick = {
+                            draft = draft.copy(offsetSec = detectedIntroSec.toFloat().coerceIn(-210f, 210f))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
