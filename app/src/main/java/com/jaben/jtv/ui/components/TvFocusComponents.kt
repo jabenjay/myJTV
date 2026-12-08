@@ -65,7 +65,7 @@ val TvTextPrimary: Color get() = TvThemeManager.activePreset.textPrimaryColor
 val TvTextSecondary: Color get() = TvThemeManager.activePreset.textSecondaryColor
 val TvAccentDeep: Color get() = TvThemeManager.activePreset.accentDeepColor
 val TvIsDarkTheme: Boolean get() = TvThemeManager.activePreset.isDark
-val TvBorderSubtle: Color get() = if (TvIsDarkTheme) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.10f)
+val TvBorderSubtle: Color get() = if (TvIsDarkTheme) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.07f)
 
 fun isDpadConfirmKey(nativeKeyCode: Int): Boolean {
     return nativeKeyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
@@ -91,7 +91,7 @@ fun TvFocusCard(
     selectedContainerColor: Color = TvSurfaceSelected.copy(alpha = 0.24f),
     borderColor: Color = TvBorderSubtle,
     focusedBorderColor: Color = TvFocusBorderColor,
-    focusedBorderWidth: Dp = 2.5.dp,
+    focusedBorderWidth: Dp = 2.dp,
     focusRequester: FocusRequester? = null,
     onFocused: (() -> Unit)? = null,
     content: @Composable BoxScope.(isFocused: Boolean) -> Unit

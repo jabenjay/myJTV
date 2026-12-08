@@ -20,112 +20,112 @@ enum class TvThemePreset(
     val textPrimaryHex: Long,
     val textSecondaryHex: Long
 ) {
-    // 4 款暗色主题（深海幽蓝为默认）
+    // 4 款影院级护眼暗色主题（柔和深灰蓝/暮紫/墨绿/暖咖底色 + 低刺眼柔光焦点）
     DARK_BLUE(
         id = "dark_blue",
         displayName = "深海幽蓝",
         isDark = true,
-        bgHex = 0xFF0B101B,
-        surfaceHex = 0xFF131B2E,
-        elevatedHex = 0xFF1B2640,
-        accentHex = 0xFF38BDF8,
-        selectedHex = 0xFF0EA5E9,
-        accentDeepHex = 0xFF0284C7,
-        textPrimaryHex = 0xFFFFFFFF,
-        textSecondaryHex = 0xFF94A3B8
+        bgHex = 0xFF0D131F,
+        surfaceHex = 0xFF151E2E,
+        elevatedHex = 0xFF1E293D,
+        accentHex = 0xFF56CCF2,
+        selectedHex = 0xFF2D9CDB,
+        accentDeepHex = 0xFF1B6CA8,
+        textPrimaryHex = 0xFFE8EFF7,
+        textSecondaryHex = 0xFF9FB0C7
     ),
     DARK_PURPLE(
         id = "dark_purple",
         displayName = "暗夜紫罗兰",
         isDark = true,
-        bgHex = 0xFF0F0B1A,
-        surfaceHex = 0xFF1A142B,
-        elevatedHex = 0xFF251D3D,
-        accentHex = 0xFFA78BFA,
-        selectedHex = 0xFF8B5CF6,
-        accentDeepHex = 0xFF7C3AED,
-        textPrimaryHex = 0xFFFFFFFF,
-        textSecondaryHex = 0xFFA5B4FC
+        bgHex = 0xFF120F1D,
+        surfaceHex = 0xFF1B172B,
+        elevatedHex = 0xFF26213B,
+        accentHex = 0xFFB79CED,
+        selectedHex = 0xFF8E6CEF,
+        accentDeepHex = 0xFF6B4CD1,
+        textPrimaryHex = 0xFFECE9F7,
+        textSecondaryHex = 0xFFAFA8CC
     ),
     DARK_EMERALD(
         id = "dark_emerald",
         displayName = "极光墨绿",
         isDark = true,
-        bgHex = 0xFF081412,
-        surfaceHex = 0xFF10221E,
-        elevatedHex = 0xFF18312B,
-        accentHex = 0xFF34D399,
-        selectedHex = 0xFF10B981,
-        accentDeepHex = 0xFF059669,
-        textPrimaryHex = 0xFFFFFFFF,
-        textSecondaryHex = 0xFF94A3B8
+        bgHex = 0xFF0C1715,
+        surfaceHex = 0xFF132420,
+        elevatedHex = 0xFF1C332D,
+        accentHex = 0xFF52D1A6,
+        selectedHex = 0xFF2CA57D,
+        accentDeepHex = 0xFF1E7E5F,
+        textPrimaryHex = 0xFFE6F2EE,
+        textSecondaryHex = 0xFF9CB8AF
     ),
     DARK_AMBER(
         id = "dark_amber",
         displayName = "黑金琥珀",
         isDark = true,
-        bgHex = 0xFF14100A,
-        surfaceHex = 0xFF211A11,
-        elevatedHex = 0xFF2E2418,
-        accentHex = 0xFFFBBF24,
-        selectedHex = 0xFFF59E0B,
-        accentDeepHex = 0xFFD97706,
-        textPrimaryHex = 0xFFFFFFFF,
-        textSecondaryHex = 0xFFD6D3D1
+        bgHex = 0xFF17130E,
+        surfaceHex = 0xFF221C15,
+        elevatedHex = 0xFF2F261D,
+        accentHex = 0xFFF2C166,
+        selectedHex = 0xFFD99B38,
+        accentDeepHex = 0xFFB4781E,
+        textPrimaryHex = 0xFFF2ECE4,
+        textSecondaryHex = 0xFFBDB2A4
     ),
 
-    // 4 款亮色主题
+    // 4 款大屏低眩光柔光亮色主题（摒弃刺眼纯白，采用雾蓝/青瓷/暖纸/藕荷护眼底色）
     LIGHT_BLUE(
         id = "light_blue",
         displayName = "晴空蔚蓝",
         isDark = false,
-        bgHex = 0xFFF1F5F9,
-        surfaceHex = 0xFFFFFFFF,
-        elevatedHex = 0xFFE2E8F0,
-        accentHex = 0xFF0284C7,
-        selectedHex = 0xFF0EA5E9,
-        accentDeepHex = 0xFF0369A1,
-        textPrimaryHex = 0xFF0F172A,
-        textSecondaryHex = 0xFF475569
+        bgHex = 0xFFE7EEF5,
+        surfaceHex = 0xFFF2F6FA,
+        elevatedHex = 0xFFDCE6F2,
+        accentHex = 0xFF1D6FA5,
+        selectedHex = 0xFF2B82BE,
+        accentDeepHex = 0xFF165B8A,
+        textPrimaryHex = 0xFF162231,
+        textSecondaryHex = 0xFF43556B
     ),
     LIGHT_MINT(
         id = "light_mint",
         displayName = "青柠薄荷",
         isDark = false,
-        bgHex = 0xFFF0FDF4,
-        surfaceHex = 0xFFFFFFFF,
-        elevatedHex = 0xFFDCFCE7,
-        accentHex = 0xFF059669,
-        selectedHex = 0xFF10B981,
-        accentDeepHex = 0xFF047857,
-        textPrimaryHex = 0xFF064E3B,
-        textSecondaryHex = 0xFF374151
+        bgHex = 0xFFE6F0EB,
+        surfaceHex = 0xFFF1F7F4,
+        elevatedHex = 0xFFD7E8DF,
+        accentHex = 0xFF1F7A5C,
+        selectedHex = 0xFF2A916E,
+        accentDeepHex = 0xFF176148,
+        textPrimaryHex = 0xFF132A22,
+        textSecondaryHex = 0xFF3E594F
     ),
     LIGHT_WARM(
         id = "light_warm",
         displayName = "暖阳米白",
         isDark = false,
-        bgHex = 0xFFFAF6F0,
-        surfaceHex = 0xFFFFFFFF,
-        elevatedHex = 0xFFF3ECE1,
-        accentHex = 0xFFD97706,
-        selectedHex = 0xFFF59E0B,
-        accentDeepHex = 0xFFB45309,
-        textPrimaryHex = 0xFF292524,
-        textSecondaryHex = 0xFF57534E
+        bgHex = 0xFFF0EAE0,
+        surfaceHex = 0xFFF7F3EC,
+        elevatedHex = 0xFFE6DEC9,
+        accentHex = 0xFFB56A1E,
+        selectedHex = 0xFFCC7E2B,
+        accentDeepHex = 0xFF945414,
+        textPrimaryHex = 0xFF2A231D,
+        textSecondaryHex = 0xFF5C5045
     ),
     LIGHT_LAVENDER(
         id = "light_lavender",
         displayName = "淡雅丁香",
         isDark = false,
-        bgHex = 0xFFF5F3FF,
-        surfaceHex = 0xFFFFFFFF,
-        elevatedHex = 0xFFEDE9FE,
-        accentHex = 0xFF7C3AED,
-        selectedHex = 0xFF8B5CF6,
-        accentDeepHex = 0xFF6D28D9,
-        textPrimaryHex = 0xFF1E1B4B,
-        textSecondaryHex = 0xFF4C1D95
+        bgHex = 0xFFECE9F5,
+        surfaceHex = 0xFFF5F3FA,
+        elevatedHex = 0xFFE0DAEE,
+        accentHex = 0xFF6443B0,
+        selectedHex = 0xFF7956C7,
+        accentDeepHex = 0xFF523496,
+        textPrimaryHex = 0xFF211B36,
+        textSecondaryHex = 0xFF4F466E
     );
 
     val bgColor: Color get() = Color(bgHex)

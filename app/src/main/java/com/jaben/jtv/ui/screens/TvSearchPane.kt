@@ -87,6 +87,8 @@ import com.jaben.jtv.ui.components.TvFocusBorderColor
 import com.jaben.jtv.ui.components.TvFocusCard
 import com.jaben.jtv.ui.components.TvSingleLineText
 import com.jaben.jtv.ui.components.TvSurfaceDark
+import com.jaben.jtv.ui.components.TvTextPrimary
+import com.jaben.jtv.ui.components.TvTextSecondary
 import com.jaben.jtv.ui.components.TvSurfaceElevated
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateMapOf
@@ -363,7 +365,7 @@ fun TvSearchPane(
                         if (searchQuery.isEmpty()) {
                             Text(
                                 text = "按确认键输入片名或拼音首字母",
-                                color = Color(0xFF64748B),
+                                color = TvTextSecondary,
                                 fontSize = 16.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -492,7 +494,7 @@ fun TvSearchPane(
                                     ) {
                                         TvSingleLineText(
                                             text = keyLabel,
-                                            color = if (isFocused) Color.White else Color(0xFFE2E8F0),
+                                            color = TvTextPrimary,
                                             fontSize = 17.sp,
                                             fontWeight = FontWeight.Bold
                                         )
@@ -544,14 +546,14 @@ fun TvSearchPane(
                                     ) {
                                         TvSingleLineText(
                                             text = digit,
-                                            color = if (isFocused) Color.White else Color(0xFFF8FAFC),
+                                            color = TvTextPrimary,
                                             fontSize = 17.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                         if (letters.isNotEmpty()) {
                                             TvSingleLineText(
                                                 text = letters,
-                                                color = if (isFocused) TvFocusBorderColor else Color(0xFF94A3B8),
+                                                color = if (isFocused) TvFocusBorderColor else TvTextSecondary,
                                                 fontSize = 10.5.sp
                                             )
                                         }
@@ -606,7 +608,7 @@ fun TvSearchPane(
                                 )
                                 TvSingleLineText(
                                     text = "历史搜索",
-                                    color = Color.White,
+                                    color = TvTextPrimary,
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -665,7 +667,7 @@ fun TvSearchPane(
                                 isFetchingOnline -> "“$searchQuery” 正在联网联想…"
                                 else -> "“$searchQuery” 智能联想结果"
                             },
-                            color = Color.White,
+                            color = TvTextPrimary,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -705,7 +707,7 @@ fun TvSearchPane(
                                         ) {
                                             TvSingleLineText(
                                                 text = word,
-                                                color = if (isFocused) Color.White else Color(0xFFE2E8F0),
+                                                color = TvTextPrimary,
                                                 fontSize = 16.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier.weight(1f)
@@ -714,7 +716,7 @@ fun TvSearchPane(
                                                 Spacer(Modifier.width(6.dp))
                                                 TvSingleLineText(
                                                     text = ini.take(6),
-                                                    color = if (isFocused) TvFocusBorderColor else Color(0xFF64748B),
+                                                    color = if (isFocused) TvFocusBorderColor else TvTextSecondary,
                                                     fontSize = 13.sp
                                                 )
                                             }
@@ -834,7 +836,7 @@ fun TvSearchPane(
                     ) {
                         TvSingleLineText(
                             text = "暂未找到相关影片，请换个关键词或检查数据源",
-                            color = Color(0xFF94A3B8),
+                            color = TvTextSecondary,
                             fontSize = 14.sp
                         )
                     }
@@ -986,7 +988,7 @@ fun TvSearchPane(
                 )
                 Text(
                     text = "手机与电视连接同一局域网后扫码打开网页，即可实时推送搜片关键词、影视源接口或弹幕词。",
-                    color = Color(0xFF94A3B8),
+                    color = TvTextSecondary,
                     fontSize = 12.5.sp
                 )
                 TvActionButton(
@@ -1156,7 +1158,7 @@ private fun TvSearchResultCard(
             }
             TvSingleLineText(
                 text = item.vodName,
-                color = if (isFocused) Color.White else Color(0xFFE2E8F0),
+                color = TvTextPrimary,
                 fontSize = 15.5.sp,
                 fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)

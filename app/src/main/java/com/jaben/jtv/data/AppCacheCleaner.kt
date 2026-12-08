@@ -12,14 +12,14 @@ import java.io.File
 object AppCacheCleaner {
     private const val PREFS_NAME = "jools_cache_cleaner"
     private const val KEY_LAST_CLEAN_MS = "last_clean_ms"
-    private const val AUTO_CLEAN_INTERVAL_MS = 6L * 60L * 60L * 1000L
-    private const val MAX_CACHE_BYTES = 120L * 1024L * 1024L
-    private const val TARGET_CACHE_BYTES = 50L * 1024L * 1024L
-    private const val MAX_SPIDER_CACHE_BYTES = 80L * 1024L * 1024L
+    private const val AUTO_CLEAN_INTERVAL_MS = 24L * 60L * 60L * 1000L
+    private const val MAX_CACHE_BYTES = 300L * 1024L * 1024L
+    private const val TARGET_CACHE_BYTES = 150L * 1024L * 1024L
+    private const val MAX_SPIDER_CACHE_BYTES = 150L * 1024L * 1024L
     private const val SHARE_EXPIRE_MS = 2L * 60L * 60L * 1000L
     private const val TOOL_TEMP_EXPIRE_MS = 2L * 60L * 60L * 1000L
     private const val DL_PART_EXPIRE_MS = 24L * 60L * 60L * 1000L
-    private const val SPIDER_CACHE_EXPIRE_MS = 7L * 24L * 60L * 60L * 1000L
+    private const val SPIDER_CACHE_EXPIRE_MS = 14L * 24L * 60L * 60L * 1000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 

@@ -3637,7 +3637,7 @@ fun TvBoxScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                TvSingleLineText("手机扫码遥控与配置中心", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                TvSingleLineText("手机扫码遥控与配置中心", color = TvTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                                 topQrBmp?.let { bmp ->
                                     Image(
                                         bitmap = bmp.asImageBitmap(),
@@ -4057,7 +4057,7 @@ fun TvBoxScreen(
                                                     else -> "正在加载近期热播..."
                                                 },
                                                 fontSize = 14.sp,
-                                                color = Color(0xFF94A3B8)
+                                                color = TvTextSecondary
                                             )
                                         }
                                     }
@@ -4214,7 +4214,7 @@ fun TvBoxScreen(
                                                                     }
                                                                     TvSingleLineText(
                                                                         text = h.vodName,
-                                                                        color = if (isFocused) Color.White else Color(0xFFE2E8F0),
+                                                                        color = TvTextPrimary,
                                                                         fontSize = 16.sp,
                                                                         fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
                                                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
@@ -6634,22 +6634,22 @@ fun TvBoxDanmakuOverlay(
 private fun TvBoxVodMetaCard(detail: VodDetail) {
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        color = TvSurfaceDark,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text(detail.item.vodName, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            Text(detail.item.vodName, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = TvTextPrimary)
             val meta = listOf(detail.item.typeName, detail.item.vodYear, detail.item.vodArea, detail.item.vodRemarks)
                 .filter { it.isNotBlank() }
                 .joinToString(" · ")
             if (meta.isNotBlank()) {
-                Text(meta, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
+                Text(meta, fontSize = 15.sp, color = TvFocusBorderColor, fontWeight = FontWeight.Medium)
             }
             if (detail.item.vodActor.isNotBlank()) {
-                Text("主演：${detail.item.vodActor}", fontSize = 14.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("主演：${detail.item.vodActor}", fontSize = 14.5.sp, color = TvTextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             if (detail.item.vodContent.isNotBlank()) {
-                Text(detail.item.vodContent, fontSize = 14.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(detail.item.vodContent, fontSize = 14.5.sp, color = TvTextSecondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -7121,20 +7121,20 @@ private fun TvBoxSettingsDialog(
                                 ) {
                                     TvSingleLineText(
                                         text = "网盘扫码登录",
-                                        color = if (isFocused) Color.White else Color(0xFFE2E8F0),
+                                        color = TvTextPrimary,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 15.sp
                                     )
                                     TvSingleLineText(
                                         text = "已登录 $cloudLoggedCount/4 个网盘（阿里 · 夸克 · UC · 百度）",
                                         fontSize = 12.5.sp,
-                                        color = if (isFocused) TvFocusBorderColor else Color(0xFF94A3B8)
+                                        color = if (isFocused) TvFocusBorderColor else TvTextSecondary
                                     )
                                 }
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                     contentDescription = null,
-                                    tint = if (isFocused) TvFocusBorderColor else Color(0xFF94A3B8)
+                                    tint = if (isFocused) TvFocusBorderColor else TvTextSecondary
                                 )
                             }
                         }
@@ -7842,7 +7842,7 @@ private fun TvBoxCloudDriveLoginDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TvSingleLineText("网盘扫码登录", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    TvSingleLineText("网盘扫码登录", color = TvTextPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                     if (isLoggedIn) {
                         Surface(
                             shape = RoundedCornerShape(50),
@@ -7900,7 +7900,7 @@ private fun TvBoxCloudDriveLoginDialog(
                 Text(
                     text = statusText,
                     fontSize = 13.5.sp,
-                    color = Color(0xFFCBD5E1),
+                    color = TvTextSecondary,
                     textAlign = TextAlign.Center
                 )
                 Row(
@@ -8285,13 +8285,13 @@ private fun TvDanmakuSliderRow(
         ) {
             TvSingleLineText(
                 text = label,
-                color = if (isFocused) Color.White else Color(0xFFE2E8F0),
+                color = TvTextPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold
             )
             TvSingleLineText(
                 text = if (isFocused) "◀  $valueText  ▶" else valueText,
-                color = if (isFocused) TvFocusBorderColor else Color(0xFF94A3B8),
+                color = if (isFocused) TvFocusBorderColor else TvTextSecondary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -8356,8 +8356,8 @@ private fun TvBoxDanmakuStyleDialog(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column {
-                    TvSingleLineText("弹幕显示设置", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    TvSingleLineText("上下键切换选项 · 左右键调节数值", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                    TvSingleLineText("弹幕显示设置", color = TvTextPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    TvSingleLineText("上下键切换选项 · 左右键调节数值", color = TvTextSecondary, fontSize = 12.sp)
                 }
                 TvActionButton(
                     text = "完成",
@@ -8395,7 +8395,7 @@ private fun TvBoxDanmakuStyleDialog(
                 }
                 TvSingleLineText(
                     text = "同屏弹幕数量：${if (draft.maxCount <= 0) "自动优化" else "${draft.maxCount} 条"}",
-                    color = Color(0xFFE2E8F0),
+                    color = TvTextPrimary,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold
                 )
