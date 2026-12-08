@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -115,14 +116,29 @@ fun TvFocusCard(
     var isFocused by remember { mutableStateOf(false) }
     var cardCenter by remember { mutableStateOf(Offset.Unspecified) }
     val liquidMode = TvIsLiquidGlass
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused && enabled) (if (liquidMode) (focusScale + 0.02f) else focusScale) else 1f,
+    val targetScale = if (isFocused && enabled) (if (liquidMode) (focusScale + 0.03f) else focusScale) else 1f
+    val scaleXAnim by animateFloatAsState(
+        targetValue = targetScale,
         animationSpec = if (liquidMode) {
-            spring(dampingRatio = 0.58f, stiffness = 360f)
+            spring(dampingRatio = 0.48f, stiffness = 310f)
         } else {
             tween(durationMillis = 140)
         },
-        label = "tvFocusScale"
+        label = "tvFocusScaleX"
+    )
+    val scaleYAnim by animateFloatAsState(
+        targetValue = targetScale,
+        animationSpec = if (liquidMode) {
+            spring(dampingRatio = 0.54f, stiffness = 280f)
+        } else {
+            tween(durationMillis = 140)
+        },
+        label = "tvFocusScaleY"
+    )
+    val glintProgress by animateFloatAsState(
+        targetValue = if (liquidMode && isFocused) 1.35f else -0.35f,
+        animationSpec = tween(durationMillis = if (isFocused) 520 else 180),
+        label = "tvLiquidGlint"
     )
     val activeFocusCenter = if (liquidMode) TvLiquidFocusTracker.focusCenter else Offset.Unspecified
     val proximityBoost by animateFloatAsState(
@@ -130,9 +146,9 @@ fun TvFocusCard(
             val dx = cardCenter.x - activeFocusCenter.x
             val dy = cardCenter.y - activeFocusCenter.y
             val dist = kotlin.math.sqrt(dx * dx + dy * dy)
-            (1f - (dist / 480f)).coerceIn(0f, 1f)
+            (1f - (dist / 560f)).coerceIn(0f, 1f)
         } else 0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 240f),
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 210f),
         label = "tvLiquidProximity"
     )
 
@@ -143,11 +159,11 @@ fun TvFocusCard(
     }
     val bg = if (liquidMode) {
         val targetAlpha = when {
-            isFocused -> if (TvIsDarkTheme) 0.84f else 0.90f
-            selected -> if (TvIsDarkTheme) 0.76f else 0.84f
-            else -> if (TvIsDarkTheme) (0.64f + proximityBoost * 0.14f) else (0.72f + proximityBoost * 0.14f)
+            isFocused -> if (TvIsDarkTheme) 0.78f else 0.88f
+            selected -> if (TvIsDarkTheme) 0.68f else 0.80f
+            else -> if (TvIsDarkTheme) (0.54f + proximityBoost * 0.22f) else (0.64f + proximityBoost * 0.22f)
         }
-        rawBg.copy(alpha = targetAlpha.coerceIn(0.45f, 0.96f))
+        rawBg.copy(alpha = targetAlpha.coerceIn(0.45f, 0.94f))
     } else {
         rawBg
     }
@@ -164,20 +180,64 @@ fun TvFocusCard(
         Modifier
     }
 
+    val glassOverlayMod = if (liquidMode) {
+        Modifier.drawWithContent {
+            drawContent()
+            val w = size.width
+            val h = size.height
+            // 1. 顶部曲面液态玻璃高光穹顶（覆盖在海报/按钮前景之上，呈现真实玻璃反光）
+            val domeAlpha = when {
+                isFocused -> if (TvIsDarkTheme) 0.26f else 0.52f
+                else -> if (TvIsDarkTheme) (0.07f + proximityBoost * 0.14f) else (0.22f + proximityBoost * 0.22f)
+            }
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color.White.copy(alpha = domeAlpha), Color.White.copy(alpha = domeAlpha * 0.22f), Color.Transparent),
+                    startY = 0f,
+                    endY = h * 0.52f
+                )
+            )
+            // 2. 获焦时斜向扫过的液态反光束（Liquid Glint Sweep）
+            if (glintProgress in -0.25f..1.25f) {
+                val cx = w * glintProgress
+                val band = (w * 0.42f).coerceAtLeast(60f)
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = if (TvIsDarkTheme) 0.28f else 0.45f),
+                            Color.Transparent
+                        ),
+                        start = Offset(cx - band, 0f),
+                        end = Offset(cx + band, h)
+                    )
+                )
+            }
+            // 3. 邻近光影联动内辉光（随焦点距离照亮旁边卡片）
+            if (!isFocused && proximityBoost > 0.05f) {
+                drawRect(
+                    color = Color.White.copy(alpha = proximityBoost * (if (TvIsDarkTheme) 0.10f else 0.22f))
+                )
+            }
+        }
+    } else {
+        Modifier
+    }
+
     val glassBorderMod = if (liquidMode) {
         val rimHighlight = if (TvIsDarkTheme) {
-            Color.White.copy(alpha = if (isFocused) 0.72f else (0.20f + proximityBoost * 0.28f))
+            Color.White.copy(alpha = if (isFocused) 0.92f else (0.28f + proximityBoost * 0.42f))
         } else {
-            Color.White.copy(alpha = if (isFocused) 0.95f else (0.55f + proximityBoost * 0.30f))
+            Color.White.copy(alpha = if (isFocused) 1.0f else (0.72f + proximityBoost * 0.25f))
         }
-        val rimTail = if (TvIsDarkTheme) {
-            Color.White.copy(alpha = if (isFocused) 0.28f else 0.08f)
+        val rimMid = if (TvIsDarkTheme) {
+            Color(0xFF94A3B8).copy(alpha = if (isFocused) 0.48f else (0.14f + proximityBoost * 0.16f))
         } else {
-            Color(0xFF94A3B8).copy(alpha = if (isFocused) 0.45f else 0.20f)
+            Color(0xFF64748B).copy(alpha = if (isFocused) 0.55f else (0.22f + proximityBoost * 0.18f))
         }
         Modifier.border(
-            width = if (isFocused) (focusedBorderWidth + 0.3.dp) else 1.dp,
-            brush = Brush.linearGradient(listOf(rimHighlight, rimTail, rimHighlight.copy(alpha = rimHighlight.alpha * 0.55f))),
+            width = if (isFocused) (focusedBorderWidth + 0.8.dp) else (1.1.dp + (proximityBoost * 0.5f).dp),
+            brush = Brush.linearGradient(listOf(rimHighlight, rimMid, rimHighlight.copy(alpha = rimHighlight.alpha * 0.72f))),
             shape = shape
         )
     } else {
@@ -203,31 +263,17 @@ fun TvFocusCard(
                 }
             }
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                scaleX = scaleXAnim
+                scaleY = scaleYAnim
             }
             .shadow(
-                elevation = if (isFocused && enabled) (if (liquidMode) 14.dp else 10.dp) else 0.dp,
+                elevation = if (isFocused && enabled) (if (liquidMode) 18.dp else 10.dp) else (if (liquidMode && proximityBoost > 0.2f) 4.dp else 0.dp),
                 shape = shape,
-                ambientColor = focusedBorderColor.copy(alpha = if (liquidMode) 0.35f else 0.45f),
-                spotColor = focusedBorderColor.copy(alpha = if (liquidMode) 0.45f else 0.55f)
+                ambientColor = if (liquidMode) Color.White.copy(alpha = 0.45f) else focusedBorderColor.copy(alpha = 0.45f),
+                spotColor = if (liquidMode) Color.White.copy(alpha = 0.55f) else focusedBorderColor.copy(alpha = 0.55f)
             )
             .clip(shape)
             .background(bg, shape)
-            .then(
-                if (liquidMode) {
-                    Modifier.background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = if (isFocused) (if (TvIsDarkTheme) 0.16f else 0.38f) else (if (TvIsDarkTheme) (0.05f + proximityBoost * 0.08f) else (0.18f + proximityBoost * 0.14f))),
-                                Color.Transparent
-                            )
-                        ),
-                        shape
-                    )
-                } else Modifier
-            )
-            .then(glassBorderMod)
             .then(reqModifier)
             .onFocusChanged { state ->
                 isFocused = state.isFocused
@@ -254,7 +300,9 @@ fun TvFocusCard(
                 onClick = onClick
             )
     ) {
-        content(isFocused)
+        Box(modifier = glassOverlayMod.then(glassBorderMod)) {
+            content(isFocused)
+        }
     }
 }
 

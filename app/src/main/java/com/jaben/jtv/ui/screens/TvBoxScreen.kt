@@ -3540,17 +3540,28 @@ fun TvBoxScreen(
                     if (isLiquidTheme) {
                         Modifier.drawBehind {
                             val orbCenter = smoothLightCenter
-                            val orbRadius = (size.maxDimension * 0.42f).coerceAtLeast(360f)
+                            val orbRadius = (size.maxDimension * 0.46f).coerceAtLeast(420f)
                             val isDarkThemeNow = com.jaben.jtv.ui.components.TvIsDarkTheme
+                            // 1. 静态大气折射底光（让半透明玻璃卡片能透出层次感）
+                            drawRect(
+                                brush = Brush.linearGradient(
+                                    colors = if (isDarkThemeNow) {
+                                        listOf(Color(0xFF1A2230), Color(0xFF090B0F), Color(0xFF151B26))
+                                    } else {
+                                        listOf(Color(0xFFE2E8F2), Color(0xFFF6F8FC), Color(0xFFDCE4F0))
+                                    }
+                                )
+                            )
+                            // 2. 跟随焦点的液态光心（黏连弹性游走）
                             val primaryOrb = if (isDarkThemeNow) {
-                                Color.White.copy(alpha = 0.10f)
+                                Color.White.copy(alpha = 0.20f)
                             } else {
-                                Color.White.copy(alpha = 0.75f)
+                                Color.White.copy(alpha = 0.92f)
                             }
                             val secondaryOrb = if (isDarkThemeNow) {
-                                Color(0xFF94A3B8).copy(alpha = 0.07f)
+                                Color(0xFF94A3B8).copy(alpha = 0.14f)
                             } else {
-                                Color(0xFFCBD5E1).copy(alpha = 0.36f)
+                                Color(0xFF94A3B8).copy(alpha = 0.24f)
                             }
                             drawCircle(
                                 brush = Brush.radialGradient(
@@ -3589,7 +3600,7 @@ fun TvBoxScreen(
                                 if (selectedDetail != null) exitDetailPlayer()
                                 else showTopRepoMenu = true
                             },
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(50),
                             modifier = Modifier.onPreviewKeyEvent { ev ->
                                 if (ev.type == KeyEventType.KeyDown &&
                                     ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&

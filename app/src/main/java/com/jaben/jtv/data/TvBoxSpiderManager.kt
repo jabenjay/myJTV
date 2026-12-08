@@ -450,14 +450,7 @@ class TvBoxSpiderManager(
                         }
                     }
                 }
-                runCatching {
-                    val proxyCls = runCatching { loader.loadClass("com.github.catvod.spider.Proxy") }.getOrNull()
-                        ?: runCatching { loader.loadClass("com.github.catvod.Proxy") }.getOrNull()
-                    proxyCls?.let { cls ->
-                        runCatching { cls.getMethod("init").invoke(null) }
-                            .onFailure { runCatching { cls.getMethod("init", Context::class.java).invoke(null, appContext) } }
-                    }
-                }
+                // 不在加载 spider.jar 时主动触发 Proxy.init()，避免第三方 jar 自动下载 Go 代理/MYCR 并反复弹出 Toast 提示
             }
             onLog?.invoke("[JAR-OK] 加载成功: $url (${sizeBytes / 1024}KB)")
             classLoaders[url] = loader
