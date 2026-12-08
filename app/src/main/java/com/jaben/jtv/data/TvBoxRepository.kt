@@ -1875,10 +1875,14 @@ class TvBoxRepository(context: Context) {
         ranked
     }
 
-    suspend fun resolveSpiderPlayResult(site: TvBoxSite, flag: String, id: String): Pair<String, Map<String, String>>? {
+    suspend fun resolveSpiderPlayInfo(site: TvBoxSite, flag: String, id: String): TvBoxSpiderManager.SpiderPlayResult? {
         if (site.isHttpDirectSupported || (!site.isPythonSpider && !site.isJsSpider && !site.isXbpqOrXyq && !getEnableJarSpider())) return null
         val jarUrl = site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() }
-        return spiderManager.playerContentWithHeaders(site, jarUrl, flag, id)
+        return spiderManager.playerContentResult(site, jarUrl, flag, id)
+    }
+
+    suspend fun resolveSpiderPlayResult(site: TvBoxSite, flag: String, id: String): Pair<String, Map<String, String>>? {
+        return resolveSpiderPlayInfo(site, flag, id)?.let { it.url to it.headers }
     }
 
     suspend fun resolveSpiderPlayUrl(site: TvBoxSite, flag: String, id: String): String? {

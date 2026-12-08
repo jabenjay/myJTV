@@ -1092,6 +1092,7 @@ fun TvBoxScreen(
         resolvedStreamUrl.startsWith("content://", ignoreCase = true)
     ) localExoPlayer else sharedExoPlayer
     var sniffingWebUrl by remember { mutableStateOf<String?>(null) }
+    var isProbingStream by remember { mutableStateOf(false) }
     var initialSeekMs by remember { mutableLongStateOf(0L) }
     var isFullscreen by remember { mutableStateOf(false) }
     var isSearchPage by remember { mutableStateOf(false) }
@@ -1556,11 +1557,11 @@ fun TvBoxScreen(
 
     fun isDirectMediaUrl(url: String): Boolean {
         val lower = url.trim().lowercase(Locale.ROOT)
-        if (lower.startsWith("content://") || lower.startsWith("file://") || lower.startsWith("/")) {
+        if (lower.startsWith("content://") || lower.startsWith("file://") || lower.startsWith("/") || lower.startsWith("data:application/dash+xml")) {
             return true
         }
         val cleanPath = lower.substringBefore('?').substringBefore('#')
-        val exts = listOf(".m3u8", ".mp4", ".mkv", ".ts", ".mov", ".m4v", ".avi", ".flv", ".webm", ".wmv", ".3gp", ".mpg", ".mpeg", ".rmvb", ".rm", ".vob")
+        val exts = listOf(".m3u8", ".mp4", ".mpd", ".mkv", ".ts", ".mov", ".m4v", ".avi", ".flv", ".webm", ".wmv", ".3gp", ".mpg", ".mpeg", ".rmvb", ".rm", ".vob")
         return exts.any { cleanPath.endsWith(it) || lower.contains("$it?") }
     }
 
@@ -1609,8 +1610,14 @@ fun TvBoxScreen(
         failoverJob?.cancel()
 
         val rawUrl = ep.url.trim()
-        val curPlaySite = parsedConfig?.sites?.firstOrNull { it.key == detail.item.siteKey }
+        val curPlaySite = (if (detail.item.siteApi.isNotEmpty()) {
+            parsedConfig?.sites?.firstOrNull { it.effectiveApi == detail.item.siteApi }
+                ?: knownSitesByApi[detail.item.siteApi]
+                ?: TvBoxRepository.BUILTIN_DIRECT_CMS_SITES.firstOrNull { it.effectiveApi == detail.item.siteApi }
+        } else null)
+            ?: parsedConfig?.sites?.firstOrNull { it.key == detail.item.siteKey }
             ?: knownSitesByKey[detail.item.siteKey]
+            ?: TvBoxRepository.BUILTIN_DIRECT_CMS_SITES.firstOrNull { it.key == detail.item.siteKey }
             ?: activeSite
         tvBoxActivePlayHeaders.set(emptyMap())
         var isResolvingSpiderPlay = false
@@ -1627,19 +1634,23 @@ fun TvBoxScreen(
             scope.launch {
                 val spRes = try {
                     kotlinx.coroutines.withTimeoutOrNull(18_000L) {
-                        repo.resolveSpiderPlayResult(curPlaySite, lineFlag, rawUrl)
+                        repo.resolveSpiderPlayInfo(curPlaySite, lineFlag, rawUrl)
                     }
                 } finally {
                     isResolvingSpiderPlay = false
                 }
                 if (activePlaybackToken == token) {
-                    if (spRes != null && spRes.first.isNotBlank()) {
-                        tvBoxActivePlayHeaders.set(spRes.second)
-                        resolvedStreamUrl = spRes.first
+                    if (spRes != null && spRes.url.isNotBlank() && !spRes.needsParse) {
+                        tvBoxActivePlayHeaders.set(spRes.headers)
+                        resolvedStreamUrl = spRes.url
                     } else {
+                        if (spRes != null && spRes.headers.isNotEmpty()) {
+                            tvBoxActivePlayHeaders.set(spRes.headers)
+                        }
+                        val targetRaw = spRes?.url?.takeIf { it.isNotBlank() } ?: rawUrl
                         val parsePrefix = parsedConfig?.parses?.firstOrNull { it.type == 0 || it.type == 1 }?.url
                             ?: curPlaySite.playUrl.takeIf { it.isNotBlank() }
-                        val candidateSniff = if (!parsePrefix.isNullOrBlank() && !rawUrl.startsWith(parsePrefix)) "$parsePrefix$rawUrl" else rawUrl
+                        val candidateSniff = if (!parsePrefix.isNullOrBlank() && !targetRaw.startsWith(parsePrefix)) "$parsePrefix$targetRaw" else targetRaw
                         if (candidateSniff.startsWith("http://", ignoreCase = true) || candidateSniff.startsWith("https://", ignoreCase = true)) {
                             sniffingWebUrl = candidateSniff
                         } else {
@@ -1681,7 +1692,7 @@ fun TvBoxScreen(
                     repo.recordSitePlayOutcome(detail.item.siteKey, true)
                     return@launch
                 }
-                if (step >= 3 && sharedExoPlayer.playerError != null) {
+                if (step >= 3 && !isProbingStream && sharedExoPlayer.playerError != null) {
                     repo.recordSitePlayOutcome(detail.item.siteKey, false)
                     break
                 }
@@ -1716,17 +1727,24 @@ fun TvBoxScreen(
             var siteCandidates = searchResultItems.filter {
                 it.vodName.trim().equals(title, ignoreCase = true) && it.siteKey !in triedSiteKeys
             }
+            val mergedForLookup = repo.getSearchableMergedSites(parsedConfig?.sites.orEmpty())
+            mergedForLookup.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
             if (siteCandidates.isEmpty()) {
-                val httpSites = repo.getSearchableMergedSites(parsedConfig?.sites.orEmpty())
-                val found = repo.searchSitesConcurrently(sites = httpSites.take(24), keyword = title, threads = tvSearchThreads)
+                val found = repo.searchSitesConcurrently(sites = mergedForLookup.take(24), keyword = title, threads = tvSearchThreads)
                 siteCandidates = found.filter {
                     it.vodName.trim().equals(title, ignoreCase = true) && it.siteKey !in triedSiteKeys
                 }
             }
-            for (cand in siteCandidates.take(4)) {
+            for (cand in siteCandidates.take(8)) {
                 triedSiteKeys.add(cand.siteKey)
-                val candSite = parsedConfig?.sites?.firstOrNull { it.key == cand.siteKey }
+                val candSite = (if (cand.siteApi.isNotEmpty()) {
+                    parsedConfig?.sites?.firstOrNull { it.effectiveApi == cand.siteApi }
+                        ?: knownSitesByApi[cand.siteApi]
+                        ?: mergedForLookup.firstOrNull { it.effectiveApi == cand.siteApi }
+                } else null)
+                    ?: parsedConfig?.sites?.firstOrNull { it.key == cand.siteKey }
                     ?: knownSitesByKey[cand.siteKey]
+                    ?: mergedForLookup.firstOrNull { it.key == cand.siteKey }
                     ?: TvBoxRepository.BUILTIN_DIRECT_CMS_SITES.firstOrNull { it.key == cand.siteKey }
                     ?: continue
                 val nextDetail = runCatching { repo.fetchVodDetail(candSite, cand.vodId) }.getOrNull()
@@ -1912,6 +1930,7 @@ fun TvBoxScreen(
         }
         resolvedStreamUrl = ""
         sniffingWebUrl = null
+        isProbingStream = false
         triedLineIndices.clear()
         triedSiteKeys.clear()
         triedSiteKeys.add(item.siteKey)
@@ -1964,9 +1983,10 @@ fun TvBoxScreen(
                     ?: knownSitesByKey[item.siteKey]
                     ?: TvBoxRepository.BUILTIN_DIRECT_CMS_SITES.firstOrNull { it.key == item.siteKey }
                 if (site == null) {
-                    val collected = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
+                    val collected = repo.getSearchableMergedSites(parsedConfig?.sites.orEmpty())
                     collected.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
-                    site = collected.firstOrNull { it.key == item.siteKey }
+                    site = (if (item.siteApi.isNotEmpty()) collected.firstOrNull { it.effectiveApi == item.siteApi } else null)
+                        ?: collected.firstOrNull { it.key == item.siteKey }
                 }
                 if (site == null) {
                     site = activeSite
@@ -1988,14 +2008,22 @@ fun TvBoxScreen(
                     itemHint.contains("token") ||
                     itemHint.contains("排序")
 
-                var detail = runCatching { repo.fetchVodDetail(site, item.vodId) }.getOrNull()?.takeIf { it.playLines.isNotEmpty() }
-                var lastErr: Throwable? = null
+                val primaryRes = runCatching { repo.fetchVodDetail(site, item.vodId) }
+                var detail = primaryRes.getOrNull()?.takeIf { it.playLines.isNotEmpty() }
+                var lastErr: Throwable? = primaryRes.exceptionOrNull()
                 if (detail == null && !isConfigOrCloudItem) {
+                    repo.recordSitePlayOutcome(site.key, false)
+                    val mergedAll = repo.getSearchableMergedSites(parsedConfig?.sites.orEmpty())
+                    mergedAll.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
                     val alts = searchResultItems.filter {
-                        it.vodName.equals(item.vodName, ignoreCase = true) && it.siteKey != item.siteKey
-                    }.take(4)
+                        it.vodName.trim().equals(item.vodName.trim(), ignoreCase = true) && it.siteKey != item.siteKey
+                    }.take(10)
                     for (alt in alts) {
-                        val altSite = parsedConfig?.sites?.firstOrNull { it.key == alt.siteKey }
+                        val altSite = (if (alt.siteApi.isNotEmpty()) {
+                            parsedConfig?.sites?.firstOrNull { it.effectiveApi == alt.siteApi }
+                                ?: knownSitesByApi[alt.siteApi]
+                        } else null)
+                            ?: parsedConfig?.sites?.firstOrNull { it.key == alt.siteKey }
                             ?: knownSitesByKey[alt.siteKey]
                             ?: TvBoxRepository.BUILTIN_DIRECT_CMS_SITES.firstOrNull { it.key == alt.siteKey }
                             ?: continue
@@ -2005,7 +2033,31 @@ fun TvBoxScreen(
                             detail = altDetail
                             break
                         } else {
-                            lastErr = altRes.exceptionOrNull()
+                            lastErr = altRes.exceptionOrNull() ?: lastErr
+                        }
+                    }
+                    if (detail == null && item.vodName.isNotBlank()) {
+                        val extraSites = mergedAll.filter { it.key != site.key && it.key !in alts.map { a -> a.siteKey } }.take(24)
+                        if (extraSites.isNotEmpty()) {
+                            val foundAlts = repo.searchSitesConcurrently(
+                                sites = extraSites,
+                                keyword = item.vodName.trim(),
+                                threads = tvSearchThreads
+                            ).filter { it.vodName.trim().equals(item.vodName.trim(), ignoreCase = true) }
+                            for (alt in foundAlts.take(6)) {
+                                val altSite = knownSitesByApi[alt.siteApi]
+                                    ?: knownSitesByKey[alt.siteKey]
+                                    ?: extraSites.firstOrNull { it.key == alt.siteKey }
+                                    ?: continue
+                                val altRes = runCatching { repo.fetchVodDetail(altSite, alt.vodId) }
+                                val altDetail = altRes.getOrNull()
+                                if (altDetail != null && altDetail.playLines.isNotEmpty()) {
+                                    detail = altDetail
+                                    break
+                                } else {
+                                    lastErr = altRes.exceptionOrNull() ?: lastErr
+                                }
+                            }
                         }
                     }
                 }
@@ -2975,6 +3027,20 @@ fun TvBoxScreen(
                     } else null,
                     onOpenDownloadDialog = { openEpisodeDownload() },
                     onOpenDownloader = { showDownloadsDialog = true },
+                    onProbingStreamChange = { isProbingStream = it },
+                    onSniffFallback = { badUrl ->
+                        val parsePrefix = parsedConfig?.parses?.firstOrNull { it.type == 0 || it.type == 1 }?.url
+                            ?: activeSite?.playUrl?.takeIf { it.isNotBlank() }
+                        val candidateSniff = if (!parsePrefix.isNullOrBlank() && !badUrl.startsWith(parsePrefix)) "$parsePrefix$badUrl" else badUrl
+                        if (candidateSniff.startsWith("http://", ignoreCase = true) || candidateSniff.startsWith("https://", ignoreCase = true)) {
+                            runCatching {
+                                sharedExoPlayer.stop()
+                                sharedExoPlayer.clearMediaItems()
+                            }
+                            resolvedStreamUrl = ""
+                            sniffingWebUrl = candidateSniff
+                        }
+                    },
                     onLocalErrorFallback = {
                         val curDetail = selectedDetail
                         if (curDetail != null && curDetail.playLines.size > 1) {
@@ -4892,6 +4958,8 @@ private fun TvBoxPlayerSection(
     onOpenDownloadDialog: () -> Unit = {},
     onOpenDownloader: () -> Unit = {},
     onLocalErrorFallback: (() -> Unit)? = null,
+    onProbingStreamChange: ((Boolean) -> Unit)? = null,
+    onSniffFallback: ((String) -> Unit)? = null,
     onNextEpisode: () -> Unit,
     suppressRootFocus: Boolean = false,
     playerPrefs: TvPlayerPrefsState = TvPlayerPrefsState(),
@@ -5112,6 +5180,11 @@ private fun TvBoxPlayerSection(
     }
 
     val latestLocalFallback by rememberUpdatedState(onLocalErrorFallback)
+    val latestOnSniffFallback by rememberUpdatedState(onSniffFallback)
+    val latestOnProbingChange by rememberUpdatedState(onProbingStreamChange)
+    var forcedMimeType by remember(streamUrl) { mutableStateOf<String?>(null) }
+    var probedFailedUrl by remember(streamUrl) { mutableStateOf<String?>(null) }
+    var lastPreparedMime by remember(streamUrl) { mutableStateOf<String?>(null) }
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -5164,7 +5237,74 @@ private fun TvBoxPlayerSection(
                 }
                 val causeMsg = error.cause?.message?.takeIf { it.isNotBlank() }
                 val baseMsg = error.localizedMessage ?: "视频播放失败"
-                playerError = if (causeMsg != null && !baseMsg.contains(causeMsg)) "$baseMsg ($causeMsg)" else baseMsg
+                val rawErrMsg = "$baseMsg ${causeMsg.orEmpty()}"
+                val isExtractorFailure = !isLocalMedia && (
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                        rawErrMsg.contains("None of the available extractors", ignoreCase = true) ||
+                        rawErrMsg.contains("UnrecognizedInputFormatException", ignoreCase = true)
+                    )
+                if (isExtractorFailure && probedFailedUrl != streamUrl && streamUrl.startsWith("http", ignoreCase = true)) {
+                    val targetUrl = streamUrl
+                    probedFailedUrl = targetUrl
+                    playerError = null
+                    isBuffering = true
+                    latestOnProbingChange?.invoke(true)
+                    scope.launch(Dispatchers.IO) {
+                        val probe = runCatching {
+                            val hdrs = tvBoxActivePlayHeaders.get()
+                            val client = okhttp3.OkHttpClient.Builder()
+                                .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+                                .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+                                .followRedirects(true)
+                                .build()
+                            val reqBuilder = okhttp3.Request.Builder()
+                                .url(targetUrl)
+                                .header("Range", "bytes=0-2047")
+                            hdrs.forEach { (k, v) ->
+                                if (k.isNotBlank() && v.isNotBlank()) reqBuilder.header(k, v)
+                            }
+                            client.newCall(reqBuilder.build()).execute().use { resp ->
+                                val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+                                val bytes = resp.body?.source()?.let { src ->
+                                    src.request(2048)
+                                    val buf = src.buffer.clone()
+                                    val len = buf.size.coerceAtMost(2048L).toInt()
+                                    buf.readUtf8(len.toLong())
+                                }.orEmpty()
+                                ct to bytes
+                            }
+                        }.getOrNull()
+                        withContext(Dispatchers.Main) {
+                            latestOnProbingChange?.invoke(false)
+                            if (streamUrl != targetUrl) return@withContext
+                            val ct = probe?.first.orEmpty()
+                            val head = probe?.second?.trimStart().orEmpty()
+                            when {
+                                (ct.contains("mpegurl") || head.startsWith("#EXTM3U")) && forcedMimeType != androidx.media3.common.MimeTypes.APPLICATION_M3U8 -> {
+                                    forcedMimeType = androidx.media3.common.MimeTypes.APPLICATION_M3U8
+                                }
+                                (ct.contains("dash+xml") || head.contains("<MPD", ignoreCase = true)) && forcedMimeType != androidx.media3.common.MimeTypes.APPLICATION_MPD -> {
+                                    forcedMimeType = androidx.media3.common.MimeTypes.APPLICATION_MPD
+                                }
+                                (ct.contains("text/html") || head.startsWith("<!doctype", ignoreCase = true) || head.startsWith("<html", ignoreCase = true) || head.contains("<script", ignoreCase = true)) && latestOnSniffFallback != null -> {
+                                    latestOnSniffFallback?.invoke(targetUrl)
+                                }
+                                else -> {
+                                    isBuffering = false
+                                    playerError = "该片源格式不支持或已失效，请切换其他片源"
+                                }
+                            }
+                        }
+                    }
+                    return
+                }
+                playerError = if (isExtractorFailure) {
+                    "该片源格式不支持或已失效，请切换其他片源"
+                } else if (causeMsg != null && !baseMsg.contains(causeMsg)) {
+                    "$baseMsg ($causeMsg)"
+                } else {
+                    baseMsg
+                }
             }
         }
         exoPlayer.addListener(listener)
@@ -5282,21 +5422,28 @@ private fun TvBoxPlayerSection(
         }
     }
 
-    LaunchedEffect(exoPlayer, streamUrl, isLocalMedia) {
+    LaunchedEffect(exoPlayer, streamUrl, isLocalMedia, forcedMimeType) {
         playerError = null
         if (streamUrl.isNotBlank() && !useNativeMediaPlayer) {
             val currentUri = exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString()
-            if (currentUri != streamUrl) {
+            val targetMime = forcedMimeType ?: when {
+                streamUrl.startsWith("data:application/dash+xml", ignoreCase = true) ||
+                    streamUrl.substringBefore('?').endsWith(".mpd", ignoreCase = true) ||
+                    streamUrl.contains(".mpd", ignoreCase = true) -> androidx.media3.common.MimeTypes.APPLICATION_MPD
+                streamUrl.substringBefore('?').endsWith(".m3u8", ignoreCase = true) ||
+                    streamUrl.contains(".m3u8?", ignoreCase = true) ||
+                    streamUrl.contains("/m3u8", ignoreCase = true) -> androidx.media3.common.MimeTypes.APPLICATION_M3U8
+                else -> null
+            }
+            if (currentUri != streamUrl || (forcedMimeType != null && lastPreparedMime != forcedMimeType)) {
+                lastPreparedMime = targetMime
                 playbackSpeed = 1.0f
                 longPressSeekMode = 0
                 exoPlayer.setPlaybackSpeed(1.0f)
                 exoPlayer.volume = 1.0f
                 val mediaItemBuilder = MediaItem.Builder().setUri(android.net.Uri.parse(streamUrl))
-                if (streamUrl.startsWith("data:application/dash+xml", ignoreCase = true) ||
-                    streamUrl.substringBefore('?').endsWith(".mpd", ignoreCase = true) ||
-                    streamUrl.contains(".mpd", ignoreCase = true)
-                ) {
-                    mediaItemBuilder.setMimeType(androidx.media3.common.MimeTypes.APPLICATION_MPD)
+                if (targetMime != null) {
+                    mediaItemBuilder.setMimeType(targetMime)
                 }
                 exoPlayer.setMediaItem(mediaItemBuilder.build())
                 exoPlayer.prepare()

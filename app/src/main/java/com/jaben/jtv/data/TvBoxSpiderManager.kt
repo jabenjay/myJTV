@@ -214,7 +214,34 @@ class TvBoxSpiderManager(
         }
     }
 
-    private fun parsePlayerJsonWithHeaders(raw: String): Pair<String, Map<String, String>>? {
+    data class SpiderPlayResult(
+        val url: String,
+        val headers: Map<String, String> = emptyMap(),
+        val needsParse: Boolean = false
+    )
+
+    private fun isDirectPlayableMediaUrl(url: String): Boolean {
+        val lower = url.trim().lowercase(Locale.ROOT)
+        if (lower.startsWith("data:application/dash+xml") || lower.startsWith("data:")) return true
+        val cleanPath = lower.substringBefore('?').substringBefore('#')
+        val exts = listOf(".m3u8", ".mp4", ".mpd", ".mkv", ".ts", ".mov", ".m4v", ".avi", ".flv", ".webm", ".wmv", ".3gp", ".mpg", ".mpeg", ".rmvb", ".rm", ".vob", ".mp3", ".aac", ".m4a")
+        return exts.any { cleanPath.endsWith(it) || lower.contains("$it?") }
+    }
+
+    private fun isLikelyWebPageUrl(url: String): Boolean {
+        val lower = url.trim().lowercase(Locale.ROOT)
+        if (isDirectPlayableMediaUrl(lower)) return false
+        val cleanPath = lower.substringBefore('?').substringBefore('#')
+        if (cleanPath.endsWith(".html") || cleanPath.endsWith(".htm") || cleanPath.endsWith(".shtml") || cleanPath.endsWith(".php") || cleanPath.endsWith(".aspx")) {
+            return true
+        }
+        return listOf(
+            "v.qq.com/x/", "iqiyi.com/v_", "v.youku.com/", "mgtv.com/b/",
+            "bilibili.com/video/", "bilibili.com/bangumi/", "ixigua.com/", "le.com/ptv/"
+        ).any { lower.contains(it) }
+    }
+
+    private fun parseSpiderPlayResult(raw: String): SpiderPlayResult? {
         if (raw.isBlank()) return null
         return runCatching {
             val o = JSONObject(raw)
@@ -245,9 +272,17 @@ class TvBoxSpiderManager(
                 val v = hdrObj.optString(k).trim()
                 if (k.isNotBlank() && v.isNotBlank()) headers[k] = v
             }
-            resolvedUrl to headers
+            val parseFlag = o.optInt("parse", 0)
+            val jxFlag = o.optInt("jx", 0)
+            val formatHint = o.optString("format").lowercase(Locale.ROOT)
+            val needsParse = ((parseFlag == 1 || jxFlag == 1 || formatHint.contains("html")) && !isDirectPlayableMediaUrl(resolvedUrl)) ||
+                isLikelyWebPageUrl(resolvedUrl)
+            SpiderPlayResult(url = resolvedUrl, headers = headers, needsParse = needsParse)
         }.getOrNull()
     }
+
+    private fun parsePlayerJsonWithHeaders(raw: String): Pair<String, Map<String, String>>? =
+        parseSpiderPlayResult(raw)?.let { it.url to it.headers }
 
     suspend fun prewarmPlugins(prioritySites: List<TvBoxSite>, configSpiderUrl: String) = withContext(Dispatchers.IO) {
         TvBoxCloudDriveAuthManager.syncToSpiderStorage(appContext)
@@ -347,17 +382,17 @@ class TvBoxSpiderManager(
             return@withContext null
         }
         val failAt = failedJarCooldown[url]
-        if (failAt != null && System.currentTimeMillis() - failAt < 60_000L) return@withContext null
+        if (failAt != null && System.currentTimeMillis() - failAt < 15_000L) return@withContext null
         classLoaders[url]?.let { return@withContext it }
         loaderMutex.withLock {
             val failAtLocked = failedJarCooldown[url]
-            if (failAtLocked != null && System.currentTimeMillis() - failAtLocked < 60_000L) return@withLock null
+            if (failAtLocked != null && System.currentTimeMillis() - failAtLocked < 15_000L) return@withLock null
             classLoaders[url]?.let { return@withLock it }
             val loaded = runCatching {
                 val hash = md5Hex(url)
                 val jarFile = File(jarCacheDir, "$hash.jar")
                 if (!jarFile.exists() || jarFile.length() < 1024L) {
-                    val bytes = downloadBytes(url, 12_000)
+                    val bytes = downloadBytes(url, 20_000)
                     if (bytes.size > 40 * 1024 * 1024) {
                         throw IllegalStateException("插件包体积过大 (${bytes.size / (1024 * 1024)}MB)")
                     }
@@ -394,15 +429,17 @@ class TvBoxSpiderManager(
             }
             val (loader, sizeBytes) = loaded.getOrThrow()
             TvBoxCloudDriveAuthManager.syncToSpiderStorage(appContext)
-            // Init.init 必须在主线程执行（优先传入当前前台 Activity，确保插件原生 AlertDialog 拥有有效 Window Token）
+            // Init.init 必须在主线程执行：先传 appContext 避免部分 spider.jar 强转 (Application) 崩溃，再通过 setActivity 注入前台 Activity
             withContext(Dispatchers.Main) {
                 val fgActivity = JtvApplication.currentForegroundActivity()
-                val activeCtx: Context = fgActivity ?: appContext
                 runCatching {
                     val initCls = loader.loadClass("com.github.catvod.spider.Init")
                     val mCtx = runCatching { initCls.getMethod("init", Context::class.java) }.getOrNull()
                     if (mCtx != null) {
-                        mCtx.invoke(null, activeCtx)
+                        val r = runCatching { mCtx.invoke(null, appContext) }
+                        if (r.isFailure && fgActivity != null) {
+                            runCatching { mCtx.invoke(null, fgActivity) }
+                        }
                     } else if (appContext is android.app.Application) {
                         initCls.getMethod("init", android.app.Application::class.java).invoke(null, appContext)
                     }
@@ -417,7 +454,7 @@ class TvBoxSpiderManager(
                         ?: runCatching { loader.loadClass("com.github.catvod.Proxy") }.getOrNull()
                     proxyCls?.let { cls ->
                         runCatching { cls.getMethod("init").invoke(null) }
-                            .onFailure { runCatching { cls.getMethod("init", Context::class.java).invoke(null, activeCtx) } }
+                            .onFailure { runCatching { cls.getMethod("init", Context::class.java).invoke(null, appContext) } }
                     }
                 }
             }
@@ -538,7 +575,8 @@ class TvBoxSpiderManager(
             val instance = clazz.getDeclaredConstructor().newInstance()
             val rawExtText = resolveExtString(site.ext, forceDownloadJson = false)
             val extText = injectCloudDriveAuthIntoExt(site, rawExtText)
-            val initCtx: Context = JtvApplication.currentForegroundActivity() ?: appContext
+            val isCfgSite = site.api.contains("Config", ignoreCase = true) || site.name.contains("配置")
+            val initCtx: Context = if (isCfgSite) (JtvApplication.currentForegroundActivity() ?: appContext) else appContext
             val init2 = runCatching { clazz.getMethod("init", Context::class.java, String::class.java) }.getOrNull()
             if (init2 != null) {
                 init2.invoke(instance, initCtx, extText)
@@ -771,12 +809,12 @@ class TvBoxSpiderManager(
             null
         }
 
-    suspend fun playerContentWithHeaders(
+    suspend fun playerContentResult(
         site: TvBoxSite,
         configSpiderUrl: String,
         flag: String,
         id: String
-    ): Pair<String, Map<String, String>>? = withContext(Dispatchers.IO) {
+    ): SpiderPlayResult? = withContext(Dispatchers.IO) {
         if (site.isPythonSpider) {
             val pyPath = resolvePythonScriptPath(site) ?: return@withContext null
             val raw = runCatching {
@@ -784,13 +822,13 @@ class TvBoxSpiderManager(
                 ensurePythonStarted().getModule("py_spider_runner")
                     .callAttr("player_content", pyPath, extText, flag, id, "[]").toString()
             }.getOrDefault("")
-            return@withContext parsePlayerJsonWithHeaders(raw)
+            return@withContext parseSpiderPlayResult(raw)
         }
         if (site.isJsSpider) {
             val raw = runCatching {
                 evalJsSpider(site, "__tvbox_play(${JSONObject.quote(flag)}, ${JSONObject.quote(id)}, '[]')")
             }.getOrDefault("")
-            return@withContext parsePlayerJsonWithHeaders(raw)
+            return@withContext parseSpiderPlayResult(raw)
         }
         val inst = getSpiderInstance(site, configSpiderUrl) ?: return@withContext null
         val raw = runCatching {
@@ -801,8 +839,16 @@ class TvBoxSpiderManager(
                 List::class.java
             ).invoke(inst, flag, id, emptyList<String>()) as? String
         }.getOrNull().orEmpty()
-        parsePlayerJsonWithHeaders(raw)
+        parseSpiderPlayResult(raw)
     }
+
+    suspend fun playerContentWithHeaders(
+        site: TvBoxSite,
+        configSpiderUrl: String,
+        flag: String,
+        id: String
+    ): Pair<String, Map<String, String>>? =
+        playerContentResult(site, configSpiderUrl, flag, id)?.let { it.url to it.headers }
 
     suspend fun playerContent(site: TvBoxSite, configSpiderUrl: String, flag: String, id: String): String? =
         playerContentWithHeaders(site, configSpiderUrl, flag, id)?.first
