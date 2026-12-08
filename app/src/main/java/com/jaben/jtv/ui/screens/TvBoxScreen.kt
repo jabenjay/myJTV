@@ -6972,7 +6972,7 @@ private fun TvBoxOrganizeDialog(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TvBoxSettingsDialog(
     downloadManager: BrowserDownloadManager,
