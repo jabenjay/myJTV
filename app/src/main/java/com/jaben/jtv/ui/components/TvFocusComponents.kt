@@ -2,8 +2,14 @@ package com.jaben.jtv.ui.components
 
 import android.view.KeyEvent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -65,7 +71,17 @@ val TvTextPrimary: Color get() = TvThemeManager.activePreset.textPrimaryColor
 val TvTextSecondary: Color get() = TvThemeManager.activePreset.textSecondaryColor
 val TvAccentDeep: Color get() = TvThemeManager.activePreset.accentDeepColor
 val TvIsDarkTheme: Boolean get() = TvThemeManager.activePreset.isDark
-val TvBorderSubtle: Color get() = if (TvIsDarkTheme) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.07f)
+val TvIsLiquidGlass: Boolean get() = TvThemeManager.activePreset.isLiquidGlass
+val TvBorderSubtle: Color get() = when {
+    TvIsLiquidGlass && TvIsDarkTheme -> Color.White.copy(alpha = 0.16f)
+    TvIsLiquidGlass && !TvIsDarkTheme -> Color.White.copy(alpha = 0.65f)
+    TvIsDarkTheme -> Color.White.copy(alpha = 0.06f)
+    else -> Color.Black.copy(alpha = 0.07f)
+}
+
+object TvLiquidFocusTracker {
+    var focusCenter by mutableStateOf(Offset.Unspecified)
+}
 
 fun isDpadConfirmKey(nativeKeyCode: Int): Boolean {
     return nativeKeyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
@@ -97,16 +113,45 @@ fun TvFocusCard(
     content: @Composable BoxScope.(isFocused: Boolean) -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    var cardCenter by remember { mutableStateOf(Offset.Unspecified) }
+    val liquidMode = TvIsLiquidGlass
     val scale by animateFloatAsState(
-        targetValue = if (isFocused && enabled) focusScale else 1f,
-        animationSpec = tween(durationMillis = 140),
+        targetValue = if (isFocused && enabled) (if (liquidMode) (focusScale + 0.02f) else focusScale) else 1f,
+        animationSpec = if (liquidMode) {
+            spring(dampingRatio = 0.58f, stiffness = 360f)
+        } else {
+            tween(durationMillis = 140)
+        },
         label = "tvFocusScale"
     )
-    val bg = when {
+    val activeFocusCenter = if (liquidMode) TvLiquidFocusTracker.focusCenter else Offset.Unspecified
+    val proximityBoost by animateFloatAsState(
+        targetValue = if (liquidMode && !isFocused && activeFocusCenter != Offset.Unspecified && cardCenter != Offset.Unspecified) {
+            val dx = cardCenter.x - activeFocusCenter.x
+            val dy = cardCenter.y - activeFocusCenter.y
+            val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+            (1f - (dist / 480f)).coerceIn(0f, 1f)
+        } else 0f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 240f),
+        label = "tvLiquidProximity"
+    )
+
+    val rawBg = when {
         isFocused -> focusedContainerColor
         selected -> selectedContainerColor
         else -> containerColor
     }
+    val bg = if (liquidMode) {
+        val targetAlpha = when {
+            isFocused -> if (TvIsDarkTheme) 0.84f else 0.90f
+            selected -> if (TvIsDarkTheme) 0.76f else 0.84f
+            else -> if (TvIsDarkTheme) (0.64f + proximityBoost * 0.14f) else (0.72f + proximityBoost * 0.14f)
+        }
+        rawBg.copy(alpha = targetAlpha.coerceIn(0.45f, 0.96f))
+    } else {
+        rawBg
+    }
+
     val strokeColor = when {
         isFocused -> focusedBorderColor
         selected -> TvFocusBorderColor.copy(alpha = 0.55f)
@@ -119,30 +164,77 @@ fun TvFocusCard(
         Modifier
     }
 
+    val glassBorderMod = if (liquidMode) {
+        val rimHighlight = if (TvIsDarkTheme) {
+            Color.White.copy(alpha = if (isFocused) 0.72f else (0.20f + proximityBoost * 0.28f))
+        } else {
+            Color.White.copy(alpha = if (isFocused) 0.95f else (0.55f + proximityBoost * 0.30f))
+        }
+        val rimTail = if (TvIsDarkTheme) {
+            Color.White.copy(alpha = if (isFocused) 0.28f else 0.08f)
+        } else {
+            Color(0xFF94A3B8).copy(alpha = if (isFocused) 0.45f else 0.20f)
+        }
+        Modifier.border(
+            width = if (isFocused) (focusedBorderWidth + 0.3.dp) else 1.dp,
+            brush = Brush.linearGradient(listOf(rimHighlight, rimTail, rimHighlight.copy(alpha = rimHighlight.alpha * 0.55f))),
+            shape = shape
+        )
+    } else {
+        Modifier.border(
+            width = if (isFocused) focusedBorderWidth else 1.dp,
+            color = strokeColor,
+            shape = shape
+        )
+    }
+
     Box(
         modifier = modifier
             .zIndex(if (isFocused) 2f else 0f)
+            .onGloballyPositioned { coords ->
+                if (liquidMode) {
+                    val pos = coords.positionInRoot()
+                    val cx = pos.x + coords.size.width * 0.5f
+                    val cy = pos.y + coords.size.height * 0.5f
+                    cardCenter = Offset(cx, cy)
+                    if (isFocused) {
+                        TvLiquidFocusTracker.focusCenter = cardCenter
+                    }
+                }
+            }
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
             .shadow(
-                elevation = if (isFocused && enabled) 10.dp else 0.dp,
+                elevation = if (isFocused && enabled) (if (liquidMode) 14.dp else 10.dp) else 0.dp,
                 shape = shape,
-                ambientColor = focusedBorderColor.copy(alpha = 0.45f),
-                spotColor = focusedBorderColor.copy(alpha = 0.55f)
+                ambientColor = focusedBorderColor.copy(alpha = if (liquidMode) 0.35f else 0.45f),
+                spotColor = focusedBorderColor.copy(alpha = if (liquidMode) 0.45f else 0.55f)
             )
             .clip(shape)
             .background(bg, shape)
-            .border(
-                width = if (isFocused) focusedBorderWidth else 1.dp,
-                color = strokeColor,
-                shape = shape
+            .then(
+                if (liquidMode) {
+                    Modifier.background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = if (isFocused) (if (TvIsDarkTheme) 0.16f else 0.38f) else (if (TvIsDarkTheme) (0.05f + proximityBoost * 0.08f) else (0.18f + proximityBoost * 0.14f))),
+                                Color.Transparent
+                            )
+                        ),
+                        shape
+                    )
+                } else Modifier
             )
+            .then(glassBorderMod)
             .then(reqModifier)
             .onFocusChanged { state ->
                 isFocused = state.isFocused
                 if (state.isFocused) {
+                    if (liquidMode && cardCenter != Offset.Unspecified) {
+                        TvLiquidFocusTracker.focusCenter = cardCenter
+                    }
                     onFocused?.invoke()
                 }
             }

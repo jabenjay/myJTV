@@ -3521,9 +3521,51 @@ fun TvBoxScreen(
                 }
             }
         }
-        Box(modifier = Modifier.fillMaxSize()) {
+        val isLiquidTheme = com.jaben.jtv.ui.components.TvIsLiquidGlass
+        val rawLightTarget = com.jaben.jtv.ui.components.TvLiquidFocusTracker.focusCenter
+        val smoothLightCenter by androidx.compose.animation.core.animateOffsetAsState(
+            targetValue = if (rawLightTarget == androidx.compose.ui.geometry.Offset.Unspecified) {
+                androidx.compose.ui.geometry.Offset(480f, 180f)
+            } else {
+                rawLightTarget
+            },
+            animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.72f, stiffness = 170f),
+            label = "liquidAmbientLight"
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(TvBgColor)
+                .then(
+                    if (isLiquidTheme) {
+                        Modifier.drawBehind {
+                            val orbCenter = smoothLightCenter
+                            val orbRadius = (size.maxDimension * 0.42f).coerceAtLeast(360f)
+                            val primaryOrb = if (TvIsDarkTheme) {
+                                Color.White.copy(alpha = 0.10f)
+                            } else {
+                                Color.White.copy(alpha = 0.75f)
+                            }
+                            val secondaryOrb = if (TvIsDarkTheme) {
+                                Color(0xFF94A3B8).copy(alpha = 0.07f)
+                            } else {
+                                Color(0xFFCBD5E1).copy(alpha = 0.36f)
+                            }
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(primaryOrb, secondaryOrb, Color.Transparent),
+                                    center = orbCenter,
+                                    radius = orbRadius
+                                ),
+                                radius = orbRadius,
+                                center = orbCenter
+                            )
+                        }
+                    } else Modifier
+                )
+        ) {
         Scaffold(
-            containerColor = TvBgColor,
+            containerColor = if (isLiquidTheme) Color.Transparent else TvBgColor,
             topBar = {
                 var showTopRepoMenu by remember { mutableStateOf(false) }
                 Row(

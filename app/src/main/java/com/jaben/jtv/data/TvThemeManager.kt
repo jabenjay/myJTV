@@ -34,17 +34,17 @@ enum class TvThemePreset(
         textPrimaryHex = 0xFFE8EEF5,
         textSecondaryHex = 0xFF9AA8BC
     ),
-    DARK_AURORA(
-        id = "dark_aurora",
-        displayName = "苹果极光",
+    DARK_LIQUID_GLASS(
+        id = "dark_liquid_glass",
+        displayName = "液态黑玻",
         isDark = true,
-        bgHex = 0xFF10141B,
-        surfaceHex = 0xFF19202B,
-        elevatedHex = 0xFF232C3B,
-        accentHex = 0xFF2DD4BF,
-        selectedHex = 0xFF14B8A6,
-        accentDeepHex = 0xFF0D9488,
-        textPrimaryHex = 0xFFF1F5F9,
+        bgHex = 0xFF090B0F,
+        surfaceHex = 0xFF141820,
+        elevatedHex = 0xFF202632,
+        accentHex = 0xFFE2E8F0,
+        selectedHex = 0xFF94A3B8,
+        accentDeepHex = 0xFF334155,
+        textPrimaryHex = 0xFFF8FAFC,
         textSecondaryHex = 0xFF94A3B8
     ),
     DARK_PURPLE(
@@ -140,16 +140,16 @@ enum class TvThemePreset(
         textPrimaryHex = 0xFF161E29,
         textSecondaryHex = 0xFF475569
     ),
-    LIGHT_FROST(
-        id = "light_frost",
-        displayName = "冰川银雾",
+    LIGHT_LIQUID_GLASS(
+        id = "light_liquid_glass",
+        displayName = "液态白玻",
         isDark = false,
-        bgHex = 0xFFEAEFF5,
-        surfaceHex = 0xFFF8FAFC,
-        elevatedHex = 0xFFE0E7F1,
-        accentHex = 0xFF2563EB,
-        selectedHex = 0xFF3B82F6,
-        accentDeepHex = 0xFF1D4ED8,
+        bgHex = 0xFFF2F4F8,
+        surfaceHex = 0xFFFFFFFF,
+        elevatedHex = 0xFFE4E9F2,
+        accentHex = 0xFF1E293B,
+        selectedHex = 0xFF64748B,
+        accentDeepHex = 0xFF0F172A,
         textPrimaryHex = 0xFF0F172A,
         textSecondaryHex = 0xFF475569
     );
@@ -162,12 +162,15 @@ enum class TvThemePreset(
     val accentDeepColor: Color get() = Color(accentDeepHex)
     val textPrimaryColor: Color get() = Color(textPrimaryHex)
     val textSecondaryColor: Color get() = Color(textSecondaryHex)
+    val isLiquidGlass: Boolean get() = this == DARK_LIQUID_GLASS || this == LIGHT_LIQUID_GLASS
 
     companion object {
         val darkPresets: List<TvThemePreset> get() = entries.filter { it.isDark }
         val lightPresets: List<TvThemePreset> get() = entries.filter { !it.isDark }
 
         fun fromId(id: String?, fallback: TvThemePreset): TvThemePreset {
+            if (id == "dark_aurora") return DARK_LIQUID_GLASS
+            if (id == "light_frost") return LIGHT_LIQUID_GLASS
             return entries.firstOrNull { it.id == id } ?: fallback
         }
     }
