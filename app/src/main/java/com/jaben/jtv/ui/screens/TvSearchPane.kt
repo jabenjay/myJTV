@@ -736,8 +736,11 @@ fun TvSearchPane(
                 // 搜索结果区（含聚合搜源状态、增量测速重排、站点过滤）
                 val siteBuckets = remember(searchResultItems) {
                     searchResultItems
-                        .groupBy { it.siteKey to it.siteName.ifBlank { it.siteKey } }
-                        .map { (pair, list) -> Triple(pair.first, pair.second, list.size) }
+                        .groupBy { it.siteKey }
+                        .map { (sKey, list) ->
+                            val sName = list.firstOrNull { it.siteName.isNotBlank() }?.siteName ?: sKey
+                            Triple(sKey, sName, list.size)
+                        }
                         .sortedByDescending { it.third }
                 }
                 val filteredResults = remember(searchResultItems, selectedSiteKey) {
@@ -791,12 +794,13 @@ fun TvSearchPane(
 
                 val allSiteBtnFocus = remember { FocusRequester() }
                 var autoFocusedAllKey by remember { mutableStateOf("") }
-                val spKeyFocusRequesters = remember { mutableStateMapOf<String, FocusRequester>() }
-                LaunchedEffect(isShowingResults, activeSearchKeyword, lastFocusedVodKey) {
+                val spKeyFocusRequesters = remember { HashMap<String, FocusRequester>() }
+                LaunchedEffect(isShowingResults, activeSearchKeyword) {
                     if (isShowingResults) {
-                        if (lastFocusedVodKey != null) {
+                        val restoreKey = lastFocusedVodKey
+                        if (restoreKey != null) {
                             kotlinx.coroutines.delay(60L)
-                            runCatching { spKeyFocusRequesters[lastFocusedVodKey]?.requestFocus() }
+                            runCatching { spKeyFocusRequesters[restoreKey]?.requestFocus() }
                         } else if (autoFocusedAllKey != activeSearchKeyword) {
                             autoFocusedAllKey = activeSearchKeyword
                             kotlinx.coroutines.delay(50L)
@@ -818,7 +822,7 @@ fun TvSearchPane(
                             onClick = { onSelectSiteKey("") }
                         )
                     }
-                    itemsIndexed(siteBuckets, key = { idx, b -> "${idx}_${b.first}" }) { _, (sKey, sName, count) ->
+                    itemsIndexed(siteBuckets, key = { _, b -> b.first }) { _, (sKey, sName, count) ->
                         TvActionButton(
                             text = "$sName ($count)",
                             selected = selectedSiteKey == sKey,
@@ -842,7 +846,7 @@ fun TvSearchPane(
                     }
                 } else {
                     val spScope = rememberCoroutineScope()
-                    val spFocusRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
+                    val spFocusRequesters = remember { HashMap<Int, FocusRequester>() }
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(6),
                         state = searchGridState,
@@ -892,28 +896,28 @@ fun TvSearchPane(
                                             return@onPreviewKeyEvent true
                                         } else if (code == android.view.KeyEvent.KEYCODE_DPAD_DOWN && idx + cols < filteredResults.size) {
                                             val targetIdx = idx + cols
-                                            val rowStart = (targetIdx / cols) * cols
+                                            val rowStart = ((targetIdx / cols) * cols).coerceIn(0, (filteredResults.size - 1).coerceAtLeast(0))
                                             val targetReq = spFocusRequesters[targetIdx]
                                             if (targetReq != null) {
                                                 runCatching { targetReq.requestFocus() }
                                             } else {
                                                 spScope.launch {
-                                                    searchGridState.scrollToItem(rowStart)
-                                                    kotlinx.coroutines.delay(16L)
+                                                    runCatching { searchGridState.scrollToItem(rowStart) }
+                                                    kotlinx.coroutines.delay(24L)
                                                     runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
                                                 }
                                             }
                                             return@onPreviewKeyEvent true
                                         } else if (code == android.view.KeyEvent.KEYCODE_DPAD_UP && idx >= cols) {
                                             val targetIdx = idx - cols
-                                            val rowStart = (targetIdx / cols) * cols
+                                            val rowStart = ((targetIdx / cols) * cols).coerceIn(0, (filteredResults.size - 1).coerceAtLeast(0))
                                             val targetReq = spFocusRequesters[targetIdx]
                                             if (targetReq != null) {
                                                 runCatching { targetReq.requestFocus() }
                                             } else {
                                                 spScope.launch {
-                                                    searchGridState.scrollToItem(rowStart)
-                                                    kotlinx.coroutines.delay(16L)
+                                                    runCatching { searchGridState.scrollToItem(rowStart) }
+                                                    kotlinx.coroutines.delay(24L)
                                                     runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
                                                 }
                                             }
@@ -1031,14 +1035,15 @@ private fun TvSearchResultCard(
                     .background(TvSurfaceElevated)
             ) {
                 posterContent(item, Modifier.fillMaxSize())
+                val cardScrimBrush = remember {
+                    Brush.verticalGradient(
+                        listOf(Color.Black.copy(alpha = 0.45f), Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.45f), Color.Transparent, Color.Black.copy(alpha = 0.72f))
-                            )
-                        )
+                        .background(cardScrimBrush)
                 )
                 // 左上角站点名
                 if (item.siteName.isNotBlank()) {

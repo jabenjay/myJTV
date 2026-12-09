@@ -140,17 +140,7 @@ fun TvFocusCard(
         animationSpec = tween(durationMillis = if (isFocused) 520 else 180),
         label = "tvLiquidGlint"
     )
-    val activeFocusCenter = if (liquidMode) TvLiquidFocusTracker.focusCenter else Offset.Unspecified
-    val proximityBoost by animateFloatAsState(
-        targetValue = if (liquidMode && !isFocused && activeFocusCenter != Offset.Unspecified && cardCenter != Offset.Unspecified) {
-            val dx = cardCenter.x - activeFocusCenter.x
-            val dy = cardCenter.y - activeFocusCenter.y
-            val dist = kotlin.math.sqrt(dx * dx + dy * dy)
-            (1f - (dist / 560f)).coerceIn(0f, 1f)
-        } else 0f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 210f),
-        label = "tvLiquidProximity"
-    )
+    val proximityBoost = 0f
 
     val rawBg = when {
         isFocused -> focusedContainerColor
@@ -213,11 +203,18 @@ fun TvFocusCard(
                     )
                 )
             }
-            // 3. 邻近光影联动内辉光（随焦点距离照亮旁边卡片）
-            if (!isFocused && proximityBoost > 0.05f) {
-                drawRect(
-                    color = Color.White.copy(alpha = proximityBoost * (if (TvIsDarkTheme) 0.10f else 0.22f))
-                )
+            // 3. 邻近光影联动内辉光（在绘制阶段读取焦点坐标，避免整页卡片重组卡顿）
+            val activeFc = TvLiquidFocusTracker.focusCenter
+            if (!isFocused && activeFc != Offset.Unspecified && cardCenter != Offset.Unspecified) {
+                val dx = cardCenter.x - activeFc.x
+                val dy = cardCenter.y - activeFc.y
+                val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+                val dynProx = (1f - (dist / 560f)).coerceIn(0f, 1f)
+                if (dynProx > 0.05f) {
+                    drawRect(
+                        color = Color.White.copy(alpha = dynProx * (if (TvIsDarkTheme) 0.12f else 0.24f))
+                    )
+                }
             }
         }
     } else {

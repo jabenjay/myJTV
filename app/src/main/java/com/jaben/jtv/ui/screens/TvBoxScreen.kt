@@ -505,9 +505,10 @@ private fun TvBoxPosterImage(
         }
     }
 
-    if (bmp != null) {
+    val imgBmp = remember(bmp) { bmp?.asImageBitmap() }
+    if (imgBmp != null) {
         Image(
-            bitmap = bmp!!.asImageBitmap(),
+            bitmap = imgBmp,
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             modifier = modifier
@@ -759,9 +760,9 @@ fun TvBoxScreen(
             .setConstantBitrateSeekingEnabled(true)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-            .setBufferDurationsMs(30_000, 90_000, 800, 1_500)
-            .setTargetBufferBytes(64 * 1024 * 1024)
-            .setBackBuffer(15_000, true)
+            .setBufferDurationsMs(20_000, 50_000, 1_200, 2_500)
+            .setTargetBufferBytes(32 * 1024 * 1024)
+            .setBackBuffer(8_000, true)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         val audioAttrs = androidx.media3.common.AudioAttributes.Builder()
@@ -802,6 +803,7 @@ fun TvBoxScreen(
         ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
+            .setWakeMode(androidx.media3.common.C.WAKE_MODE_NETWORK)
             .build()
             .apply {
                 tvBoxSoftwareDecoderFlags[this] = swFlag
@@ -3583,7 +3585,7 @@ fun TvBoxScreen(
                         .background(TvBgColor)
                         .padding(
                             start = 20.dp,
-                            end = if (lanUrl.isNotBlank()) 128.dp else 20.dp,
+                            end = if (lanUrl.isNotBlank()) 114.dp else 20.dp,
                             top = 10.dp,
                             bottom = 10.dp
                         ),
@@ -4188,7 +4190,10 @@ fun TvBoxScreen(
                                 // 顶部横向豆瓣热榜分类：获焦即自动切换海报墙
                                 LazyRow(
                                     state = catRowState,
-                                    contentPadding = PaddingValues(start = 20.dp, end = 128.dp, top = 6.dp, bottom = 10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(end = if (lanUrl.isNotBlank()) 114.dp else 0.dp),
+                                    contentPadding = PaddingValues(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 10.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -4618,7 +4623,7 @@ fun TvBoxScreen(
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 8.dp, end = 20.dp)
+                    .padding(top = 8.dp, end = 18.dp)
                     .onPreviewKeyEvent { ev ->
                         if (ev.type == KeyEventType.KeyDown &&
                             selectedDetail == null && !isSearchPage &&
@@ -4635,7 +4640,7 @@ fun TvBoxScreen(
                         bitmap = bmp.asImageBitmap(),
                         contentDescription = "手机扫码遥控推送",
                         modifier = Modifier
-                            .size(94.dp)
+                            .size(82.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color.White)
                             .padding(1.dp)
@@ -4660,13 +4665,14 @@ fun TvBoxScreen(
             onDismissRequest = {
                 showDownloadNoticeDialog = false
                 showEpisodeDownloadDialog = true
-            }
+            },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
         ) {
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 6.dp,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.width(520.dp)
             ) {
                 Column(
                     modifier = Modifier.padding(18.dp),
@@ -6729,11 +6735,13 @@ private class TvDanmakuRenderView(context: android.content.Context) : android.vi
     @Volatile
     var smoothPosMsD: Double = 0.0
     private var lastFrameNs: Long = 0L
+    private var lastSyncNs: Long = 0L
     private var frameLoopActive: Boolean = false
 
     fun syncClockNow() {
         smoothPosMsD = positionProvider().toDouble().coerceAtLeast(0.0)
         lastFrameNs = 0L
+        lastSyncNs = 0L
         invalidate()
     }
 
@@ -6772,17 +6780,22 @@ private class TvDanmakuRenderView(context: android.content.Context) : android.vi
         if (!frameLoopActive) return
         if (lastFrameNs == 0L) {
             lastFrameNs = frameTimeNanos
+            lastSyncNs = frameTimeNanos
         } else {
             val dtMs = ((frameTimeNanos - lastFrameNs) / 1_000_000.0).coerceIn(0.0, 120.0)
             lastFrameNs = frameTimeNanos
             var nextPos = (smoothPosMsD + dtMs * playbackSpeed).coerceAtLeast(0.0)
-            val playerPos = positionProvider().toDouble()
-            val drift = playerPos - nextPos
-            val absDrift = kotlin.math.abs(drift)
-            if (absDrift > 1500.0) {
-                nextPos = playerPos
-            } else if (absDrift > 650.0) {
-                nextPos += drift * 0.015
+            // 每 250ms 校准一次播放器时钟，避免每帧高频跨线程查询 ExoPlayer.currentPosition
+            if (frameTimeNanos - lastSyncNs >= 250_000_000L) {
+                lastSyncNs = frameTimeNanos
+                val playerPos = positionProvider().toDouble()
+                val drift = playerPos - nextPos
+                val absDrift = kotlin.math.abs(drift)
+                if (absDrift > 1500.0) {
+                    nextPos = playerPos
+                } else if (absDrift > 650.0) {
+                    nextPos += drift * 0.05
+                }
             }
             smoothPosMsD = nextPos
         }
@@ -7376,7 +7389,7 @@ private fun TvBoxOrganizeDialog(
         Column(
             modifier = Modifier
                 .width(620.dp)
-                .heightIn(max = 540.dp)
+                .heightIn(max = 480.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(TvSurfaceDark)
                 .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
@@ -8241,6 +8254,7 @@ private fun TvBoxCloudDriveLoginDialog(
             color = TvSurfaceDark,
             modifier = Modifier
                 .width(540.dp)
+                .heightIn(max = 488.dp)
                 .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
         ) {
             Column(
@@ -8576,14 +8590,17 @@ fun TvBoxDanmakuSearchDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 6.dp,
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 460.dp)
+                .width(620.dp)
+                .heightIn(max = 470.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -8827,7 +8844,7 @@ private fun TvBoxDanmakuStyleDialog(
         Column(
             modifier = Modifier
                 .width(560.dp)
-                .heightIn(max = 520.dp)
+                .heightIn(max = 480.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(TvSurfaceDark)
                 .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
@@ -9069,14 +9086,17 @@ private fun TvBoxEpisodeDownloadDialog(
     var downloadDanmaku by remember { mutableStateOf(true) }
     var isSubmitting by remember { mutableStateOf(false) }
 
-    Dialog(onDismissRequest = { if (!isSubmitting) onDismiss() }) {
+    Dialog(
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 6.dp,
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 520.dp)
+                .width(660.dp)
+                .heightIn(max = 480.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -9818,14 +9838,17 @@ private fun TvBoxDownloadedTab(
                 k !in cData.cachedEpKeys
             }
         }
-        Dialog(onDismissRequest = { if (!isSubmittingMore) cacheMoreData = null }) {
+        Dialog(
+            onDismissRequest = { if (!isSubmittingMore) cacheMoreData = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 6.dp,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 540.dp)
+                    .width(640.dp)
+                    .heightIn(max = 480.dp)
             ) {
                 Column(
                     modifier = Modifier

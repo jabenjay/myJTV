@@ -91,7 +91,7 @@ fun TvAppSettingsDialog(
         Column(
             modifier = Modifier
                 .width(640.dp)
-                .heightIn(max = 560.dp)
+                .heightIn(max = 492.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(TvSurfaceDark)
                 .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
@@ -426,6 +426,7 @@ fun TvUpdatePromptDialog(
         Column(
             modifier = Modifier
                 .width(560.dp)
+                .heightIn(max = 480.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(TvSurfaceDark)
                 .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.7f), RoundedCornerShape(18.dp))

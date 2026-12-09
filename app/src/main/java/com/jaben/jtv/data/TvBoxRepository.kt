@@ -1578,7 +1578,7 @@ class TvBoxRepository(context: Context) {
                             }
                         }
                         val now = System.currentTimeMillis()
-                        if (addedHigh && onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 600L)) {
+                        if (addedHigh && onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 900L)) {
                             lastEmitAt = now
                             onPartialResults.invoke(highRelList.toList())
                         }
