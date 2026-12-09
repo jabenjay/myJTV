@@ -509,7 +509,7 @@ class TvBoxDanmakuManager(context: Context) {
                 val targetEpNum = (vodEpNum + binding.epDelta).coerceAtLeast(1)
                 val eps = getEpisodes(binding.animeId, boundSrc)
                 if (eps.isNotEmpty()) {
-                    val extraRegex = Regex("(预告|花絮|特辑|先导|彩蛋|番外|\bpv\b|\bsp\b)", RegexOption.IGNORE_CASE)
+                    val extraRegex = Regex("(预告|花絮|特辑|先导|彩蛋|番外|\\bpv\\b|\\bsp\\b)", RegexOption.IGNORE_CASE)
                     val wantExtra = extraRegex.containsMatchIn(episodeName)
                     val regularEps = if (wantExtra) eps else eps.filter { epItem ->
                         !extraRegex.containsMatchIn(epItem.episodeTitle)
@@ -523,8 +523,13 @@ class TvBoxDanmakuManager(context: Context) {
                         episodeIndex >= 0 &&
                         episodeIndex != binding.lastVodEpisodeIndex
                     ) {
-                        val lastIdx = eps.indexOfFirst { it.episodeId == binding.lastPickedEpisodeId }
-                        if (lastIdx >= 0) eps.getOrNull(lastIdx + (episodeIndex - binding.lastVodEpisodeIndex)) else null
+                        val step = episodeIndex - binding.lastVodEpisodeIndex
+                        val regLastIdx = regularEps.indexOfFirst { it.episodeId == binding.lastPickedEpisodeId }
+                        val regCand = if (regLastIdx >= 0) regularEps.getOrNull(regLastIdx + step) else null
+                        if (regCand != null) regCand else {
+                            val lastIdx = eps.indexOfFirst { it.episodeId == binding.lastPickedEpisodeId }
+                            if (lastIdx >= 0) eps.getOrNull(lastIdx + step) else null
+                        }
                     } else null
                     val rawMatched = regularEps.firstOrNull { extractEpisodeNumber(it.episodeTitle) == targetEpNum }
                         ?: regularEps.firstOrNull { it.episodeNumber == targetEpNum }
@@ -856,6 +861,8 @@ class TvBoxDanmakuManager(context: Context) {
     private fun extractEpisodeNumber(name: String): Int? {
         val cleaned = name.trim()
             .replace(Regex("(?i)(?:4k|2k|1080p|720p|2160p|480p|60fps|h264|h265|hevc)"), " ")
+            .replace(Regex("\\b\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}\\b"), " ")
+            .replace(Regex("\\b\\d{8}\\b"), " ")
             .replace(Regex("第\\s*[一二两三四五六七八九十0-9]+\\s*[季部辑]"), " ")
             .replace(Regex("(?i)\\bS\\d{1,2}(?=E|\\s|$)"), " ")
         Regex("第\\s*(\\d{1,4})\\s*[集话話回期]").find(cleaned)?.let { m ->

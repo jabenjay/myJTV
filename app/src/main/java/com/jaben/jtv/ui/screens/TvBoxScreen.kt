@@ -1829,6 +1829,9 @@ fun TvBoxScreen(
         )
         watchHistory = repo.getWatchHistory()
 
+        danmakuComments = emptyList()
+        danmakuLabel = ""
+
         // 本地已下载视频优先加载本地缓存弹幕
         if (detail.item.siteKey == "__local__") {
             val cleanVod = detail.item.vodName.replace(Regex("[\\/:*?\"<>|]"), "_").trim()
@@ -6406,7 +6409,10 @@ private fun TvBoxPlayerSection(
                             Text(
                                 text = when {
                                     isLoadingDanmaku -> "匹配弹幕中..."
-                                    danmakuComments.isNotEmpty() -> "搜弹幕(${danmakuComments.size})"
+                                    danmakuComments.isNotEmpty() -> {
+                                        val epTag = danmakuLabel.substringAfter(" · ", "").trim().take(10)
+                                        if (epTag.isNotEmpty()) "搜弹幕($epTag·${danmakuComments.size})" else "搜弹幕(${danmakuComments.size})"
+                                    }
                                     else -> "搜弹幕"
                                 },
                                 color = Color.White,
@@ -6767,6 +6773,18 @@ private class TvDanmakuRenderView(context: android.content.Context) : android.vi
     }
     private val activeIndices = ArrayList<Int>(128)
     private val activeSet = HashSet<Int>(128)
+
+    fun updateComments(newComments: List<DanmakuComment>) {
+        if (comments !== newComments) {
+            comments = newComments
+            activeIndices.clear()
+            activeSet.clear()
+            lastFrameNs = 0L
+            lastSyncNs = 0L
+            smoothPosMsD = positionProvider().toDouble().coerceAtLeast(0.0)
+            invalidate()
+        }
+    }
 
     @Volatile
     var smoothPosMsD: Double = 0.0
@@ -7178,7 +7196,7 @@ fun TvBoxDanmakuOverlay(
     androidx.compose.ui.viewinterop.AndroidView(
         factory = { renderView },
         update = { view ->
-            view.comments = comments
+            view.updateComments(comments)
             view.assignedTracks = layoutData.first
             view.widths = layoutData.second
             view.spawnTimes = layoutData.third
