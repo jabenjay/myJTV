@@ -1,8 +1,6 @@
 # JTV Android TV 更新日志
 
 ## 本次更新
-- **全局等比屏幕密度自适应（平板/电视统一 960dp×540dp 基准）**：
-  - 在 `MainActivity.kt` 根视图引入基于实际窗口像素尺寸的自适应 `LocalDensity` 缩放（以 1920×1080 标准电视 `960dp × 540dp` 为设计基准，并锁定 `fontScale = 1.0f`）。
-  - 彻底解决同为 1920×1080 横屏的安卓平板因系统 DPI 或字体缩放偏大导致的顶部按钮文字截断（如“整...”）、二维码过大及海报区拥挤错乱问题，使平板与电视端呈现完全一致的舒展布局，同时自动等比适配 720p / 2K / 4K 及 16:10 屏幕。
-- **全局锁定横屏显示**：
-  - 修复 `TvBoxScreen` 退出全屏时重置 `SCREEN_ORIENTATION_UNSPECIFIED` 的问题，持续锁定 `SCREEN_ORIENTATION_SENSOR_LANDSCAPE`。
+- **修复按钮边框错位与文字未居中问题**：
+  - 修复 `TvFocusComponents.kt` 中 `TvFocusCard` 将玻璃高光与边框挂载在内层自适应 `Box` 导致 `fillMaxWidth` / `weight(1f)` 按钮出现“内层小边框套在按钮中间、文字偏左”的视觉错位问题。
+  - 将边框与液态玻璃高光直接应用到外层主容器，并设置 `contentAlignment = Alignment.Center`，使所有按钮边框完整贴合外边缘且文字严格居中。

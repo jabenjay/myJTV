@@ -249,6 +249,7 @@ fun TvFocusCard(
     }
 
     Box(
+        contentAlignment = Alignment.Center,
         modifier = modifier
             .zIndex(if (isFocused) 2f else 0f)
             .onGloballyPositioned { coords ->
@@ -274,6 +275,8 @@ fun TvFocusCard(
             )
             .clip(shape)
             .background(bg, shape)
+            .then(glassBorderMod)
+            .then(glassOverlayMod)
             .then(reqModifier)
             .onFocusChanged { state ->
                 isFocused = state.isFocused
@@ -300,9 +303,7 @@ fun TvFocusCard(
                 onClick = onClick
             )
     ) {
-        Box(modifier = glassOverlayMod.then(glassBorderMod)) {
-            content(isFocused)
-        }
+        content(isFocused)
     }
 }
 

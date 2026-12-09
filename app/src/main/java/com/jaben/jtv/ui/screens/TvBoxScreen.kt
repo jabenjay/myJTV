@@ -144,8 +144,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -3695,26 +3693,6 @@ fun TvBoxScreen(
                         )
                     } else {
                         TvActionButton(
-                            text = "影视库",
-                            icon = Icons.Rounded.Movie,
-                            selected = !isSearchPage && homeTab == 0,
-                            fontSize = 17.5.sp,
-                            onClick = {
-                                isSearchPage = false
-                                isShowingSearchResults = false
-                                homeTab = 0
-                            },
-                            modifier = Modifier.onPreviewKeyEvent { ev ->
-                                if (ev.type == KeyEventType.KeyDown &&
-                                    ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&
-                                    selectedDetail == null && !isSearchPage
-                                ) {
-                                    focusCategoryButton(doubanCategoryId)
-                                    true
-                                } else false
-                            }
-                        )
-                        TvActionButton(
                             text = "搜片",
                             icon = Icons.Rounded.Search,
                             selected = isSearchPage,
@@ -3780,7 +3758,7 @@ fun TvBoxScreen(
                                 )
                             }
                             TvSingleLineText(
-                                text = if (organizeState.isRunning) "整理中" else "整理全部源",
+                                text = if (organizeState.isRunning) "刷新中" else "刷新订阅源",
                                 color = if (isFocused) (if (TvThemeManager.activePreset.isDark) Color.White else TvTextPrimary) else TvTextPrimary.copy(alpha = 0.9f),
                                 fontSize = 17.5.sp,
                                 fontWeight = FontWeight.Medium
@@ -7557,19 +7535,30 @@ private fun TvBoxSettingsDialog(
     val bdm = downloadManager
     var maxConcurrentDownloads by remember { mutableIntStateOf(bdm.getMaxConcurrentDownloads()) }
 
-    ModalBottomSheet(
+    val initialTabFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(60L)
+        runCatching { initialTabFocus.requestFocus() }
+    }
+
+    Dialog(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Column(
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = TvSurfaceDark,
             modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 16.dp)
-                .heightIn(min = 380.dp, max = 560.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .width(760.dp)
+                .heightIn(min = 420.dp, max = 492.dp)
+                .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 val cfgLanUrl by LanPushServer.serverUrl.collectAsState()
                 var cfgQrBmp by remember(cfgLanUrl) { mutableStateOf<Bitmap?>(null) }
                 LaunchedEffect(cfgLanUrl) {
@@ -7577,65 +7566,87 @@ private fun TvBoxSettingsDialog(
                         cfgQrBmp = withContext(Dispatchers.Default) {
                             QrCodeHelper.generateStyledQrBitmap(
                                 content = cfgLanUrl,
-                                sizePx = 220,
+                                sizePx = 180,
                                 fgColor = android.graphics.Color.BLACK,
                                 bgColor = android.graphics.Color.WHITE
                             )
                         }
                     }
                 }
-                if (cfgLanUrl.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            cfgQrBmp?.let { bmp ->
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "扫码推送影视源接口",
-                                    modifier = Modifier
-                                        .size(56.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Color.White)
-                                        .padding(2.dp)
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                TvSingleLineText("手机扫码推送影视源 / 多仓接口", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                TvSingleLineText(cfgLanUrl, color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
 
+                // 顶部标题栏 + 手机扫码推送 + 关闭按钮
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = "影视源与弹幕源管理",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "关闭", modifier = Modifier.size(18.dp))
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        TvSingleLineText(
+                            text = "影视源与弹幕源管理",
+                            color = TvTextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp
+                        )
+                        if (cfgLanUrl.isNotBlank()) {
+                            TvSingleLineText(
+                                text = "手机扫码推送：$cfgLanUrl",
+                                color = TvFocusBorderColor,
+                                fontSize = 11.5.sp
+                            )
+                        }
                     }
+                    if (cfgLanUrl.isNotBlank()) {
+                        cfgQrBmp?.let { bmp ->
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "扫码推送影视源接口",
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color.White)
+                                    .padding(2.dp)
+                            )
+                        }
+                    }
+                    TvActionButton(
+                        text = "关闭",
+                        icon = Icons.Rounded.Close,
+                        onClick = onDismiss,
+                        fontSize = 13.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    )
                 }
 
-                TabRow(
-                    selectedTabIndex = tab,
-                    containerColor = MaterialTheme.colorScheme.surface
+                // 电视遥控器可左右切换的 Tab 栏
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("影视源 (${subscriptions.size})", maxLines = 1) })
-                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("弹幕源 (${danmakuSources.size})", maxLines = 1) })
-                    Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("通用设置", maxLines = 1) })
+                    TvActionButton(
+                        text = "影视源 (${subscriptions.size})",
+                        selected = tab == 0,
+                        onClick = { tab = 0 },
+                        fontSize = 13.5.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                        focusRequester = initialTabFocus,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TvActionButton(
+                        text = "弹幕源 (${danmakuSources.size})",
+                        selected = tab == 1,
+                        onClick = { tab = 1 },
+                        fontSize = 13.5.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    TvActionButton(
+                        text = "通用设置",
+                        selected = tab == 2,
+                        onClick = { tab = 2 },
+                        fontSize = 13.5.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                        modifier = Modifier.weight(1f)
+                    )
                 }
 
                 if (tab == 2) {
@@ -7644,8 +7655,8 @@ private fun TvBoxSettingsDialog(
                             .fillMaxWidth()
                             .weight(1f)
                             .verticalScroll(rememberScrollState())
-                            .padding(vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         TvFocusCard(
                             onClick = { showCloudDriveLoginDialog = true },
@@ -7714,509 +7725,357 @@ private fun TvBoxSettingsDialog(
                             text = if (showDownloadedInGallery) "相册显示已下载视频：开启" else "相册显示已下载视频：关闭",
                             selected = showDownloadedInGallery,
                             onClick = { onShowDownloadedInGalleryChange(!showDownloadedInGallery) },
+                            fontSize = 14.sp,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                 } else if (tab == 0) {
                     val subListState = rememberLazyListState()
-                    val haptic = LocalHapticFeedback.current
                     var orderedSubs by remember(subscriptions) { mutableStateOf(subscriptions) }
-                    var draggingSubId by remember { mutableStateOf<String?>(null) }
-                    var dragSubOffsetY by remember { mutableStateOf(0f) }
-
-                    LaunchedEffect(draggingSubId) {
-                        val activeKey = draggingSubId ?: return@LaunchedEffect
-                        while (draggingSubId == activeKey) {
-                            val layoutInfo = subListState.layoutInfo
-                            val curInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeKey }
-                            if (curInfo != null) {
-                                val vpStart = layoutInfo.viewportStartOffset.toFloat()
-                                val vpEnd = layoutInfo.viewportEndOffset.toFloat()
-                                val edgeZone = ((vpEnd - vpStart) * 0.18f).coerceIn(48f, 120f)
-                                val visualTop = curInfo.offset.toFloat() + dragSubOffsetY
-                                val visualBottom = visualTop + curInfo.size.toFloat()
-                                val scrollDelta = when {
-                                    visualBottom > vpEnd - edgeZone && subListState.canScrollForward -> {
-                                        val ratio = ((visualBottom - (vpEnd - edgeZone)) / edgeZone).coerceIn(0.15f, 1f)
-                                        14f * ratio
-                                    }
-                                    visualTop < vpStart + edgeZone && subListState.canScrollBackward -> {
-                                        val ratio = ((vpStart + edgeZone - visualTop) / edgeZone).coerceIn(0.15f, 1f)
-                                        -14f * ratio
-                                    }
-                                    else -> 0f
-                                }
-                                if (scrollDelta != 0f) {
-                                    val consumed = subListState.scrollBy(scrollDelta)
-                                    if (consumed != 0f) {
-                                        val curIdx = orderedSubs.indexOfFirst { it.id == activeKey }
-                                        if (curIdx >= 0) {
-                                            dragSubOffsetY += consumed
-                                            val step = curInfo.size.toFloat() + layoutInfo.mainAxisItemSpacing.toFloat()
-                                            val firstVisIdx = subListState.firstVisibleItemIndex
-                                            val firstVisOff = subListState.firstVisibleItemScrollOffset
-                                            if (dragSubOffsetY > step * 0.55f && curIdx < orderedSubs.lastIndex) {
-                                                val mutable = orderedSubs.toMutableList()
-                                                val moved = mutable.removeAt(curIdx)
-                                                mutable.add(curIdx + 1, moved)
-                                                orderedSubs = mutable
-                                                dragSubOffsetY -= step
-                                                if (curIdx == 0 || curIdx + 1 == firstVisIdx) {
-                                                    subListState.requestScrollToItem(firstVisIdx, firstVisOff)
-                                                }
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            } else if (dragSubOffsetY < -step * 0.55f && curIdx > 0) {
-                                                val mutable = orderedSubs.toMutableList()
-                                                val moved = mutable.removeAt(curIdx)
-                                                mutable.add(curIdx - 1, moved)
-                                                orderedSubs = mutable
-                                                dragSubOffsetY += step
-                                                if (curIdx - 1 == 0 || curIdx == firstVisIdx) {
-                                                    subListState.requestScrollToItem(firstVisIdx, firstVisOff)
-                                                }
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            kotlinx.coroutines.delay(16L)
-                        }
-                    }
                     val subScope = rememberCoroutineScope()
                     val subRefreshStatus = remember { mutableStateMapOf<String, String>() }
                     val subRefreshingSet = remember { mutableStateMapOf<String, Boolean>() }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
+                        TvSingleLineText(
                             text = if (organizeState.isRunning) {
                                 "整理中 ${organizeState.completedSteps}/${organizeState.totalSteps} · 已保留 ${organizeState.collectedSiteCount} 站"
                             } else {
-                                "长按条目可拖动排序"
+                                "上下选择，左右操作按钮，OK 切换/确认，返回键关闭"
                             },
-                            fontSize = 11.5.sp,
-                            color = if (organizeState.isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            fontSize = 12.sp,
+                            color = if (organizeState.isRunning) TvFocusBorderColor else TvTextSecondary,
                             modifier = Modifier.weight(1f).padding(end = 8.dp)
                         )
-                        FilledTonalButton(
-                            onClick = { onOrganizeAll() },
+                        TvActionButton(
+                            text = if (organizeState.isRunning) "更新中..." else "全部更新",
+                            icon = Icons.Rounded.Sync,
                             enabled = !organizeState.isRunning,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            modifier = Modifier.height(32.dp)
-                        ) {
-                            if (organizeState.isRunning) {
-                                CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp)
-                                Spacer(Modifier.width(5.dp))
-                                Text("更新中", fontSize = 12.sp, maxLines = 1)
-                            } else {
-                                Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("全部更新", fontSize = 12.sp, maxLines = 1)
-                            }
-                        }
+                            onClick = { onOrganizeAll() },
+                            fontSize = 12.5.sp,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        )
                     }
+
                     LazyColumn(
                         state = subListState,
                         contentPadding = PaddingValues(vertical = 4.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(if (draggingSubId == null) Modifier.isolatedVerticalBounce() else Modifier)
                             .weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(orderedSubs, key = { it.id }) { sub ->
+                        items(orderedSubs.size, key = { orderedSubs[it].id }) { idx ->
+                            val sub = orderedSubs[idx]
                             val selected = sub.id == activeSubId
-                            val isDragging = draggingSubId == sub.id
-                            Surface(
-                                onClick = { onSelectSub(sub) },
-                                shape = RoundedCornerShape(12.dp),
-                                shadowElevation = if (isDragging) 8.dp else 0.dp,
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .then(if (!isDragging) Modifier.animateItem() else Modifier)
-                                    .zIndex(if (isDragging) 100f else 0f)
-                                    .graphicsLayer {
-                                        translationY = if (isDragging) dragSubOffsetY else 0f
-                                        if (isDragging) {
-                                            scaleX = 1.02f
-                                            scaleY = 1.02f
-                                            alpha = 0.96f
-                                        }
-                                    }
-                                    .pointerInput(sub.id) {
-                                        detectDragGesturesAfterLongPress(
-                                            onDragStart = {
-                                                draggingSubId = sub.id
-                                                dragSubOffsetY = 0f
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            },
-                                            onDrag = { change, dragAmount ->
-                                                change.consume()
-                                                val curIdx = orderedSubs.indexOfFirst { it.id == sub.id }
-                                                if (curIdx >= 0) {
-                                                    val minOff = if (curIdx == 0 && !subListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY
-                                                    val maxOff = if (curIdx == orderedSubs.lastIndex && !subListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
-                                                    dragSubOffsetY = (dragSubOffsetY + dragAmount.y).coerceIn(minOff, maxOff)
-                                                    val layoutInfo = subListState.layoutInfo
-                                                    val curInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == sub.id }
-                                                    val itemH = (curInfo?.size ?: 140).toFloat()
-                                                    if (curInfo != null) {
-                                                        val vpMin = layoutInfo.viewportStartOffset.toFloat() - curInfo.offset.toFloat()
-                                                        val vpMax = (layoutInfo.viewportEndOffset.toFloat() - itemH) - curInfo.offset.toFloat()
-                                                        if (vpMin <= vpMax) {
-                                                            dragSubOffsetY = dragSubOffsetY.coerceIn(vpMin, vpMax)
-                                                        }
-                                                    }
-                                                    val step = itemH + layoutInfo.mainAxisItemSpacing.toFloat()
-                                                    val firstVisIdx = subListState.firstVisibleItemIndex
-                                                    val firstVisOff = subListState.firstVisibleItemScrollOffset
-                                                    if (dragSubOffsetY > step * 0.55f && curIdx < orderedSubs.lastIndex) {
-                                                        val mutable = orderedSubs.toMutableList()
-                                                        val moved = mutable.removeAt(curIdx)
-                                                        mutable.add(curIdx + 1, moved)
-                                                        orderedSubs = mutable
-                                                        dragSubOffsetY = (dragSubOffsetY - step).coerceIn(
-                                                            if (curIdx + 1 == 0 && !subListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
-                                                            if (curIdx + 1 == mutable.lastIndex && !subListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
-                                                        )
-                                                        if (curIdx == 0 && firstVisIdx == 0 && firstVisOff == 0) {
-                                                            subListState.requestScrollToItem(0, 0)
-                                                        }
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    } else if (dragSubOffsetY < -step * 0.55f && curIdx > 0) {
-                                                        val mutable = orderedSubs.toMutableList()
-                                                        val moved = mutable.removeAt(curIdx)
-                                                        mutable.add(curIdx - 1, moved)
-                                                        orderedSubs = mutable
-                                                        dragSubOffsetY = (dragSubOffsetY + step).coerceIn(
-                                                            if (curIdx - 1 == 0 && !subListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
-                                                            if (curIdx - 1 == mutable.lastIndex && !subListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
-                                                        )
-                                                        if (curIdx - 1 == 0 && firstVisIdx == 0 && firstVisOff == 0) {
-                                                            subListState.requestScrollToItem(0, 0)
-                                                        }
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    }
-                                                }
-                                            },
-                                            onDragEnd = {
-                                                draggingSubId = null
-                                                dragSubOffsetY = 0f
-                                                onReorderSubs(orderedSubs.map { it.id })
-                                            },
-                                            onDragCancel = {
-                                                draggingSubId = null
-                                                dragSubOffsetY = 0f
-                                            }
-                                        )
-                                    }
+                            val isSubUpdating = subRefreshingSet[sub.id] == true
+                            val subStatusMsg = subRefreshStatus[sub.id]
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    val isSubUpdating = subRefreshingSet[sub.id] == true
-                                    val subStatusMsg = subRefreshStatus[sub.id]
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(sub.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(sub.url, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        if (!subStatusMsg.isNullOrBlank()) {
-                                            Text(
-                                                text = subStatusMsg,
-                                                fontSize = 11.sp,
-                                                color = if (subStatusMsg.startsWith("更新失败")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                TvFocusCard(
+                                    onClick = { onSelectSub(sub) },
+                                    selected = selected,
+                                    focusScale = 1.02f,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) { isFocused ->
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            TvSingleLineText(
+                                                text = sub.name,
+                                                color = if (isFocused || selected) TvFocusBorderColor else TvTextPrimary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.5.sp,
+                                                modifier = Modifier.weight(1f, fill = false)
                                             )
-                                        }
-                                    }
-                                    TextButton(
-                                        onClick = {
-                                            if (!isSubUpdating) {
-                                                subRefreshingSet[sub.id] = true
-                                                subScope.launch {
-                                                    val res = onRefreshSingleSub(sub)
-                                                    subRefreshingSet[sub.id] = false
-                                                    subRefreshStatus[sub.id] = res.fold(
-                                                        onSuccess = { cnt -> "已更新 · $cnt 站" },
-                                                        onFailure = { err -> "更新失败：${err.message ?: "请检查网络"}" }
+                                            if (selected) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = TvFocusBorderColor.copy(alpha = 0.2f)
+                                                ) {
+                                                    TvSingleLineText(
+                                                        text = "当前",
+                                                        color = TvFocusBorderColor,
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                                     )
                                                 }
                                             }
+                                        }
+                                        TvSingleLineText(
+                                            text = sub.url,
+                                            color = TvTextSecondary,
+                                            fontSize = 11.sp
+                                        )
+                                        if (!subStatusMsg.isNullOrBlank()) {
+                                            TvSingleLineText(
+                                                text = subStatusMsg,
+                                                color = if (subStatusMsg.startsWith("更新失败")) Color(0xFFF87171) else TvFocusBorderColor,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                }
+                                TvActionButton(
+                                    text = if (isSubUpdating) "更新中" else "更新",
+                                    enabled = !isSubUpdating,
+                                    onClick = {
+                                        if (!isSubUpdating) {
+                                            subRefreshingSet[sub.id] = true
+                                            subScope.launch {
+                                                val res = onRefreshSingleSub(sub)
+                                                subRefreshingSet[sub.id] = false
+                                                subRefreshStatus[sub.id] = res.fold(
+                                                    onSuccess = { cnt -> "已更新 · $cnt 站" },
+                                                    onFailure = { err -> "更新失败：${err.message ?: "请检查网络"}" }
+                                                )
+                                            }
+                                        }
+                                    },
+                                    fontSize = 12.sp,
+                                    focusScale = 1.04f,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                                )
+                                TvActionButton(
+                                    text = "上移",
+                                    enabled = idx > 0,
+                                    onClick = {
+                                        if (idx > 0) {
+                                            val mutable = orderedSubs.toMutableList()
+                                            val moved = mutable.removeAt(idx)
+                                            mutable.add(idx - 1, moved)
+                                            orderedSubs = mutable
+                                            onReorderSubs(mutable.map { it.id })
+                                        }
+                                    },
+                                    fontSize = 12.sp,
+                                    focusScale = 1.04f,
+                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp)
+                                )
+                                TvActionButton(
+                                    text = "下移",
+                                    enabled = idx < orderedSubs.lastIndex,
+                                    onClick = {
+                                        if (idx < orderedSubs.lastIndex) {
+                                            val mutable = orderedSubs.toMutableList()
+                                            val moved = mutable.removeAt(idx)
+                                            mutable.add(idx + 1, moved)
+                                            orderedSubs = mutable
+                                            onReorderSubs(mutable.map { it.id })
+                                        }
+                                    },
+                                    fontSize = 12.sp,
+                                    focusScale = 1.04f,
+                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp)
+                                )
+                                if (!sub.isPreset) {
+                                    TvActionButton(
+                                        text = "编辑",
+                                        onClick = {
+                                            editingId = sub.id
+                                            draftName = sub.name
+                                            draftUrl = sub.url
+                                            showEditorDialog = true
                                         },
-                                        enabled = !isSubUpdating,
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                        modifier = Modifier.height(30.dp)
-                                    ) {
-                                        if (isSubUpdating) {
-                                            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp)
-                                        } else {
-                                            Text("更新", fontSize = 12.sp, maxLines = 1)
-                                        }
-                                    }
-                                    if (!sub.isPreset) {
-                                        IconButton(
-                                            onClick = {
-                                                editingId = sub.id
-                                                draftName = sub.name
-                                                draftUrl = sub.url
-                                                showEditorDialog = true
-                                            },
-                                            modifier = Modifier.size(32.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.Edit, contentDescription = "编辑", modifier = Modifier.size(16.dp))
-                                        }
-                                        IconButton(onClick = { onDeleteSub(sub.id) }, modifier = Modifier.size(32.dp)) {
-                                            Icon(Icons.Rounded.Delete, contentDescription = "删除", modifier = Modifier.size(16.dp))
-                                        }
-                                    }
+                                        fontSize = 12.sp,
+                                        focusScale = 1.04f,
+                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp)
+                                    )
+                                    TvActionButton(
+                                        text = "删除",
+                                        onClick = { onDeleteSub(sub.id) },
+                                        fontSize = 12.sp,
+                                        focusScale = 1.04f,
+                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp)
+                                    )
                                 }
                             }
                         }
                     }
                 } else {
                     val dmListState = rememberLazyListState()
-                    val haptic = LocalHapticFeedback.current
                     var orderedDm by remember(danmakuSources) { mutableStateOf(danmakuSources) }
-                    var draggingDmId by remember { mutableStateOf<String?>(null) }
-                    var dragDmOffsetY by remember { mutableStateOf(0f) }
 
-                    LaunchedEffect(draggingDmId) {
-                        val activeKey = draggingDmId ?: return@LaunchedEffect
-                        while (draggingDmId == activeKey) {
-                            val layoutInfo = dmListState.layoutInfo
-                            val curInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeKey }
-                            if (curInfo != null) {
-                                val vpStart = layoutInfo.viewportStartOffset.toFloat()
-                                val vpEnd = layoutInfo.viewportEndOffset.toFloat()
-                                val edgeZone = ((vpEnd - vpStart) * 0.18f).coerceIn(48f, 120f)
-                                val visualTop = curInfo.offset.toFloat() + dragDmOffsetY
-                                val visualBottom = visualTop + curInfo.size.toFloat()
-                                val scrollDelta = when {
-                                    visualBottom > vpEnd - edgeZone && dmListState.canScrollForward -> {
-                                        val ratio = ((visualBottom - (vpEnd - edgeZone)) / edgeZone).coerceIn(0.15f, 1f)
-                                        14f * ratio
-                                    }
-                                    visualTop < vpStart + edgeZone && dmListState.canScrollBackward -> {
-                                        val ratio = ((vpStart + edgeZone - visualTop) / edgeZone).coerceIn(0.15f, 1f)
-                                        -14f * ratio
-                                    }
-                                    else -> 0f
-                                }
-                                if (scrollDelta != 0f) {
-                                    val consumed = dmListState.scrollBy(scrollDelta)
-                                    if (consumed != 0f) {
-                                        val curIdx = orderedDm.indexOfFirst { it.id == activeKey }
-                                        if (curIdx >= 0) {
-                                            dragDmOffsetY += consumed
-                                            val step = curInfo.size.toFloat() + layoutInfo.mainAxisItemSpacing.toFloat()
-                                            val firstVisIdx = dmListState.firstVisibleItemIndex
-                                            val firstVisOff = dmListState.firstVisibleItemScrollOffset
-                                            if (dragDmOffsetY > step * 0.55f && curIdx < orderedDm.lastIndex) {
-                                                val mutable = orderedDm.toMutableList()
-                                                val moved = mutable.removeAt(curIdx)
-                                                mutable.add(curIdx + 1, moved)
-                                                orderedDm = mutable
-                                                dragDmOffsetY -= step
-                                                if (curIdx == 0 || curIdx + 1 == firstVisIdx) {
-                                                    dmListState.requestScrollToItem(firstVisIdx, firstVisOff)
-                                                }
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            } else if (dragDmOffsetY < -step * 0.55f && curIdx > 0) {
-                                                val mutable = orderedDm.toMutableList()
-                                                val moved = mutable.removeAt(curIdx)
-                                                mutable.add(curIdx - 1, moved)
-                                                orderedDm = mutable
-                                                dragDmOffsetY += step
-                                                if (curIdx - 1 == 0 || curIdx == firstVisIdx) {
-                                                    dmListState.requestScrollToItem(firstVisIdx, firstVisOff)
-                                                }
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            kotlinx.coroutines.delay(16L)
-                        }
-                    }
-                    Text(
-                        text = "长按条目可拖动排序",
-                        fontSize = 11.5.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    TvSingleLineText(
+                        text = "上下选择弹幕源，左右操作上移/下移/编辑/删除，OK 确认",
+                        fontSize = 12.sp,
+                        color = TvTextSecondary
                     )
+
                     LazyColumn(
                         state = dmListState,
                         contentPadding = PaddingValues(vertical = 4.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(if (draggingDmId == null) Modifier.isolatedVerticalBounce() else Modifier)
                             .weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(orderedDm, key = { it.id }) { src ->
+                        items(orderedDm.size, key = { orderedDm[it].id }) { idx ->
+                            val src = orderedDm[idx]
                             val selected = src.id == activeDanmakuSourceId
-                            val isDragging = draggingDmId == src.id
-                            Surface(
-                                onClick = { onSelectDanmaku(src.id) },
-                                shape = RoundedCornerShape(12.dp),
-                                shadowElevation = if (isDragging) 8.dp else 0.dp,
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .then(if (!isDragging) Modifier.animateItem() else Modifier)
-                                    .zIndex(if (isDragging) 100f else 0f)
-                                    .graphicsLayer {
-                                        translationY = if (isDragging) dragDmOffsetY else 0f
-                                        if (isDragging) {
-                                            scaleX = 1.02f
-                                            scaleY = 1.02f
-                                            alpha = 0.96f
-                                        }
-                                    }
-                                    .pointerInput(src.id) {
-                                        detectDragGesturesAfterLongPress(
-                                            onDragStart = {
-                                                draggingDmId = src.id
-                                                dragDmOffsetY = 0f
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            },
-                                            onDrag = { change, dragAmount ->
-                                                change.consume()
-                                                val curIdx = orderedDm.indexOfFirst { it.id == src.id }
-                                                if (curIdx >= 0) {
-                                                    val minOff = if (curIdx == 0 && !dmListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY
-                                                    val maxOff = if (curIdx == orderedDm.lastIndex && !dmListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
-                                                    dragDmOffsetY = (dragDmOffsetY + dragAmount.y).coerceIn(minOff, maxOff)
-                                                    val layoutInfo = dmListState.layoutInfo
-                                                    val curInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == src.id }
-                                                    val itemH = (curInfo?.size ?: 140).toFloat()
-                                                    if (curInfo != null) {
-                                                        val vpMin = layoutInfo.viewportStartOffset.toFloat() - curInfo.offset.toFloat()
-                                                        val vpMax = (layoutInfo.viewportEndOffset.toFloat() - itemH) - curInfo.offset.toFloat()
-                                                        if (vpMin <= vpMax) {
-                                                            dragDmOffsetY = dragDmOffsetY.coerceIn(vpMin, vpMax)
-                                                        }
-                                                    }
-                                                    val step = itemH + layoutInfo.mainAxisItemSpacing.toFloat()
-                                                    val firstVisIdx = dmListState.firstVisibleItemIndex
-                                                    val firstVisOff = dmListState.firstVisibleItemScrollOffset
-                                                    if (dragDmOffsetY > step * 0.55f && curIdx < orderedDm.lastIndex) {
-                                                        val mutable = orderedDm.toMutableList()
-                                                        val moved = mutable.removeAt(curIdx)
-                                                        mutable.add(curIdx + 1, moved)
-                                                        orderedDm = mutable
-                                                        dragDmOffsetY = (dragDmOffsetY - step).coerceIn(
-                                                            if (curIdx + 1 == 0 && !dmListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
-                                                            if (curIdx + 1 == mutable.lastIndex && !dmListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
-                                                        )
-                                                        if (curIdx == 0 && firstVisIdx == 0 && firstVisOff == 0) {
-                                                            dmListState.requestScrollToItem(0, 0)
-                                                        }
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    } else if (dragDmOffsetY < -step * 0.55f && curIdx > 0) {
-                                                        val mutable = orderedDm.toMutableList()
-                                                        val moved = mutable.removeAt(curIdx)
-                                                        mutable.add(curIdx - 1, moved)
-                                                        orderedDm = mutable
-                                                        dragDmOffsetY = (dragDmOffsetY + step).coerceIn(
-                                                            if (curIdx - 1 == 0 && !dmListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
-                                                            if (curIdx - 1 == mutable.lastIndex && !dmListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
-                                                        )
-                                                        if (curIdx - 1 == 0 && firstVisIdx == 0 && firstVisOff == 0) {
-                                                            dmListState.requestScrollToItem(0, 0)
-                                                        }
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    }
-                                                }
-                                            },
-                                            onDragEnd = {
-                                                draggingDmId = null
-                                                dragDmOffsetY = 0f
-                                                onReorderDanmaku(orderedDm.map { it.id })
-                                            },
-                                            onDragCancel = {
-                                                draggingDmId = null
-                                                dragDmOffsetY = 0f
-                                            }
-                                        )
-                                    }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TvFocusCard(
+                                    onClick = { onSelectDanmaku(src.id) },
+                                    selected = selected,
+                                    focusScale = 1.02f,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) { isFocused ->
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
                                             if (src.isBuiltinHidden) {
-                                                Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Lock,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(13.dp),
+                                                    tint = TvFocusBorderColor
+                                                )
                                             }
-                                            Text(src.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            TvSingleLineText(
+                                                text = src.name,
+                                                color = if (isFocused || selected) TvFocusBorderColor else TvTextPrimary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.5.sp,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (selected) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = TvFocusBorderColor.copy(alpha = 0.2f)
+                                                ) {
+                                                    TvSingleLineText(
+                                                        text = "当前",
+                                                        color = TvFocusBorderColor,
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                         if (!src.isBuiltinHidden) {
-                                            Text(
+                                            TvSingleLineText(
                                                 text = src.url,
-                                                fontSize = 11.5.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                color = TvTextSecondary,
+                                                fontSize = 11.sp
                                             )
                                         }
                                     }
-                                    if (!src.isBuiltinHidden) {
-                                        IconButton(
-                                            onClick = {
-                                                editingId = src.id
-                                                draftName = src.name
-                                                draftUrl = src.url
-                                                showEditorDialog = true
-                                            },
-                                            modifier = Modifier.size(32.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.Edit, contentDescription = "编辑", modifier = Modifier.size(16.dp))
+                                }
+                                TvActionButton(
+                                    text = "上移",
+                                    enabled = idx > 0,
+                                    onClick = {
+                                        if (idx > 0) {
+                                            val mutable = orderedDm.toMutableList()
+                                            val moved = mutable.removeAt(idx)
+                                            mutable.add(idx - 1, moved)
+                                            orderedDm = mutable
+                                            onReorderDanmaku(mutable.map { it.id })
                                         }
-                                        IconButton(onClick = { onDeleteDanmaku(src.id) }, modifier = Modifier.size(32.dp)) {
-                                            Icon(Icons.Rounded.Delete, contentDescription = "删除", modifier = Modifier.size(16.dp))
+                                    },
+                                    fontSize = 12.sp,
+                                    focusScale = 1.04f,
+                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp)
+                                )
+                                TvActionButton(
+                                    text = "下移",
+                                    enabled = idx < orderedDm.lastIndex,
+                                    onClick = {
+                                        if (idx < orderedDm.lastIndex) {
+                                            val mutable = orderedDm.toMutableList()
+                                            val moved = mutable.removeAt(idx)
+                                            mutable.add(idx + 1, moved)
+                                            orderedDm = mutable
+                                            onReorderDanmaku(mutable.map { it.id })
                                         }
-                                    }
+                                    },
+                                    fontSize = 12.sp,
+                                    focusScale = 1.04f,
+                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp)
+                                )
+                                if (!src.isBuiltinHidden) {
+                                    TvActionButton(
+                                        text = "编辑",
+                                        onClick = {
+                                            editingId = src.id
+                                            draftName = src.name
+                                            draftUrl = src.url
+                                            showEditorDialog = true
+                                        },
+                                        fontSize = 12.sp,
+                                        focusScale = 1.04f,
+                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp)
+                                    )
+                                    TvActionButton(
+                                        text = "删除",
+                                        onClick = { onDeleteDanmaku(src.id) },
+                                        fontSize = 12.sp,
+                                        focusScale = 1.04f,
+                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp)
+                                    )
                                 }
                             }
                         }
                     }
                 }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (tab != 2) {
-                    FilledTonalButton(
-                        onClick = {
-                            editingId = null
-                            draftName = ""
-                            draftUrl = ""
-                            showEditorDialog = true
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(if (tab == 0) "添加影视源" else "添加弹幕源", maxLines = 1)
-                    }
-                }
-                Button(
-                    onClick = onDismiss,
-                    modifier = Modifier.weight(if (tab == 2) 1f else 0.7f)
+                // 底部操作按钮栏
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("完成", maxLines = 1)
+                    if (tab != 2) {
+                        TvActionButton(
+                            text = if (tab == 0) "添加影视源" else "添加弹幕源",
+                            icon = Icons.Rounded.Add,
+                            onClick = {
+                                editingId = null
+                                draftName = ""
+                                draftUrl = ""
+                                showEditorDialog = true
+                            },
+                            fontSize = 14.sp,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    TvActionButton(
+                        text = "完成",
+                        accent = true,
+                        onClick = onDismiss,
+                        fontSize = 14.sp,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+                        modifier = Modifier.weight(if (tab == 2) 1f else 0.7f)
+                    )
                 }
             }
         }
@@ -8224,17 +8083,29 @@ private fun TvBoxSettingsDialog(
 
     if (showEditorDialog) {
         val isEdit = editingId != null
-        AlertDialog(
+        Dialog(
             onDismissRequest = { showEditorDialog = false },
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = {
-                Text(
-                    text = if (tab == 0) (if (isEdit) "编辑影视源" else "添加影视源") else (if (isEdit) "编辑弹幕源" else "添加弹幕源"),
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = TvSurfaceDark,
+                modifier = Modifier
+                    .width(500.dp)
+                    .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    TvSingleLineText(
+                        text = if (tab == 0) (if (isEdit) "编辑影视源" else "添加影视源") else (if (isEdit) "编辑弹幕源" else "添加弹幕源"),
+                        color = TvTextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                     TvConfirmImeOutlinedTextField(
                         value = draftName,
                         onValueChange = { draftName = it },
@@ -8249,30 +8120,38 @@ private fun TvBoxSettingsDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        TvActionButton(
+                            text = "取消",
+                            onClick = { showEditorDialog = false },
+                            fontSize = 13.5.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TvActionButton(
+                            text = if (isEdit) "保存" else "添加",
+                            accent = true,
+                            enabled = draftUrl.isNotBlank(),
+                            onClick = {
+                                if (draftUrl.isNotBlank()) {
+                                    val eid = editingId
+                                    if (tab == 0) {
+                                        if (eid != null) onEditSub(eid, draftName, draftUrl) else onAddSub(draftName, draftUrl)
+                                    } else {
+                                        if (eid != null) onEditDanmaku(eid, draftName, draftUrl) else onAddDanmaku(draftName, draftUrl)
+                                    }
+                                    showEditorDialog = false
+                                }
+                            },
+                            fontSize = 13.5.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (draftUrl.isNotBlank()) {
-                            val eid = editingId
-                            if (tab == 0) {
-                                if (eid != null) onEditSub(eid, draftName, draftUrl) else onAddSub(draftName, draftUrl)
-                            } else {
-                                if (eid != null) onEditDanmaku(eid, draftName, draftUrl) else onAddDanmaku(draftName, draftUrl)
-                            }
-                            showEditorDialog = false
-                        }
-                    },
-                    enabled = draftUrl.isNotBlank()
-                ) {
-                    Text(if (isEdit) "保存" else "添加")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showEditorDialog = false }) { Text("取消") }
             }
-        )
+        }
     }
 
     if (showCloudDriveLoginDialog) {
