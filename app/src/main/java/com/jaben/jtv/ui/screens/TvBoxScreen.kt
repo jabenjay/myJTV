@@ -49,6 +49,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -4267,6 +4270,24 @@ fun TvBoxScreen(
                                     }
                                 }
 
+                                @OptIn(ExperimentalFoundationApi::class)
+                                val stableBringIntoViewSpec = remember {
+                                    object : BringIntoViewSpec {
+                                        override fun calculateScrollDistance(
+                                            offset: Float,
+                                            size: Float,
+                                            containerSize: Float
+                                        ): Float {
+                                            return when {
+                                                offset < 0f && offset + size <= containerSize -> offset
+                                                offset + size > containerSize && offset >= 0f -> (offset + size) - containerSize
+                                                else -> 0f
+                                            }
+                                        }
+                                    }
+                                }
+                                @OptIn(ExperimentalFoundationApi::class)
+                                CompositionLocalProvider(LocalBringIntoViewSpec provides stableBringIntoViewSpec) {
                                 LazyColumn(
                                     state = homeListState,
                                     contentPadding = PaddingValues(top = 6.dp, bottom = 22.dp),
@@ -4322,9 +4343,9 @@ fun TvBoxScreen(
                                                                         resumePosMs = h.positionMs
                                                                     )
                                                                 },
-                                                                focusScale = 1.028f,
-                                                                focusedBorderColor = TvFocusBorderColor.copy(alpha = 0.55f),
-                                                                focusedBorderWidth = 2.dp,
+                                                                focusScale = 1.0f,
+                                                                focusedBorderColor = TvFocusBorderColor.copy(alpha = 0.78f),
+                                                                focusedBorderWidth = 2.5.dp,
                                                                 focusRequester = hReq,
                                                                 onFocused = { lastFocusedHomeVodKeyRef[0] = histItemKey },
                                                                 shape = RoundedCornerShape(12.dp),
@@ -4474,9 +4495,9 @@ fun TvBoxScreen(
                                                             searchQuery = item.vodName
                                                             performSearch(item.vodName)
                                                         },
-                                                        focusScale = 1.028f,
-                                                        focusedBorderColor = TvFocusBorderColor.copy(alpha = 0.55f),
-                                                        focusedBorderWidth = 2.dp,
+                                                        focusScale = 1.0f,
+                                                        focusedBorderColor = TvFocusBorderColor.copy(alpha = 0.78f),
+                                                        focusedBorderWidth = 2.5.dp,
                                                         focusRequester = cardFocusReq,
                                                         onFocused = { lastFocusedHomeVodKeyRef[0] = homeKey },
                                                         shape = RoundedCornerShape(12.dp),
@@ -4598,6 +4619,7 @@ fun TvBoxScreen(
                                             }
                                         }
                                     }
+                                }
                                 }
                             }
                         }
@@ -5951,7 +5973,7 @@ private fun TvBoxPlayerSection(
             }
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = Color.Black.copy(alpha = 0.56f),
+                color = Color.Black.copy(alpha = 0.16f),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(
@@ -5961,7 +5983,7 @@ private fun TvBoxPlayerSection(
             ) {
                 TvSingleLineText(
                     text = clockText,
-                    color = Color.White,
+                    color = Color.White.copy(alpha = 0.90f),
                     fontSize = 18.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
@@ -5972,7 +5994,7 @@ private fun TvBoxPlayerSection(
         if (isFullscreen && playerPrefs.showMiniProgressOverlay && (durationMs > 0L || currentPosMs > 0L)) {
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = Color.Black.copy(alpha = 0.56f),
+                color = Color.Black.copy(alpha = 0.16f),
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(
@@ -5982,7 +6004,7 @@ private fun TvBoxPlayerSection(
             ) {
                 TvSingleLineText(
                     text = "${formatMs(currentPosMs)} / ${formatMs(durationMs)}",
-                    color = Color.White,
+                    color = Color.White.copy(alpha = 0.90f),
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
