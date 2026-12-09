@@ -50,6 +50,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -531,7 +532,7 @@ private fun TvBoxPosterImage(
     }
 }
 
-@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@kotlin.OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun TvBoxScreen(
     downloadManager: BrowserDownloadManager? = null,
@@ -4286,7 +4287,6 @@ fun TvBoxScreen(
                                         }
                                     }
                                 }
-                                @OptIn(ExperimentalFoundationApi::class)
                                 CompositionLocalProvider(LocalBringIntoViewSpec provides stableBringIntoViewSpec) {
                                 LazyColumn(
                                     state = homeListState,
