@@ -427,7 +427,9 @@ class TvBoxDanmakuManager(context: Context) {
         val sourceId: String,
         val epDelta: Int,
         val indexDelta: Int = 0,
-        val hasIndexDelta: Boolean = false
+        val hasIndexDelta: Boolean = false,
+        val lastVodEpisodeIndex: Int = -1,
+        val lastPickedEpisodeId: String = ""
     )
 
     fun getSeriesDanmakuBinding(vodTitle: String): SeriesDanmakuBinding? {
@@ -446,7 +448,9 @@ class TvBoxDanmakuManager(context: Context) {
                 sourceId = o.optString("sourceId").trim(),
                 epDelta = o.optInt("epDelta", 0),
                 indexDelta = o.optInt("indexDelta", 0),
-                hasIndexDelta = o.has("indexDelta")
+                hasIndexDelta = o.has("indexDelta"),
+                lastVodEpisodeIndex = o.optInt("lastVodEpisodeIndex", -1),
+                lastPickedEpisodeId = o.optString("lastPickedEpisodeId", "").trim()
             )
         }.getOrNull()
     }
@@ -458,7 +462,8 @@ class TvBoxDanmakuManager(context: Context) {
         pickedDanmakuEpNum: Int,
         vodEpisodeName: String,
         vodEpisodeIndex: Int,
-        pickedDanmakuEpIndex: Int = -1
+        pickedDanmakuEpIndex: Int = -1,
+        pickedEpisodeId: String = ""
     ) {
         val key = normalizeSeriesOffsetKey(vodTitle)
         if (key.isEmpty() || animeId.isBlank() || animeTitle.isBlank()) return
@@ -475,6 +480,12 @@ class TvBoxDanmakuManager(context: Context) {
             put("epDelta", delta)
             if (pickedDanmakuEpIndex >= 0 && vodEpisodeIndex >= 0) {
                 put("indexDelta", (pickedDanmakuEpIndex - vodEpisodeIndex).coerceIn(-200, 200))
+            }
+            if (vodEpisodeIndex >= 0) {
+                put("lastVodEpisodeIndex", vodEpisodeIndex)
+            }
+            if (pickedEpisodeId.isNotBlank()) {
+                put("lastPickedEpisodeId", pickedEpisodeId.trim())
             }
         })
         while (root.length() > 200) {
@@ -498,19 +509,39 @@ class TvBoxDanmakuManager(context: Context) {
                 val targetEpNum = (vodEpNum + binding.epDelta).coerceAtLeast(1)
                 val eps = getEpisodes(binding.animeId, boundSrc)
                 if (eps.isNotEmpty()) {
-                    val wantExtra = listOf("预告", "花絮", "特辑", "先导", "彩蛋", "pv", "sp", "番外")
-                        .any { episodeName.lowercase(Locale.ROOT).contains(it) }
+                    val extraRegex = Regex("(预告|花絮|特辑|先导|彩蛋|番外|\bpv\b|\bsp\b)", RegexOption.IGNORE_CASE)
+                    val wantExtra = extraRegex.containsMatchIn(episodeName)
                     val regularEps = if (wantExtra) eps else eps.filter { epItem ->
-                        val low = epItem.episodeTitle.lowercase(Locale.ROOT)
-                        listOf("预告", "花絮", "特辑", "先导", "彩蛋", "pv", "sp").none { low.contains(it) }
+                        !extraRegex.containsMatchIn(epItem.episodeTitle)
                     }.ifEmpty { eps }
                     val idxCandidate = if (binding.hasIndexDelta && episodeIndex >= 0) {
                         eps.getOrNull(episodeIndex + binding.indexDelta)
                     } else null
-                    val targetEp = regularEps.firstOrNull { extractEpisodeNumber(it.episodeTitle) == targetEpNum }
+                    val anchoredCandidate = if (
+                        binding.lastPickedEpisodeId.isNotBlank() &&
+                        binding.lastVodEpisodeIndex >= 0 &&
+                        episodeIndex >= 0 &&
+                        episodeIndex != binding.lastVodEpisodeIndex
+                    ) {
+                        val lastIdx = eps.indexOfFirst { it.episodeId == binding.lastPickedEpisodeId }
+                        if (lastIdx >= 0) eps.getOrNull(lastIdx + (episodeIndex - binding.lastVodEpisodeIndex)) else null
+                    } else null
+                    val rawMatched = regularEps.firstOrNull { extractEpisodeNumber(it.episodeTitle) == targetEpNum }
                         ?: regularEps.firstOrNull { it.episodeNumber == targetEpNum }
                         ?: idxCandidate
+                        ?: anchoredCandidate
                         ?: if (targetEpNum in 1..regularEps.size) regularEps.getOrNull(targetEpNum - 1) else null
+                    val targetEp = if (
+                        rawMatched != null &&
+                        binding.lastPickedEpisodeId.isNotBlank() &&
+                        binding.lastVodEpisodeIndex >= 0 &&
+                        episodeIndex != binding.lastVodEpisodeIndex &&
+                        rawMatched.episodeId == binding.lastPickedEpisodeId
+                    ) {
+                        anchoredCandidate ?: idxCandidate ?: rawMatched
+                    } else {
+                        rawMatched
+                    }
                     if (targetEp != null && targetEp.episodeId.isNotBlank() && targetEp.episodeId != "0") {
                         val comments = fetchCommentsByEpisodeId(targetEp.episodeId, boundSrc)
                         if (comments.isNotEmpty()) {

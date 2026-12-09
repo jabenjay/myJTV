@@ -5065,7 +5065,8 @@ fun TvBoxScreen(
                         pickedDanmakuEpNum = ep.episodeNumber,
                         vodEpisodeName = curEp?.name.orEmpty(),
                         vodEpisodeIndex = currentEpisodeIndex,
-                        pickedDanmakuEpIndex = epIdx
+                        pickedDanmakuEpIndex = epIdx,
+                        pickedEpisodeId = ep.episodeId
                     )
                 }
             },
