@@ -10,11 +10,15 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -57,19 +61,35 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            PocketToolboxTheme(
-                themeMode = ThemeMode.DARK,
-                uiStyle = UiStyle.MATERIAL,
-                m3ColorSource = M3ColorSource.DEFAULT,
-                glassOpacity = 0.85f,
-                wallpaperSeedColor = null,
-                hasCustomBackground = false
-            ) {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    TvBoxScreen(
-                        downloadManager = downloadManager,
-                        onExitApp = { finish() }
-                    )
+            val baseDensity = LocalDensity.current
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val longSidePx = maxOf(constraints.maxWidth, constraints.maxHeight).toFloat()
+                val shortSidePx = minOf(constraints.maxWidth, constraints.maxHeight).toFloat()
+                val adaptedDensity = remember(longSidePx, shortSidePx, baseDensity.density) {
+                    if (longSidePx > 0f && shortSidePx > 0f) {
+                        // 以 1920x1080 (xhdpi, 960dp x 540dp) 电视端布局为基准等比适配各类平板与电视分辨率
+                        val targetDensity = minOf(longSidePx / 960f, shortSidePx / 540f).coerceIn(0.75f, 6.0f)
+                        Density(density = targetDensity, fontScale = 1.0f)
+                    } else {
+                        baseDensity
+                    }
+                }
+                CompositionLocalProvider(LocalDensity provides adaptedDensity) {
+                    PocketToolboxTheme(
+                        themeMode = ThemeMode.DARK,
+                        uiStyle = UiStyle.MATERIAL,
+                        m3ColorSource = M3ColorSource.DEFAULT,
+                        glassOpacity = 0.85f,
+                        wallpaperSeedColor = null,
+                        hasCustomBackground = false
+                    ) {
+                        Surface(modifier = Modifier.fillMaxSize()) {
+                            TvBoxScreen(
+                                downloadManager = downloadManager,
+                                onExitApp = { finish() }
+                            )
+                        }
+                    }
                 }
             }
         }
