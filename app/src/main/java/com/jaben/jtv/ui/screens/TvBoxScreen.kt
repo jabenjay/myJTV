@@ -1843,6 +1843,7 @@ fun TvBoxScreen(
                     val res = runCatching {
                         danmakuMgr.autoFetchDanmaku(detail.item.vodName, ep.name, safeEp)
                     }.getOrNull()
+                    if (activePlaybackToken != token) return@launch
                     if (res != null && res.second.isNotEmpty()) {
                         danmakuMgr.saveLocalDanmaku(primaryKey, res.second)
                         danmakuComments = res.second
@@ -1862,6 +1863,7 @@ fun TvBoxScreen(
             val res = runCatching {
                 danmakuMgr.autoFetchDanmaku(detail.item.vodName, ep.name, safeEp)
             }.getOrNull()
+            if (activePlaybackToken != token) return@launch
             if (res != null) {
                 danmakuLabel = res.first
                 danmakuComments = res.second
@@ -5030,7 +5032,7 @@ fun TvBoxScreen(
             initialKeyword = selectedDetail?.item?.vodName.orEmpty(),
             danmakuMgr = danmakuMgr,
             onDismiss = { showDanmakuSearchDialog = false },
-            onEpisodeBound = { anime, ep ->
+            onEpisodeBound = { anime, ep, epIdx ->
                 val curDetail = selectedDetail
                 if (curDetail != null) {
                     val curEp = curDetail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
@@ -5040,7 +5042,8 @@ fun TvBoxScreen(
                         animeTitle = anime.title,
                         pickedDanmakuEpNum = ep.episodeNumber,
                         vodEpisodeName = curEp?.name.orEmpty(),
-                        vodEpisodeIndex = currentEpisodeIndex
+                        vodEpisodeIndex = currentEpisodeIndex,
+                        pickedDanmakuEpIndex = epIdx
                     )
                 }
             },
@@ -5866,24 +5869,28 @@ private fun TvBoxPlayerSection(
                 }
                 AndroidView(
                     factory = { ctx ->
-                        android.view.SurfaceView(ctx).apply {
+                        android.view.TextureView(ctx).apply {
                             keepScreenOn = true
-                            holder.addCallback(object : android.view.SurfaceHolder.Callback {
-                                override fun surfaceCreated(holder: android.view.SurfaceHolder) {
-                                    runCatching { nativeMediaPlayer?.setDisplay(holder) }
+                            isOpaque = false
+                            surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
+                                override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, width: Int, height: Int) {
+                                    runCatching { nativeMediaPlayer?.setSurface(android.view.Surface(st)) }
                                 }
-                                override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {}
-                                override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
-                                    runCatching { nativeMediaPlayer?.setDisplay(null) }
+                                override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, width: Int, height: Int) {}
+                                override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
+                                    runCatching { nativeMediaPlayer?.setSurface(null) }
+                                    return true
                                 }
-                            })
+                                override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
+                            }
                         }
                     },
-                    update = { sv ->
+                    update = { tv ->
                         val mp = nativeMediaPlayer
-                        if (sv.holder.surface.isValid && mp != null && sv.tag !== mp) {
-                            sv.tag = mp
-                            runCatching { mp.setDisplay(sv.holder) }
+                        val st = tv.surfaceTexture
+                        if (tv.isAvailable && st != null && mp != null && tv.tag !== mp) {
+                            tv.tag = mp
+                            runCatching { mp.setSurface(android.view.Surface(st)) }
                         }
                     },
                     modifier = videoModifier
@@ -5892,7 +5899,8 @@ private fun TvBoxPlayerSection(
         } else {
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
+                    (android.view.LayoutInflater.from(ctx)
+                        .inflate(com.jaben.jtv.R.layout.tv_texture_player_view, null, false) as PlayerView).apply {
                         player = exoPlayer
                         useController = false
                         resizeMode = activeResizeMode
@@ -6842,7 +6850,7 @@ private class TvDanmakuRenderView(context: android.content.Context) : android.vi
         }
 
         val maxSpawnPerFrame = if (settings.maxCount > 0) {
-            (effectiveMaxCount / 6).coerceIn(2, 6)
+            (effectiveMaxCount / 4).coerceIn(4, 8)
         } else {
             maxTracks.coerceIn(4, 10)
         }
@@ -6853,7 +6861,7 @@ private class TvDanmakuRenderView(context: android.content.Context) : android.vi
                 if (assignedTracks[i] >= 0 && !activeSet.contains(i)) {
                     val c = comments[i]
                     val isFixed = (c.mode == 4 || c.mode == 5)
-                    val entryWindow = if (isFixed) 0.5f else 0.16f
+                    val entryWindow = if (isFixed) 1.2f else 2.2f
                     val age = curSec - spawnTimes[i]
                     if (age in 0f..entryWindow) {
                         activeSet.add(i)
@@ -8561,7 +8569,7 @@ fun TvBoxDanmakuSearchDialog(
     initialKeyword: String,
     danmakuMgr: TvBoxDanmakuManager,
     onDismiss: () -> Unit,
-    onEpisodeBound: ((DanmakuAnimeResult, DanmakuEpisodeResult) -> Unit)? = null,
+    onEpisodeBound: ((DanmakuAnimeResult, DanmakuEpisodeResult, Int) -> Unit)? = null,
     onPicked: (String, List<DanmakuComment>) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -8658,7 +8666,7 @@ fun TvBoxDanmakuSearchDialog(
                         modifier = Modifier.fillMaxWidth().isolatedVerticalBounce().weight(1f, fill = false).heightIn(max = 240.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(episodes) { ep ->
+                        itemsIndexed(episodes) { epIdx, ep ->
                             Surface(
                                 onClick = {
                                     scope.launch {
@@ -8666,7 +8674,7 @@ fun TvBoxDanmakuSearchDialog(
                                         val res = runCatching { danmakuMgr.fetchCommentsByEpisodeId(ep.episodeId) }
                                         isBusy = false
                                         if (res.isSuccess) {
-                                            onEpisodeBound?.invoke(selectedAnime!!, ep)
+                                            onEpisodeBound?.invoke(selectedAnime!!, ep, epIdx)
                                             onPicked("${selectedAnime!!.title} · ${ep.episodeTitle}", res.getOrThrow())
                                         } else {
                                             errMsg = res.exceptionOrNull()?.message
@@ -10016,7 +10024,7 @@ private fun TvBoxDownloadedTab(
             initialKeyword = folderName,
             danmakuMgr = danmakuMgr,
             onDismiss = { manualDanmakuTarget = null },
-            onEpisodeBound = { anime, ep ->
+            onEpisodeBound = { anime, ep, _ ->
                 danmakuMgr.saveSeriesDanmakuBinding(
                     vodTitle = folderName,
                     animeId = anime.animeId,
