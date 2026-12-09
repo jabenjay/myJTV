@@ -23,6 +23,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import com.jaben.jtv.data.TvSoundEffectManager
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -367,6 +370,7 @@ fun TvAppSettingsDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                val soundOn = TvSoundEffectManager.enabled
                 TvActionButton(
                     text = "片头片尾与解码设置",
                     icon = Icons.Rounded.Tune,
@@ -375,7 +379,15 @@ fun TvAppSettingsDialog(
                         onDismiss()
                         onOpenSkipSettings()
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1.15f)
+                )
+                TvActionButton(
+                    text = if (soundOn) "音效：开启" else "音效：关闭",
+                    icon = if (soundOn) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                    selected = soundOn,
+                    fontSize = 14.sp,
+                    onClick = { TvSoundEffectManager.setEnabled(context, !soundOn) },
+                    modifier = Modifier.weight(0.85f)
                 )
                 val cacheMb = String.format(java.util.Locale.US, "%.1f MB", cacheBytes / (1024f * 1024f))
                 TvActionButton(

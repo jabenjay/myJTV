@@ -28,6 +28,7 @@ import com.jaben.jtv.data.LanPushServer
 import com.jaben.jtv.data.M3ColorSource
 import com.jaben.jtv.data.ProxyManager
 import com.jaben.jtv.data.ThemeMode
+import com.jaben.jtv.data.TvSoundEffectManager
 import com.jaben.jtv.data.UiStyle
 import com.jaben.jtv.service.VideoPipState
 import com.jaben.jtv.ui.screens.TvBoxScreen
@@ -41,6 +42,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyTvImmersiveMode()
+        TvSoundEffectManager.init(this)
         LanPushServer.start(this)
 
         setContent {

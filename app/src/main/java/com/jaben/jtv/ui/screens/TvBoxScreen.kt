@@ -3521,16 +3521,6 @@ fun TvBoxScreen(
             }
         }
         val isLiquidTheme = com.jaben.jtv.ui.components.TvIsLiquidGlass
-        val rawLightTarget = com.jaben.jtv.ui.components.TvLiquidFocusTracker.focusCenter
-        val smoothLightCenter by androidx.compose.animation.core.animateOffsetAsState(
-            targetValue = if (rawLightTarget == androidx.compose.ui.geometry.Offset.Unspecified) {
-                androidx.compose.ui.geometry.Offset(480f, 180f)
-            } else {
-                rawLightTarget
-            },
-            animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.72f, stiffness = 170f),
-            label = "liquidAmbientLight"
-        )
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -3538,7 +3528,7 @@ fun TvBoxScreen(
                 .then(
                     if (isLiquidTheme) {
                         Modifier.drawBehind {
-                            val orbCenter = smoothLightCenter
+                            val orbCenter = androidx.compose.ui.geometry.Offset(size.width * 0.25f, size.height * 0.18f)
                             val orbRadius = (size.maxDimension * 0.46f).coerceAtLeast(420f)
                             val isDarkThemeNow = com.jaben.jtv.ui.components.TvIsDarkTheme
                             // 1. 静态大气折射底光（让半透明玻璃卡片能透出层次感）
@@ -4330,7 +4320,7 @@ fun TvBoxScreen(
                                                                         resumePosMs = h.positionMs
                                                                     )
                                                                 },
-                                                                focusScale = 1.05f,
+                                                                focusScale = 1.028f,
                                                                 focusedBorderColor = TvFocusBorderColor.copy(alpha = 0.55f),
                                                                 focusedBorderWidth = 2.dp,
                                                                 focusRequester = hReq,
@@ -4428,7 +4418,7 @@ fun TvBoxScreen(
                                                                         text = h.vodName,
                                                                         color = TvTextPrimary,
                                                                         fontSize = 16.sp,
-                                                                        fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
+                                                                        fontWeight = FontWeight.SemiBold,
                                                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                                                                     )
                                                                 }
@@ -4458,7 +4448,7 @@ fun TvBoxScreen(
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(horizontal = 20.dp),
+                                                    .padding(horizontal = 20.dp, vertical = 4.dp),
                                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                                             ) {
                                                 rowItems.forEachIndexed { colIdx, item ->
@@ -4482,7 +4472,7 @@ fun TvBoxScreen(
                                                             searchQuery = item.vodName
                                                             performSearch(item.vodName)
                                                         },
-                                                        focusScale = 1.05f,
+                                                        focusScale = 1.028f,
                                                         focusedBorderColor = TvFocusBorderColor.copy(alpha = 0.55f),
                                                         focusedBorderWidth = 2.dp,
                                                         focusRequester = cardFocusReq,
@@ -4592,7 +4582,7 @@ fun TvBoxScreen(
                                                                 text = item.vodName,
                                                                 color = TvTextPrimary,
                                                                 fontSize = 16.sp,
-                                                                fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
+                                                                fontWeight = FontWeight.SemiBold,
                                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                                                             )
                                                         }

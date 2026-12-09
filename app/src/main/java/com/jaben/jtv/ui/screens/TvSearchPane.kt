@@ -10,6 +10,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -621,30 +623,26 @@ fun TvSearchPane(
                             )
                         }
 
-                        searchHistory.take(12).chunked(4).forEachIndexed { hRowIdx, rowHist ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(end = 112.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                rowHist.forEachIndexed { hColIdx, h ->
-                                    TvActionButton(
-                                        text = h,
-                                        fontSize = 17.sp,
-                                        focusRequester = if (hRowIdx == 0 && hColIdx == 0) firstHistoryFocusRequester else null,
-                                        onClick = {
-                                            onSearchQueryChange(h)
-                                            onTriggerSearch(h)
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                if (rowHist.size < 4) {
-                                    repeat(4 - rowHist.size) {
-                                        Spacer(Modifier.weight(1f))
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 4.dp, end = 112.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            searchHistory.take(16).forEachIndexed { hIdx, h ->
+                                val displayLabel = if (h.length > 6) h.take(5) + "..." else h
+                                TvActionButton(
+                                    text = displayLabel,
+                                    fontSize = 16.sp,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                    focusRequester = if (hIdx == 0) firstHistoryFocusRequester else null,
+                                    onClick = {
+                                        onSearchQueryChange(h)
+                                        onTriggerSearch(h)
                                     }
-                                }
+                                )
                             }
                         }
                     }
@@ -809,7 +807,7 @@ fun TvSearchPane(
                     }
                 }
                 LazyRow(
-                    contentPadding = PaddingValues(start = 8.dp, end = 112.dp, top = 4.dp, bottom = 4.dp),
+                    contentPadding = PaddingValues(start = 12.dp, end = 112.dp, top = 6.dp, bottom = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     item {

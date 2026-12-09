@@ -194,7 +194,7 @@ fun TvFullscreenControlBar(
         ) {
             // 上排（按上键落在此排）：搜弹幕 / 弹幕开关 / 弹幕样式 / 倍速 / 画面比例 / 片头片尾 / 显示时间 / 显示小进度
             Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 3.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -272,6 +272,7 @@ fun TvFullscreenControlBar(
 
             // 主排（默认焦点落在暂停/播放，向右依次为：下一集 -> 下载 -> 换源 -> 选集 -> 退出全屏）
             Row(
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
