@@ -7849,7 +7849,6 @@ private fun TvBoxSettingsDialog(
                                         }
                                     },
                                     fontSize = 12.sp,
-                                    focusScale = 1.04f,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                                 )
                                 TvActionButton(
@@ -7865,7 +7864,6 @@ private fun TvBoxSettingsDialog(
                                         }
                                     },
                                     fontSize = 12.sp,
-                                    focusScale = 1.04f,
                                     contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp)
                                 )
                                 TvActionButton(
@@ -7881,7 +7879,6 @@ private fun TvBoxSettingsDialog(
                                         }
                                     },
                                     fontSize = 12.sp,
-                                    focusScale = 1.04f,
                                     contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp)
                                 )
                                 if (!sub.isPreset) {
@@ -7894,14 +7891,12 @@ private fun TvBoxSettingsDialog(
                                             showEditorDialog = true
                                         },
                                         fontSize = 12.sp,
-                                        focusScale = 1.04f,
                                         contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp)
                                     )
                                     TvActionButton(
                                         text = "删除",
                                         onClick = { onDeleteSub(sub.id) },
                                         fontSize = 12.sp,
-                                        focusScale = 1.04f,
                                         contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp)
                                     )
                                 }
@@ -8003,7 +7998,6 @@ private fun TvBoxSettingsDialog(
                                         }
                                     },
                                     fontSize = 12.sp,
-                                    focusScale = 1.04f,
                                     contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp)
                                 )
                                 TvActionButton(
@@ -8019,7 +8013,6 @@ private fun TvBoxSettingsDialog(
                                         }
                                     },
                                     fontSize = 12.sp,
-                                    focusScale = 1.04f,
                                     contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp)
                                 )
                                 if (!src.isBuiltinHidden) {
@@ -8032,14 +8025,12 @@ private fun TvBoxSettingsDialog(
                                             showEditorDialog = true
                                         },
                                         fontSize = 12.sp,
-                                        focusScale = 1.04f,
                                         contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp)
                                     )
                                     TvActionButton(
                                         text = "删除",
                                         onClick = { onDeleteDanmaku(src.id) },
                                         fontSize = 12.sp,
-                                        focusScale = 1.04f,
                                         contentPadding = PaddingValues(horizontal = 9.dp, vertical = 8.dp)
                                     )
                                 }
