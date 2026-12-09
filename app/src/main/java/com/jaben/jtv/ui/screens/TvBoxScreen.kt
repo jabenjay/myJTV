@@ -54,6 +54,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
@@ -4181,6 +4182,48 @@ fun TvBoxScreen(
                             val hasHistoryRow = doubanCategoryId == "all" && watchHistory.isNotEmpty()
                             val historyFocusReqs = remember { mutableStateMapOf<Int, FocusRequester>() }
                             val wallFocusRequesters = remember { mutableStateMapOf<Pair<Int, Int>, FocusRequester>() }
+                            fun focusHomeListTarget(listIdx: Int, movingDown: Boolean, reqProvider: () -> FocusRequester?) {
+                                val info = homeListState.layoutInfo
+                                val visItem = info.visibleItemsInfo.firstOrNull { it.index == listIdx }
+                                val viewTop = info.viewportStartOffset
+                                val viewBottom = info.viewportEndOffset
+                                val isFullyVisible = visItem != null && visItem.offset >= viewTop && (visItem.offset + visItem.size) <= viewBottom
+                                val existingReq = reqProvider()
+                                if (isFullyVisible && existingReq != null) {
+                                    runCatching { existingReq.requestFocus() }
+                                    return
+                                }
+                                scope.launch {
+                                    if (visItem != null) {
+                                        val delta = if (visItem.offset < viewTop) {
+                                            (visItem.offset - viewTop - 8).toFloat()
+                                        } else {
+                                            (visItem.offset + visItem.size - viewBottom + 12).toFloat()
+                                        }
+                                        if (kotlin.math.abs(delta) > 1f) {
+                                            homeListState.animateScrollBy(delta)
+                                        }
+                                    } else {
+                                        val fallbackIdx = if (movingDown) (listIdx - 1).coerceAtLeast(0) else listIdx
+                                        homeListState.scrollToItem(fallbackIdx)
+                                        kotlinx.coroutines.delay(16L)
+                                        val afterVis = homeListState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listIdx }
+                                        if (afterVis != null) {
+                                            val aInfo = homeListState.layoutInfo
+                                            val aDelta = when {
+                                                afterVis.offset < aInfo.viewportStartOffset -> (afterVis.offset - aInfo.viewportStartOffset - 8).toFloat()
+                                                afterVis.offset + afterVis.size > aInfo.viewportEndOffset -> (afterVis.offset + afterVis.size - aInfo.viewportEndOffset + 12).toFloat()
+                                                else -> 0f
+                                            }
+                                            if (kotlin.math.abs(aDelta) > 1f) {
+                                                homeListState.scrollBy(aDelta)
+                                            }
+                                        }
+                                    }
+                                    kotlinx.coroutines.delay(16L)
+                                    runCatching { reqProvider()?.requestFocus() }
+                                }
+                            }
 
                             Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                 // 顶部横向豆瓣热榜分类：获焦即自动切换海报墙
@@ -4393,15 +4436,8 @@ fun TvBoxScreen(
                                                                                 android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
                                                                                     if (wallRows.isNotEmpty()) {
                                                                                         val targetCol = (hIdx % 6).coerceAtMost(wallRows[0].lastIndex)
-                                                                                        val targetReq = wallFocusRequesters[0 to targetCol]
-                                                                                        if (targetReq != null) {
-                                                                                            runCatching { targetReq.requestFocus() }
-                                                                                        } else {
-                                                                                            scope.launch {
-                                                                                                homeListState.scrollToItem(1)
-                                                                                                kotlinx.coroutines.delay(16L)
-                                                                                                runCatching { wallFocusRequesters[0 to targetCol]?.requestFocus() }
-                                                                                            }
+                                                                                        focusHomeListTarget(1, movingDown = true) {
+                                                                                            wallFocusRequesters[0 to targetCol]
                                                                                         }
                                                                                         return@onPreviewKeyEvent true
                                                                                     }
@@ -4523,15 +4559,8 @@ fun TvBoxScreen(
                                                                                 val nextRow = rowIdx + 1
                                                                                 val nextCol = colIdx.coerceAtMost(wallRows[nextRow].lastIndex)
                                                                                 val nextListIdx = if (hasHistoryRow) nextRow + 1 else nextRow
-                                                                                val targetReq = wallFocusRequesters[nextRow to nextCol]
-                                                                                if (targetReq != null) {
-                                                                                    runCatching { targetReq.requestFocus() }
-                                                                                } else {
-                                                                                    scope.launch {
-                                                                                        homeListState.scrollToItem(nextListIdx)
-                                                                                        kotlinx.coroutines.delay(16L)
-                                                                                        runCatching { wallFocusRequesters[nextRow to nextCol]?.requestFocus() }
-                                                                                    }
+                                                                                focusHomeListTarget(nextListIdx, movingDown = true) {
+                                                                                    wallFocusRequesters[nextRow to nextCol]
                                                                                 }
                                                                             }
                                                                             return@onPreviewKeyEvent true
@@ -4541,28 +4570,14 @@ fun TvBoxScreen(
                                                                                 val prevRow = rowIdx - 1
                                                                                 val prevCol = colIdx.coerceAtMost(wallRows[prevRow].lastIndex)
                                                                                 val prevListIdx = if (hasHistoryRow) prevRow + 1 else prevRow
-                                                                                val targetReq = wallFocusRequesters[prevRow to prevCol]
-                                                                                if (targetReq != null) {
-                                                                                    runCatching { targetReq.requestFocus() }
-                                                                                } else {
-                                                                                    scope.launch {
-                                                                                        homeListState.scrollToItem(prevListIdx)
-                                                                                        kotlinx.coroutines.delay(16L)
-                                                                                        runCatching { wallFocusRequesters[prevRow to prevCol]?.requestFocus() }
-                                                                                    }
+                                                                                focusHomeListTarget(prevListIdx, movingDown = false) {
+                                                                                    wallFocusRequesters[prevRow to prevCol]
                                                                                 }
                                                                                 return@onPreviewKeyEvent true
                                                                             } else if (hasHistoryRow) {
                                                                                 val targetH = colIdx.coerceAtMost(watchHistory.lastIndex)
-                                                                                val targetReq = historyFocusReqs[targetH]
-                                                                                if (targetReq != null) {
-                                                                                    runCatching { targetReq.requestFocus() }
-                                                                                } else {
-                                                                                    scope.launch {
-                                                                                        homeListState.scrollToItem(0)
-                                                                                        kotlinx.coroutines.delay(16L)
-                                                                                        runCatching { historyFocusReqs[targetH]?.requestFocus() }
-                                                                                    }
+                                                                                focusHomeListTarget(0, movingDown = false) {
+                                                                                    historyFocusReqs[targetH]
                                                                                 }
                                                                                 return@onPreviewKeyEvent true
                                                                             } else {
