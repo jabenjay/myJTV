@@ -430,27 +430,17 @@ class TvBoxSpiderManager(
             }
             val (loader, sizeBytes) = loaded.getOrThrow()
             TvBoxCloudDriveAuthManager.syncToSpiderStorage(appContext)
-            // Init.init 必须在主线程执行：先传 appContext 避免部分 spider.jar 强转 (Application) 崩溃，再通过 setActivity 注入前台 Activity
+            // Init.init 仅传 appContext，不注入前台 Activity，彻底阻止第三方 spider.jar 在启动/搜索时弹出 Go 代理或下载进度条弹窗并阻塞操作
             withContext(Dispatchers.Main) {
-                val fgActivity = JtvApplication.currentForegroundActivity()
                 runCatching {
                     val initCls = loader.loadClass("com.github.catvod.spider.Init")
                     val mCtx = runCatching { initCls.getMethod("init", Context::class.java) }.getOrNull()
                     if (mCtx != null) {
-                        val r = runCatching { mCtx.invoke(null, appContext) }
-                        if (r.isFailure && fgActivity != null) {
-                            runCatching { mCtx.invoke(null, fgActivity) }
-                        }
+                        runCatching { mCtx.invoke(null, appContext) }
                     } else if (appContext is android.app.Application) {
                         initCls.getMethod("init", android.app.Application::class.java).invoke(null, appContext)
                     }
-                    if (fgActivity != null) {
-                        runCatching {
-                            initCls.getMethod("setActivity", Activity::class.java).invoke(null, fgActivity)
-                        }
-                    }
                 }
-                // 不在加载 spider.jar 时主动触发 Proxy.init()，避免第三方 jar 自动下载 Go 代理/MYCR 并反复弹出 Toast 提示
             }
             onLog?.invoke("[JAR-OK] 加载成功: $url (${sizeBytes / 1024}KB)")
             classLoaders[url] = loader
@@ -787,8 +777,11 @@ class TvBoxSpiderManager(
             }
             val inst = getSpiderInstance(site, configSpiderUrl)
             if (inst != null) {
-                withContext(Dispatchers.Main) {
-                    ensureSpiderActivityInjected(inst.javaClass.classLoader)
+                val needUiCtx = site.api.contains("Config", ignoreCase = true) || site.name.contains("配置")
+                if (needUiCtx) {
+                    withContext(Dispatchers.Main) {
+                        ensureSpiderActivityInjected(inst.javaClass.classLoader)
+                    }
                 }
                 val raw = runCatching {
                     inst.javaClass.getMethod("detailContent", List::class.java)

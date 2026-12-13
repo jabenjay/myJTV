@@ -193,21 +193,7 @@ fun TvFocusCard(
                     )
                 )
             }
-            // 3. 邻近光影联动内辉光（在绘制阶段读取，零重组）
-            val activeFc = TvLiquidFocusTracker.focusCenter
-            val cxVal = cardCenterXY[0]
-            val cyVal = cardCenterXY[1]
-            if (!isFocused && activeFc != Offset.Unspecified && !cxVal.isNaN() && !cyVal.isNaN()) {
-                val dx = cxVal - activeFc.x
-                val dy = cyVal - activeFc.y
-                val dist = kotlin.math.sqrt(dx * dx + dy * dy)
-                val dynProx = (1f - (dist / 560f)).coerceIn(0f, 1f)
-                if (dynProx > 0.05f) {
-                    drawRect(
-                        color = Color.White.copy(alpha = dynProx * (if (TvIsDarkTheme) 0.05f else 0.10f))
-                    )
-                }
-            }
+
         }
     } else {
         Modifier
@@ -241,13 +227,7 @@ fun TvFocusCard(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .zIndex(if (isFocused) 2f else 0f)
-            .onGloballyPositioned { coords ->
-                if (liquidMode) {
-                    val pos = coords.positionInRoot()
-                    cardCenterXY[0] = pos.x + coords.size.width * 0.5f
-                    cardCenterXY[1] = pos.y + coords.size.height * 0.5f
-                }
-            }
+
             .graphicsLayer {
                 scaleX = scaleAnim
                 scaleY = scaleAnim
@@ -264,9 +244,7 @@ fun TvFocusCard(
                     if (becameFocused) {
                         TvSoundEffectManager.playMoveTick(context)
                     }
-                    if (liquidMode && !cardCenterXY[0].isNaN() && !cardCenterXY[1].isNaN()) {
-                        TvLiquidFocusTracker.focusCenter = Offset(cardCenterXY[0], cardCenterXY[1])
-                    }
+
                     onFocused?.invoke()
                 }
             }

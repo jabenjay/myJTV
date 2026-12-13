@@ -709,7 +709,7 @@ class TvBoxRepository(context: Context) {
                     synchronized(siteLock) {
                         doneSubs++
                         val nowMs = System.currentTimeMillis()
-                        if (nowMs - lastUiEmitMs >= 450L || doneSubs >= uniqueSubs.size) {
+                        if (nowMs - lastUiEmitMs >= 900L || doneSubs >= uniqueSubs.size) {
                             lastUiEmitMs = nowMs
                             _organizeState.value = _organizeState.value.copy(
                                 completedSteps = doneSubs,
@@ -751,7 +751,7 @@ class TvBoxRepository(context: Context) {
                         synchronized(siteLock) {
                             doneSubs++
                             val nowMs = System.currentTimeMillis()
-                            if (nowMs - lastUiEmitMs >= 450L || doneSubs >= totalWithRepos) {
+                            if (nowMs - lastUiEmitMs >= 900L || doneSubs >= totalWithRepos) {
                                 lastUiEmitMs = nowMs
                                 _organizeState.value = _organizeState.value.copy(
                                     completedSteps = doneSubs,
@@ -785,7 +785,7 @@ class TvBoxRepository(context: Context) {
                 subLogs = logs.toList(),
                 finishedAtMs = System.currentTimeMillis()
             )
-            runCatching { prewarmMergedCloudSpiders(finalSites) }
+            // 按需懒加载插件，避免整理完成后在后台拉起 spider.jar 造成主线程卡顿与第三方弹窗
         }
     }
 

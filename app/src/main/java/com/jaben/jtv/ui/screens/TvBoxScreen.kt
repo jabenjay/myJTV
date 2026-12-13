@@ -51,6 +51,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -179,7 +180,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.window.PopupProperties
@@ -249,7 +249,6 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import com.jaben.jtv.data.BrowserDownloadManager
@@ -1319,10 +1318,7 @@ fun TvBoxScreen(
     fun applyLoadedConfig(cfg: TvBoxParsedConfig, preferFirstSite: Boolean = false) {
         parsedConfig = cfg
         prewarmPluginJob?.cancel()
-        prewarmPluginJob = scope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.delay(4_000L)
-            runCatching { repo.prewarmSpiderPlugins(cfg) }
-        }
+        // 插件改为按需懒加载，避免刚打开软件时下载/初始化 spider.jar 导致卡顿和第三方弹窗
         cfg.sites.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
         val savedKey = if (preferFirstSite) "" else repo.getSavedActiveSiteKey()
         val doubanDefault = cfg.sites.firstOrNull { it.name.contains("豆瓣 | 搜索·插件") }
@@ -1461,9 +1457,9 @@ fun TvBoxScreen(
         }
     }
 
-    fun loadSubscription(sub: TvBoxSubscription, subRepo: TvBoxRepoEntry? = null, preferFirstSite: Boolean = false) {
+    fun loadSubscription(sub: TvBoxSubscription, subRepo: TvBoxRepoEntry? = null, preferFirstSite: Boolean = false, silent: Boolean = false) {
         scope.launch {
-            isLoadingConfig = true
+            if (!silent) isLoadingConfig = true
             configError = null
             if (subRepo != null) {
                 repo.saveActiveRepoUrl(subRepo.url)
@@ -1547,13 +1543,17 @@ fun TvBoxScreen(
                 com.jaben.jtv.data.TvThemeManager.refreshAutoTheme()
             }
         }
-        // 延迟 3 秒再在后台更新全部订阅源并执行去重整理，避免刚进首页时抢占主线程与解码资源
+        // 仅在首次未整理过站点库时延迟自动整理，避免每次启动后台大并发拉源造成首页操作卡顿
         scope.launch {
-            kotlinx.coroutines.delay(3_000L)
-            repo.startOrganizeAllSources()
+            kotlinx.coroutines.delay(6_000L)
+            val existingMerged = withContext(Dispatchers.IO) { repo.getMergedSitesConfig() }
+            if (existingMerged.isEmpty()) {
+                repo.startOrganizeAllSources()
+            }
         }
         val activeSub = subscriptions.firstOrNull { it.id == activeSubId } ?: subscriptions.first()
         val cached = parsedConfig
+        val hasCachedSites = cached != null && cached.sites.isNotEmpty()
         if (cached != null) {
             if (cached.sites.isNotEmpty()) {
                 applyLoadedConfig(cached)
@@ -1561,7 +1561,14 @@ fun TvBoxScreen(
                 parsedConfig = cached
             }
         }
-        loadSubscription(activeSub)
+        if (hasCachedSites) {
+            scope.launch {
+                kotlinx.coroutines.delay(2_500L)
+                loadSubscription(activeSub, silent = true)
+            }
+        } else {
+            loadSubscription(activeSub)
+        }
     }
 
     fun isDirectMediaUrl(url: String): Boolean {
@@ -3981,19 +3988,19 @@ fun TvBoxScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 24.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .padding(horizontal = 22.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // 上半区：左侧播放画面（遥控器选中按确认直接全屏），右侧影片介绍与快捷按钮
+                        // 上半区：左侧小窗播放画面（紧凑高度，把下半区大面积留给线路与选集）
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
                             verticalAlignment = Alignment.Top
                         ) {
                             var isPlayerFocused by remember { mutableStateOf(false) }
                             Box(
                                 modifier = Modifier
-                                    .height(275.dp)
+                                    .height(194.dp)
                                     .aspectRatio(16f / 9f)
                                     .clip(RoundedCornerShape(16.dp))
                                     .border(
@@ -4033,64 +4040,64 @@ fun TvBoxScreen(
                                 }
                             }
 
-                            // 右侧：影片介绍与快捷操作按钮
+                            // 右侧：紧凑型影片介绍与快捷操作按钮
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
                                     .padding(end = if (lanUrl.isNotBlank()) 112.dp else 0.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
                                 TvBoxVodMetaCard(detail = detail)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     TvActionButton(
                                         text = "全屏播放",
                                         icon = Icons.Rounded.Fullscreen,
                                         accent = true,
-                                        fontSize = 18.sp,
-                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                                        fontSize = 15.sp,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                         onClick = { isFullscreen = true }
                                     )
                                     if (detail.item.siteKey != "__local__") {
                                         TvActionButton(
                                             text = "换源",
                                             icon = Icons.Rounded.SwapHoriz,
-                                            fontSize = 18.sp,
-                                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                                            fontSize = 15.sp,
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                             onClick = { openFullscreenSourcePicker(detail) }
                                         )
                                     }
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
                                     TvActionButton(
                                         text = if (danmakuSettings.enabled) "弹幕开" else "弹幕关",
                                         icon = Icons.Rounded.Subtitles,
                                         selected = danmakuSettings.enabled,
-                                        fontSize = 18.sp,
-                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                                        fontSize = 15.sp,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                         onClick = {
                                             val updated = danmakuSettings.copy(enabled = !danmakuSettings.enabled)
                                             danmakuSettings = updated
                                             danmakuMgr.saveSettings(updated)
                                         }
                                     )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
                                     TvActionButton(
                                         text = "搜弹幕",
                                         icon = Icons.Rounded.Search,
-                                        fontSize = 18.sp,
-                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                                        fontSize = 15.sp,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                         onClick = { showDanmakuSearchDialog = true }
                                     )
                                     TvActionButton(
                                         text = "片头片尾",
                                         icon = Icons.Rounded.Tune,
-                                        fontSize = 18.sp,
-                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                                        fontSize = 15.sp,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                         onClick = { showSkipSettingsDialog = true }
                                     )
                                 }
@@ -4185,6 +4192,7 @@ fun TvBoxScreen(
                             val hasHistoryRow = doubanCategoryId == "all" && watchHistory.isNotEmpty()
                             val historyFocusReqs = remember { mutableStateMapOf<Int, FocusRequester>() }
                             val wallFocusRequesters = remember { mutableStateMapOf<Pair<Int, Int>, FocusRequester>() }
+                            var homeScrollJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
                             fun focusHomeListTarget(listIdx: Int, movingDown: Boolean, reqProvider: () -> FocusRequester?) {
                                 val info = homeListState.layoutInfo
                                 val visItem = info.visibleItemsInfo.firstOrNull { it.index == listIdx }
@@ -4196,34 +4204,42 @@ fun TvBoxScreen(
                                     runCatching { existingReq.requestFocus() }
                                     return
                                 }
-                                scope.launch {
-                                    if (visItem != null) {
-                                        val delta = if (visItem.offset < viewTop) {
-                                            (visItem.offset - viewTop - 8).toFloat()
-                                        } else {
-                                            (visItem.offset + visItem.size - viewBottom + 12).toFloat()
-                                        }
-                                        if (kotlin.math.abs(delta) > 1f) {
-                                            homeListState.animateScrollBy(delta)
-                                        }
+                                homeScrollJob?.cancel()
+                                if (visItem != null && existingReq != null) {
+                                    // 立即移动光标，再同步快速平顺滚动到位，消除上下换行延迟卡顿
+                                    runCatching { existingReq.requestFocus() }
+                                    val delta = if (visItem.offset < viewTop) {
+                                        (visItem.offset - viewTop - 8).toFloat()
                                     } else {
-                                        val fallbackIdx = if (movingDown) (listIdx - 1).coerceAtLeast(0) else listIdx
-                                        homeListState.scrollToItem(fallbackIdx)
-                                        kotlinx.coroutines.delay(16L)
-                                        val afterVis = homeListState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listIdx }
-                                        if (afterVis != null) {
-                                            val aInfo = homeListState.layoutInfo
-                                            val aDelta = when {
-                                                afterVis.offset < aInfo.viewportStartOffset -> (afterVis.offset - aInfo.viewportStartOffset - 8).toFloat()
-                                                afterVis.offset + afterVis.size > aInfo.viewportEndOffset -> (afterVis.offset + afterVis.size - aInfo.viewportEndOffset + 12).toFloat()
-                                                else -> 0f
-                                            }
-                                            if (kotlin.math.abs(aDelta) > 1f) {
-                                                homeListState.scrollBy(aDelta)
-                                            }
+                                        (visItem.offset + visItem.size - viewBottom + 12).toFloat()
+                                    }
+                                    if (kotlin.math.abs(delta) > 1f) {
+                                        homeScrollJob = scope.launch {
+                                            homeListState.animateScrollBy(
+                                                value = delta,
+                                                animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                                            )
                                         }
                                     }
-                                    kotlinx.coroutines.delay(16L)
+                                    return
+                                }
+                                homeScrollJob = scope.launch {
+                                    val fallbackIdx = if (movingDown) (listIdx - 1).coerceAtLeast(0) else listIdx
+                                    homeListState.scrollToItem(fallbackIdx)
+                                    withFrameNanos {}
+                                    val afterVis = homeListState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listIdx }
+                                    if (afterVis != null) {
+                                        val aInfo = homeListState.layoutInfo
+                                        val aDelta = when {
+                                            afterVis.offset < aInfo.viewportStartOffset -> (afterVis.offset - aInfo.viewportStartOffset - 8).toFloat()
+                                            afterVis.offset + afterVis.size > aInfo.viewportEndOffset -> (afterVis.offset + afterVis.size - aInfo.viewportEndOffset + 12).toFloat()
+                                            else -> 0f
+                                        }
+                                        if (kotlin.math.abs(aDelta) > 1f) {
+                                            homeListState.scrollBy(aDelta)
+                                        }
+                                    }
+                                    withFrameNanos {}
                                     runCatching { reqProvider()?.requestFocus() }
                                 }
                             }
@@ -4300,7 +4316,7 @@ fun TvBoxScreen(
                                     }
                                 }
 
-                                if (isLoadingConfig || isLoadingDoubanWall || isLoadingDetail) {
+                                if ((displayWallItems.isEmpty() && (isLoadingConfig || isLoadingDoubanWall)) || isLoadingDetail) {
                                     Box(modifier = Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = TvFocusBorderColor)
@@ -4389,7 +4405,7 @@ fun TvBoxScreen(
                                                                         resumePosMs = h.positionMs
                                                                     )
                                                                 },
-                                                                focusScale = 1.0f,
+                                                                focusScale = 1.055f,
                                                                 focusedBorderColor = TvFocusBorderColor.copy(alpha = 0.78f),
                                                                 focusedBorderWidth = 2.5.dp,
                                                                 focusRequester = hReq,
@@ -4510,7 +4526,7 @@ fun TvBoxScreen(
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                                                    .padding(horizontal = 20.dp, vertical = 6.dp),
                                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                                             ) {
                                                 rowItems.forEachIndexed { colIdx, item ->
@@ -4534,7 +4550,7 @@ fun TvBoxScreen(
                                                             searchQuery = item.vodName
                                                             performSearch(item.vodName)
                                                         },
-                                                        focusScale = 1.0f,
+                                                        focusScale = 1.055f,
                                                         focusedBorderColor = TvFocusBorderColor.copy(alpha = 0.78f),
                                                         focusedBorderWidth = 2.5.dp,
                                                         focusRequester = cardFocusReq,
@@ -7222,23 +7238,23 @@ fun TvBoxDanmakuOverlay(
 @Composable
 private fun TvBoxVodMetaCard(detail: VodDetail) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = TvSurfaceDark,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text(detail.item.vodName, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = TvTextPrimary)
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            TvSingleLineText(detail.item.vodName, fontWeight = FontWeight.Bold, fontSize = 17.5.sp, color = TvTextPrimary)
             val meta = listOf(detail.item.typeName, detail.item.vodYear, detail.item.vodArea, detail.item.vodRemarks)
                 .filter { it.isNotBlank() }
                 .joinToString(" · ")
             if (meta.isNotBlank()) {
-                Text(meta, fontSize = 15.sp, color = TvFocusBorderColor, fontWeight = FontWeight.Medium)
+                TvSingleLineText(meta, fontSize = 13.sp, color = TvFocusBorderColor, fontWeight = FontWeight.Medium)
             }
             if (detail.item.vodActor.isNotBlank()) {
-                Text("主演：${detail.item.vodActor}", fontSize = 14.5.sp, color = TvTextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                TvSingleLineText("主演：${detail.item.vodActor}", fontSize = 12.5.sp, color = TvTextSecondary)
             }
             if (detail.item.vodContent.isNotBlank()) {
-                Text(detail.item.vodContent, fontSize = 14.5.sp, color = TvTextSecondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(detail.item.vodContent, fontSize = 12.5.sp, lineHeight = 16.sp, color = TvTextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -7258,25 +7274,36 @@ private fun TvBoxEpisodeSelectorPane(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
         modifier = modifier
     ) {
-        Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (detail.item.siteKey != "__local__") {
-                Text("播放线路", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    itemsIndexed(detail.playLines) { idx, line ->
-                        TvActionButton(
-                            text = line.flag,
-                            selected = idx == currentLineIndex,
-                            accent = idx == currentLineIndex,
-                            onClick = { onSelectLine(idx) }
-                        )
-                    }
-                }
-            }
+        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             val episodes = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
-            Text("选集（共 ${episodes.size} 集）", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            if (detail.item.siteKey != "__local__") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    TvSingleLineText("播放线路", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = TvTextSecondary)
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        itemsIndexed(detail.playLines) { idx, line ->
+                            TvActionButton(
+                                text = line.flag,
+                                selected = idx == currentLineIndex,
+                                accent = idx == currentLineIndex,
+                                fontSize = 14.sp,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
+                                onClick = { onSelectLine(idx) }
+                            )
+                        }
+                    }
+                    TvSingleLineText("选集（共 ${episodes.size} 集）", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = TvFocusBorderColor)
+                }
+            } else {
+                TvSingleLineText("选集（共 ${episodes.size} 集）", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TvFocusBorderColor)
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -7382,12 +7409,12 @@ private fun TvBoxEpisodeRows(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        val cols = if (darkOverlay) 4 else 8
+        val cols = if (darkOverlay) 3 else 5
         val chunked = indexedEpisodes.chunked(cols)
         chunked.forEach { rowEps ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 rowEps.forEach { (eIdx, ep) ->
                     val selected = eIdx == currentEpisodeIndex
@@ -7402,8 +7429,8 @@ private fun TvBoxEpisodeRows(
                         text = ep.name,
                         selected = selected,
                         accent = selected,
-                        fontSize = if (darkOverlay) 13.5.sp else 14.5.sp,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        fontSize = if (darkOverlay) 14.sp else 15.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         focusRequester = epFocusReq,
                         marqueeWhenFocused = true,
                         onClick = { onSelectEpisode(eIdx) },
