@@ -108,6 +108,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TvSearchPane(
     searchQuery: String,
@@ -903,7 +904,6 @@ fun TvSearchPane(
                             runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
                         }
                     }
-                    @OptIn(ExperimentalFoundationApi::class)
                     val searchBringIntoViewSpec = remember {
                         object : BringIntoViewSpec {
                             override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
