@@ -1802,7 +1802,12 @@ class TvBoxRepository(context: Context) {
         }
         onUpdated(initial)
 
-        val nonDouban = initial.filter { it.siteKey != "__douban_hot__" && !it.vodId.startsWith("douban_") }
+        // 仅对直连 HTTP 站点执行后台测速，避免在搜索结果页触发第三方 spider.jar 下载 MyCrypto/Go 代理或引发闪退
+        val nonDouban = initial.filter { item ->
+            if (item.siteKey == "__douban_hot__" || item.vodId.startsWith("douban_")) return@filter false
+            val st = (if (item.siteApi.isNotEmpty()) siteApiMap[item.siteApi] else null) ?: siteMap[item.siteKey]
+            st?.isHttpDirectSupported == true
+        }
         val bySite = nonDouban.distinctBy { it.siteKey }
         val extra = nonDouban.filter { item -> bySite.none { it.siteKey == item.siteKey && it.vodId == item.vodId } }
         val candidates = (bySite + extra).distinctBy { "${it.siteKey}_${it.vodId}" }.take(10)

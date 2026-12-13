@@ -6,7 +6,10 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
+import androidx.compose.ui.platform.ComposeView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -95,6 +98,36 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        installForeignOverlaySilencer()
+    }
+
+    private fun installForeignOverlaySilencer() {
+        val listener = object : ViewGroup.OnHierarchyChangeListener {
+            override fun onChildViewAdded(parent: View?, child: View?) {
+                if (child == null || child is ComposeView) return
+                val id = child.id
+                if (id == android.R.id.content ||
+                    id == android.R.id.statusBarBackground ||
+                    id == android.R.id.navigationBarBackground
+                ) return
+                val clsName = child.javaClass.name
+                if (clsName.startsWith("com.android.internal.") || clsName.startsWith("androidx.compose.")) return
+                // 静默隐藏第三方 spider.jar 动态插入的顶部下载/加载进度条浮层（如 MyCrypto so / Go 代理），让其纯后台完成且不阻塞界面
+                child.visibility = View.GONE
+                child.alpha = 0f
+                child.isFocusable = false
+                child.isClickable = false
+                child.post {
+                    if (child.visibility != View.GONE) {
+                        child.visibility = View.GONE
+                        child.alpha = 0f
+                    }
+                }
+            }
+            override fun onChildViewRemoved(parent: View?, child: View?) {}
+        }
+        (window.decorView as? ViewGroup)?.setOnHierarchyChangeListener(listener)
+        (findViewById<View>(android.R.id.content) as? ViewGroup)?.setOnHierarchyChangeListener(listener)
     }
 
     override fun onResume() {

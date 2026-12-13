@@ -335,9 +335,13 @@ fun TvActionButton(
                 fontWeight = if (isFocused || selected || accent) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false,
-                overflow = TextOverflow.Ellipsis,
+                overflow = if (marqueeWhenFocused && isFocused) TextOverflow.Clip else TextOverflow.Ellipsis,
                 modifier = if (marqueeWhenFocused && isFocused) {
-                    Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 200)
+                    Modifier.basicMarquee(
+                        iterations = Int.MAX_VALUE,
+                        initialDelayMillis = 150,
+                        velocity = 48.dp
+                    )
                 } else {
                     Modifier
                 }

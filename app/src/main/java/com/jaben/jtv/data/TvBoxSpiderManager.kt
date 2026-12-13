@@ -390,6 +390,7 @@ class TvBoxSpiderManager(
             if (failAtLocked != null && System.currentTimeMillis() - failAtLocked < 15_000L) return@withLock null
             classLoaders[url]?.let { return@withLock it }
             val loaded = runCatching {
+                runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
                 val hash = md5Hex(url)
                 val jarFile = File(jarCacheDir, "$hash.jar")
                 if (!jarFile.exists() || jarFile.length() < 1024L) {

@@ -281,7 +281,7 @@ import kotlin.math.roundToInt
 
 private val tvBoxImageCache = object : android.util.LruCache<String, Bitmap>(72) {}
 private val tvBoxTitlePosterCache = object : android.util.LruCache<String, Bitmap>(48) {}
-private val tvBoxPosterFetchSem = kotlinx.coroutines.sync.Semaphore(8)
+private val tvBoxPosterFetchSem = kotlinx.coroutines.sync.Semaphore(4)
 private val tvBoxPosterOkClient by lazy {
     val trustAll = arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
         override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>?, authType: String?) {}
@@ -318,7 +318,26 @@ private suspend fun executePosterCallBytes(req: okhttp3.Request): ByteArray? =
             }
             override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
                 response.use { resp ->
-                    val data = if (resp.isSuccessful) runCatching { resp.body?.bytes() }.getOrNull() else null
+                    val data = if (resp.isSuccessful) {
+                        runCatching {
+                            val body = resp.body ?: return@runCatching null
+                            val maxBytes = 3 * 1024 * 1024
+                            if (body.contentLength() > maxBytes) return@runCatching null
+                            val baos = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(16384)
+                            body.byteStream().use { ins ->
+                                var total = 0
+                                while (true) {
+                                    val n = ins.read(buf)
+                                    if (n <= 0) break
+                                    total += n
+                                    if (total > maxBytes) return@runCatching null
+                                    baos.write(buf, 0, n)
+                                }
+                            }
+                            baos.toByteArray()
+                        }.getOrNull()
+                    } else null
                     if (cont.isActive) cont.resumeWith(Result.success(data))
                 }
             }
