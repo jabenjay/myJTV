@@ -3259,7 +3259,7 @@ fun TvBoxScreen(
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
                             .padding(end = 16.dp, top = 16.dp, bottom = 16.dp)
-                            .width(340.dp)
+                            .fillMaxWidth(0.50f)
                             .fillMaxHeight()
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
