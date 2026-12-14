@@ -1252,6 +1252,8 @@ fun TvBoxScreen(
     }
     var watchHistory by remember { mutableStateOf(repo.getWatchHistory()) }
     var pendingDeleteHistoryItem by remember { mutableStateOf<TvBoxWatchHistory?>(null) }
+    var pendingDeleteHistoryIndex by remember { mutableIntStateOf(-1) }
+    var pendingPostDeleteHistoryFocusIdx by remember { mutableIntStateOf(-1) }
 
     fun triggerDailyWallBackgroundRefreshIfNeeded() {
         if (wallRefreshTriggeredToday) return
@@ -4097,6 +4099,29 @@ fun TvBoxScreen(
                             val hasHistoryRow = doubanCategoryId == "all" && watchHistory.isNotEmpty()
                             val historyFocusReqs = remember { mutableStateMapOf<Int, FocusRequester>() }
                             val wallFocusRequesters = remember { mutableStateMapOf<Pair<Int, Int>, FocusRequester>() }
+                            LaunchedEffect(pendingPostDeleteHistoryFocusIdx, watchHistory.size) {
+                                val targetIdx = pendingPostDeleteHistoryFocusIdx
+                                if (targetIdx == -1) return@LaunchedEffect
+                                pendingPostDeleteHistoryFocusIdx = -1
+                                if (targetIdx == -2 || watchHistory.isEmpty()) {
+                                    kotlinx.coroutines.delay(70L)
+                                    val firstWall = wallFocusRequesters[0 to 0]
+                                    if (firstWall != null) {
+                                        runCatching { firstWall.requestFocus() }
+                                    } else {
+                                        focusCategoryButton(doubanCategoryId)
+                                    }
+                                } else {
+                                    val safeIdx = targetIdx.coerceIn(0, watchHistory.lastIndex)
+                                    kotlinx.coroutines.delay(70L)
+                                    val isVis = historyRowState.layoutInfo.visibleItemsInfo.any { it.index == safeIdx }
+                                    if (!isVis) {
+                                        runCatching { historyRowState.animateScrollToItem(safeIdx) }
+                                        kotlinx.coroutines.delay(45L)
+                                    }
+                                    runCatching { historyFocusReqs[safeIdx]?.requestFocus() }
+                                }
+                            }
                             var homeScrollJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
                             fun focusHomeListTarget(listIdx: Int, movingDown: Boolean, reqProvider: () -> FocusRequester?) {
                                 val info = homeListState.layoutInfo
@@ -4311,7 +4336,10 @@ fun TvBoxScreen(
                                                                 focusedBorderWidth = 2.5.dp,
                                                                 focusRequester = hReq,
                                                                 onFocused = { lastFocusedHomeVodKeyRef[0] = histItemKey },
-                                                                onLongClick = { pendingDeleteHistoryItem = h },
+                                                                onLongClick = {
+                                                                    pendingDeleteHistoryIndex = hIdx
+                                                                    pendingDeleteHistoryItem = h
+                                                                },
                                                                 shape = RoundedCornerShape(12.dp),
                                                                 modifier = Modifier
                                                                     .width(cardW)
@@ -5256,14 +5284,20 @@ fun TvBoxScreen(
     // ==================== 首页长按删除单条观看历史二次确认弹窗 ====================
     pendingDeleteHistoryItem?.let { target ->
         val deleteBtnFocusReq = remember(target.siteKey, target.vodId) { FocusRequester() }
-        val openedAtMs = remember(target.siteKey, target.vodId) { android.os.SystemClock.uptimeMillis() }
+        var sawFreshConfirmDown by remember(target.siteKey, target.vodId) { mutableStateOf(false) }
+        val restoreFocusOnCancel = {
+            if (pendingDeleteHistoryIndex >= 0 && watchHistory.isNotEmpty()) {
+                pendingPostDeleteHistoryFocusIdx = pendingDeleteHistoryIndex.coerceIn(0, watchHistory.lastIndex)
+            }
+            pendingDeleteHistoryItem = null
+        }
         LaunchedEffect(target.siteKey, target.vodId) {
             kotlinx.coroutines.delay(90L)
             runCatching { deleteBtnFocusReq.requestFocus() }
         }
         val siteLabel = target.siteName.ifBlank { target.siteKey }
         androidx.compose.ui.window.Dialog(
-            onDismissRequest = { pendingDeleteHistoryItem = null },
+            onDismissRequest = restoreFocusOnCancel,
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
         ) {
             Surface(
@@ -5274,6 +5308,29 @@ fun TvBoxScreen(
                 modifier = Modifier
                     .widthIn(min = 340.dp, max = 460.dp)
                     .padding(horizontal = 24.dp)
+                    .onPreviewKeyEvent { ev ->
+                        val kc = ev.nativeKeyEvent.keyCode
+                        val isConfirm = kc == android.view.KeyEvent.KEYCODE_DPAD_CENTER ||
+                            kc == android.view.KeyEvent.KEYCODE_ENTER ||
+                            kc == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER
+                        if (!isConfirm) return@onPreviewKeyEvent false
+                        when (ev.type) {
+                            KeyEventType.KeyDown -> {
+                                if (ev.nativeKeyEvent.repeatCount == 0) {
+                                    sawFreshConfirmDown = true
+                                    false
+                                } else {
+                                    // 吞掉长按唤起弹窗期间持续发出的重复 KeyDown
+                                    true
+                                }
+                            }
+                            KeyEventType.KeyUp -> {
+                                // 必须先收到弹窗打开后的一次全新 KeyDown，才放行 KeyUp；直接吞掉长按松手的那次 KeyUp
+                                !sawFreshConfirmDown
+                            }
+                            else -> false
+                        }
+                    }
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp),
@@ -5304,11 +5361,7 @@ fun TvBoxScreen(
                             text = "取消",
                             fontSize = 16.sp,
                             contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
-                            onClick = {
-                                if (android.os.SystemClock.uptimeMillis() - openedAtMs >= 200L) {
-                                    pendingDeleteHistoryItem = null
-                                }
-                            }
+                            onClick = restoreFocusOnCancel
                         )
                         TvActionButton(
                             text = "删除",
@@ -5317,11 +5370,15 @@ fun TvBoxScreen(
                             contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
                             focusRequester = deleteBtnFocusReq,
                             onClick = {
-                                if (android.os.SystemClock.uptimeMillis() - openedAtMs >= 220L) {
-                                    watchHistory = repo.removeWatchHistoryItem(target.siteKey, target.vodId)
-                                    pendingDeleteHistoryItem = null
-                                    Toast.makeText(context, "已删除「${target.vodName}」的观看记录", Toast.LENGTH_SHORT).show()
+                                val updated = repo.removeWatchHistoryItem(target.siteKey, target.vodId)
+                                watchHistory = updated
+                                pendingPostDeleteHistoryFocusIdx = if (updated.isEmpty()) {
+                                    -2
+                                } else {
+                                    pendingDeleteHistoryIndex.coerceIn(0, updated.lastIndex)
                                 }
+                                pendingDeleteHistoryItem = null
+                                Toast.makeText(context, "已删除「${target.vodName}」的观看记录", Toast.LENGTH_SHORT).show()
                             }
                         )
                     }
