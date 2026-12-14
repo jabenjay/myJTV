@@ -609,12 +609,12 @@ fun TvBoxScreen(
         }
         val okClientBuilder = okhttp3.OkHttpClient.Builder()
             .dns(safeDns)
-            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
-            .connectionPool(okhttp3.ConnectionPool(16, 15, java.util.concurrent.TimeUnit.SECONDS))
+            .connectionPool(okhttp3.ConnectionPool(16, 60, java.util.concurrent.TimeUnit.SECONDS))
             .hostnameVerifier { _, _ -> true }
         if (sslFactory != null) {
             val tm = object : javax.net.ssl.X509TrustManager {
@@ -631,6 +631,7 @@ fun TvBoxScreen(
         val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
         val httpFactory = androidx.media3.datasource.DataSource.Factory {
             object : androidx.media3.datasource.BaseDataSource(true) {
+                private var activeCall: okhttp3.Call? = null
                 private var response: okhttp3.Response? = null
                 private var stream: java.io.InputStream? = null
                 private var openedUri: android.net.Uri? = null
@@ -672,6 +673,7 @@ fun TvBoxScreen(
                             .url(urlStr)
                             .header("User-Agent", customUa)
                             .header("Accept", "*/*")
+                            .header("Accept-Encoding", "identity")
                         if (autoDriveRef.isNotBlank()) {
                             rb.header("Referer", autoDriveRef)
                         } else if (addOriginReferer) {
@@ -701,22 +703,37 @@ fun TvBoxScreen(
                         return rb.build()
                     }
 
-                    var resp = okClient.newCall(buildReq(ua, addOriginReferer = false)).execute()
+                    val isCloudDriveCdn = lowerUrl.contains("quark.cn") ||
+                        lowerUrl.contains("uc.cn") ||
+                        lowerUrl.contains("aliyundrive.com") ||
+                        lowerUrl.contains("alipan.com") ||
+                        lowerUrl.contains("baidupcs.com") ||
+                        lowerUrl.contains("baidu.com") ||
+                        lowerUrl.contains("115cdn") ||
+                        lowerUrl.contains("115.com") ||
+                        lowerUrl.contains("123pan")
+                    val primaryClient = if (isCloudDriveCdn) okHttp11Client else okClient
+                    fun execCall(client: okhttp3.OkHttpClient, req: okhttp3.Request): okhttp3.Response {
+                        val c = client.newCall(req)
+                        activeCall = c
+                        return c.execute()
+                    }
+                    var resp = execCall(primaryClient, buildReq(ua, addOriginReferer = false))
                     if ((resp.code == 403 || resp.code == 444) && !hasExplicitRef) {
                         resp.close()
-                        resp = okClient.newCall(buildReq(ua, addOriginReferer = true)).execute()
+                        resp = execCall(primaryClient, buildReq(ua, addOriginReferer = true))
                     }
                     if (resp.code == 403 || resp.code == 444 || resp.code == 404) {
                         resp.close()
-                        resp = okHttp11Client.newCall(buildReq("okhttp/3.12.11", addOriginReferer = false)).execute()
+                        resp = execCall(okHttp11Client, buildReq("okhttp/3.12.11", addOriginReferer = false))
                     }
                     if (resp.code == 403 || resp.code == 444) {
                         resp.close()
-                        resp = okHttp11Client.newCall(buildReq("Lavf/58.76.100", addOriginReferer = false)).execute()
+                        resp = execCall(okHttp11Client, buildReq("Lavf/58.76.100", addOriginReferer = false))
                     }
                     if (resp.code == 403 || resp.code == 444) {
                         resp.close()
-                        resp = okHttp11Client.newCall(buildReq("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36", addOriginReferer = !hasExplicitRef)).execute()
+                        resp = execCall(okHttp11Client, buildReq("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36", addOriginReferer = !hasExplicitRef))
                     }
                     response = resp
                     if (!resp.isSuccessful) {
@@ -768,6 +785,9 @@ fun TvBoxScreen(
 
                 override fun close() {
                     openedUri = null
+                    // 立即 cancel 底层 Call，避免 20GB+ 大文件 seek/切段时 OkHttp 尝试排空连接导致数百毫秒卡顿
+                    runCatching { activeCall?.cancel() }
+                    activeCall = null
                     runCatching { stream?.close() }
                     runCatching { response?.close() }
                     stream = null
@@ -784,9 +804,10 @@ fun TvBoxScreen(
             .setConstantBitrateSeekingEnabled(true)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-            .setBufferDurationsMs(20_000, 50_000, 1_200, 2_500)
-            .setTargetBufferBytes(32 * 1024 * 1024)
-            .setBackBuffer(8_000, true)
+            .setAllocator(androidx.media3.exoplayer.upstream.DefaultAllocator(true, androidx.media3.common.C.DEFAULT_BUFFER_SEGMENT_SIZE))
+            .setBufferDurationsMs(12_000, 30_000, 800, 1_800)
+            .setTargetBufferBytes(20 * 1024 * 1024)
+            .setBackBuffer(0, false)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         val audioAttrs = androidx.media3.common.AudioAttributes.Builder()
@@ -1603,6 +1624,11 @@ fun TvBoxScreen(
 
 
     fun playEpisode(detail: VodDetail, lineIdx: Int, epIdx: Int, seekMs: Long = 0L, isAutoFailover: Boolean = false) {
+        // 进入大码率/大体积播放前适当收缩海报位图缓存，为 20GB+ 影片索引表与解码缓冲腾出堆内存，降低 OOM 闪退概率
+        runCatching {
+            tvBoxImageCache.trimToSize(16)
+            tvBoxTitlePosterCache.trimToSize(12)
+        }
         triggerDailyWallBackgroundRefreshIfNeeded()
         val lines = detail.playLines
         if (lines.isEmpty()) return
@@ -1673,7 +1699,7 @@ fun TvBoxScreen(
             val lineFlag = lines[safeLine].flag
             scope.launch {
                 val spRes = try {
-                    kotlinx.coroutines.withTimeoutOrNull(18_000L) {
+                    kotlinx.coroutines.withTimeoutOrNull(25_000L) {
                         repo.resolveSpiderPlayInfo(curPlaySite, lineFlag, rawUrl)
                     }
                 } finally {
