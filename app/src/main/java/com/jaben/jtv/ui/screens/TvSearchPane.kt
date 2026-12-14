@@ -19,6 +19,7 @@ import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -739,50 +740,38 @@ fun TvSearchPane(
                             onClick = { onTriggerSearch(searchQuery) }
                         )
                     } else {
-                        suggestions.chunked(3).forEachIndexed { sRowIdx, rowSuggestions ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                rowSuggestions.forEachIndexed { sColIdx, word ->
-                                    val ini = remember(word) { PinyinSearchHelper.toInitials(word) }
-                                    TvFocusCard(
-                                        onClick = {
-                                            onSearchQueryChange(word)
-                                            onTriggerSearch(word)
-                                        },
-                                        focusRequester = if (sRowIdx == 0 && sColIdx == 0) firstSuggestionFocusRequester else null,
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) { isFocused ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            TvSingleLineText(
-                                                text = word,
-                                                color = TvTextPrimary,
-                                                fontSize = 16.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.weight(1f)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            suggestions.forEachIndexed { sIdx, word ->
+                                TvFocusCard(
+                                    onClick = {
+                                        onSearchQueryChange(word)
+                                        onTriggerSearch(word)
+                                    },
+                                    focusRequester = if (sIdx == 0) firstSuggestionFocusRequester else null,
+                                    shape = RoundedCornerShape(10.dp)
+                                ) { _ ->
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        Text(
+                                            text = word,
+                                            color = TvTextPrimary,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Clip,
+                                            modifier = Modifier.basicMarquee(
+                                                iterations = Int.MAX_VALUE,
+                                                initialDelayMillis = 800,
+                                                velocity = 42.dp
                                             )
-                                            if (ini.isNotEmpty()) {
-                                                Spacer(Modifier.width(6.dp))
-                                                TvSingleLineText(
-                                                    text = ini.take(6),
-                                                    color = if (isFocused) TvFocusBorderColor else TvTextSecondary,
-                                                    fontSize = 13.sp
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                if (rowSuggestions.size < 3) {
-                                    repeat(3 - rowSuggestions.size) {
-                                        Spacer(Modifier.weight(1f))
+                                        )
                                     }
                                 }
                             }

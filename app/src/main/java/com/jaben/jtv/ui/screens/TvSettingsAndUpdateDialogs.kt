@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,7 +23,9 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import com.jaben.jtv.data.TvSoundEffectManager
@@ -71,6 +74,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 @Composable
 fun TvAppSettingsDialog(
     lanUrl: String,
+    blockAdultContent: Boolean = true,
+    onToggleBlockAdultContent: (Boolean) -> Unit = {},
     onOpenSkipSettings: () -> Unit,
     onUpdateFound: (UpdateCheckResult.UpdateAvailable) -> Unit,
     onDismiss: () -> Unit
@@ -114,7 +119,7 @@ fun TvAppSettingsDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TvSingleLineText(
-                    text = "JTV 设置与关于",
+                    text = "JTV 设置 · v$currentVersion",
                     color = TvTextPrimary,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
@@ -127,47 +132,137 @@ fun TvAppSettingsDialog(
                 )
             }
 
-            // 关于信息卡片
+            // 1. 版本更新（置顶）
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(TvSurfaceElevated)
                     .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Info,
-                        contentDescription = null,
-                        tint = TvFocusBorderColor,
-                        modifier = Modifier.size(18.dp)
-                    )
                     TvSingleLineText(
-                        text = "JTV Android TV 专版 · v$currentVersion",
+                        text = "版本更新",
                         color = TvTextPrimary,
                         fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.SemiBold
                     )
+                    if (updateStatusText.isNotBlank()) {
+                        TvSingleLineText(
+                            text = updateStatusText,
+                            color = TvFocusBorderColor,
+                            fontSize = 13.sp
+                        )
+                    }
                 }
-                TvSingleLineText(
-                    text = "应用包名：com.jaben.jtv",
-                    color = TvTextSecondary,
-                    fontSize = 13.sp
-                )
-                if (lanUrl.isNotBlank()) {
-                    TvSingleLineText(
-                        text = "局域网遥控地址：$lanUrl",
-                        color = TvFocusBorderColor,
-                        fontSize = 13.sp
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TvActionButton(
+                        text = if (isCheckingUpdate) "检查中..." else "检查更新",
+                        icon = Icons.Rounded.SystemUpdate,
+                        accent = true,
+                        enabled = !isCheckingUpdate,
+                        fontSize = 13.5.sp,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
+                        focusRequester = checkBtnFocus,
+                        onClick = {
+                            scope.launch {
+                                isCheckingUpdate = true
+                                updateStatusText = "正在连接 GitHub..."
+                                when (val res = AppUpdateChecker.checkLatestRelease(context, channel, respectIgnored = false)) {
+                                    is UpdateCheckResult.UpdateAvailable -> {
+                                        updateStatusText = "发现新版本 v${res.latestVersion}"
+                                        onUpdateFound(res)
+                                    }
+                                    is UpdateCheckResult.UpToDate -> {
+                                        updateStatusText = "已是最新版本 (v${res.currentVersion})"
+                                    }
+                                    is UpdateCheckResult.Error -> {
+                                        updateStatusText = "检查失败：${res.message}"
+                                    }
+                                }
+                                isCheckingUpdate = false
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    TvActionButton(
+                        text = if (muteCurrentVersion) "本版免提醒：开" else "本版免提醒：关",
+                        selected = muteCurrentVersion,
+                        fontSize = 13.5.sp,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
+                        onClick = {
+                            val next = !muteCurrentVersion
+                            muteCurrentVersion = next
+                            AppUpdateChecker.setCurrentVersionMuted(context, next)
+                            updateStatusText = if (next) "当前 v$currentVersion 不再自动提醒" else "已恢复当前版本更新提醒"
+                        },
+                        modifier = Modifier.weight(1.15f)
+                    )
+                    TvActionButton(
+                        text = if (muteAllUpdates) "永久屏蔽：开" else "永久屏蔽：关",
+                        selected = muteAllUpdates,
+                        fontSize = 13.5.sp,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
+                        onClick = {
+                            val next = !muteAllUpdates
+                            muteAllUpdates = next
+                            AppUpdateChecker.setUpdatePermanentlyMuted(context, next)
+                            updateStatusText = if (next) "已永久关闭自动更新弹窗" else "已恢复自动更新检查"
+                        },
+                        modifier = Modifier.weight(1.05f)
                     )
                 }
             }
 
-            // 主题与外观（支持根据日落时间自动切换明暗主题 + 多色系）
+            // 2. 片头片尾、音效与成人内容屏蔽（第二行）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val soundOn = TvSoundEffectManager.enabled
+                TvActionButton(
+                    text = "片头片尾与解码设置",
+                    icon = Icons.Rounded.Tune,
+                    fontSize = 13.5.sp,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
+                    onClick = {
+                        onDismiss()
+                        onOpenSkipSettings()
+                    },
+                    modifier = Modifier.weight(1.18f)
+                )
+                TvActionButton(
+                    text = if (soundOn) "音效：开启" else "音效：关闭",
+                    icon = if (soundOn) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                    selected = soundOn,
+                    fontSize = 13.5.sp,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
+                    onClick = { TvSoundEffectManager.setEnabled(context, !soundOn) },
+                    modifier = Modifier.weight(0.86f)
+                )
+                TvActionButton(
+                    text = if (blockAdultContent) "屏蔽成人：开启" else "屏蔽成人：关闭",
+                    icon = if (blockAdultContent) Icons.Rounded.VerifiedUser else Icons.Rounded.Block,
+                    selected = blockAdultContent,
+                    accent = blockAdultContent,
+                    fontSize = 13.5.sp,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
+                    onClick = { onToggleBlockAdultContent(!blockAdultContent) },
+                    modifier = Modifier.weight(1.06f)
+                )
+            }
+
+            // 3. 主题与外观（支持根据日落时间自动切换明暗主题 + 多色系）
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -178,7 +273,7 @@ fun TvAppSettingsDialog(
             ) {
                 val autoSunset = TvThemeManager.autoSunsetEnabled
                 val activePreset = TvThemeManager.activePreset
-                val (sunriseMin, sunsetMin) = remember { TvThemeManager.sunriseSunsetMinutes() }
+                val (sunriseMin, sunsetMin) = TvThemeManager.sunriseSunsetMinutes()
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -225,6 +320,7 @@ fun TvAppSettingsDialog(
                                 text = preset.displayName,
                                 selected = isSel,
                                 fontSize = 13.sp,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 9.dp),
                                 onClick = { TvThemeManager.setLightPreset(context, preset) },
                                 modifier = Modifier.weight(1f)
                             )
@@ -246,6 +342,7 @@ fun TvAppSettingsDialog(
                                 text = preset.displayName,
                                 selected = isSel,
                                 fontSize = 13.sp,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 9.dp),
                                 onClick = { TvThemeManager.setDarkPreset(context, preset) },
                                 modifier = Modifier.weight(1f)
                             )
@@ -268,6 +365,7 @@ fun TvAppSettingsDialog(
                                 text = preset.displayName,
                                 selected = isSel,
                                 fontSize = 13.sp,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 9.dp),
                                 onClick = { TvThemeManager.setManualPreset(context, preset) },
                                 modifier = Modifier.weight(1f)
                             )
@@ -289,6 +387,7 @@ fun TvAppSettingsDialog(
                                 text = preset.displayName,
                                 selected = isSel,
                                 fontSize = 13.sp,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 9.dp),
                                 onClick = { TvThemeManager.setManualPreset(context, preset) },
                                 modifier = Modifier.weight(1f)
                             )
@@ -297,140 +396,29 @@ fun TvAppSettingsDialog(
                 }
             }
 
-            // 检查更新区
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(TvSurfaceElevated)
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TvSingleLineText(
-                        text = "版本更新",
-                        color = TvTextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    if (updateStatusText.isNotBlank()) {
-                        TvSingleLineText(
-                            text = updateStatusText,
-                            color = TvFocusBorderColor,
-                            fontSize = 13.sp
-                        )
+            // 5. 底部通栏大按钮：清理缓存
+            val cacheMb = String.format(java.util.Locale.US, "%.1f MB", cacheBytes / (1024f * 1024f))
+            TvActionButton(
+                text = if (isCleaningCache) "正在清理缓存..." else "清理缓存 ($cacheMb)",
+                icon = Icons.Rounded.CleaningServices,
+                enabled = !isCleaningCache,
+                fontSize = 15.sp,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                onClick = {
+                    scope.launch {
+                        isCleaningCache = true
+                        val freed = AppCacheCleaner.clearAllCache(context)
+                        cacheBytes = AppCacheCleaner.calculateCacheSizeBytes(context)
+                        isCleaningCache = false
+                        Toast.makeText(
+                            context,
+                            "已清理 ${String.format(java.util.Locale.US, "%.1f", freed / (1024f * 1024f))} MB 缓存",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TvActionButton(
-                        text = if (isCheckingUpdate) "检查中..." else "检查更新",
-                        icon = Icons.Rounded.SystemUpdate,
-                        accent = true,
-                        enabled = !isCheckingUpdate,
-                        fontSize = 13.5.sp,
-                        focusRequester = checkBtnFocus,
-                        onClick = {
-                            scope.launch {
-                                isCheckingUpdate = true
-                                updateStatusText = "正在连接 GitHub..."
-                                when (val res = AppUpdateChecker.checkLatestRelease(context, channel, respectIgnored = false)) {
-                                    is UpdateCheckResult.UpdateAvailable -> {
-                                        updateStatusText = "发现新版本 v${res.latestVersion}"
-                                        onUpdateFound(res)
-                                    }
-                                    is UpdateCheckResult.UpToDate -> {
-                                        updateStatusText = "已是最新版本 (v${res.currentVersion})"
-                                    }
-                                    is UpdateCheckResult.Error -> {
-                                        updateStatusText = "检查失败：${res.message}"
-                                    }
-                                }
-                                isCheckingUpdate = false
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    TvActionButton(
-                        text = if (muteCurrentVersion) "本版免提醒：开" else "本版免提醒：关",
-                        selected = muteCurrentVersion,
-                        fontSize = 13.5.sp,
-                        onClick = {
-                            val next = !muteCurrentVersion
-                            muteCurrentVersion = next
-                            AppUpdateChecker.setCurrentVersionMuted(context, next)
-                            updateStatusText = if (next) "当前 v$currentVersion 不再自动提醒" else "已恢复当前版本更新提醒"
-                        },
-                        modifier = Modifier.weight(1.15f)
-                    )
-                    TvActionButton(
-                        text = if (muteAllUpdates) "永久屏蔽：开" else "永久屏蔽：关",
-                        selected = muteAllUpdates,
-                        fontSize = 13.5.sp,
-                        onClick = {
-                            val next = !muteAllUpdates
-                            muteAllUpdates = next
-                            AppUpdateChecker.setUpdatePermanentlyMuted(context, next)
-                            updateStatusText = if (next) "已永久关闭自动更新弹窗" else "已恢复自动更新检查"
-                        },
-                        modifier = Modifier.weight(1.05f)
-                    )
-                }
-            }
-
-            // 播放设置与缓存清理
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                val soundOn = TvSoundEffectManager.enabled
-                TvActionButton(
-                    text = "片头片尾与解码设置",
-                    icon = Icons.Rounded.Tune,
-                    fontSize = 14.sp,
-                    onClick = {
-                        onDismiss()
-                        onOpenSkipSettings()
-                    },
-                    modifier = Modifier.weight(1.15f)
-                )
-                TvActionButton(
-                    text = if (soundOn) "音效：开启" else "音效：关闭",
-                    icon = if (soundOn) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                    selected = soundOn,
-                    fontSize = 14.sp,
-                    onClick = { TvSoundEffectManager.setEnabled(context, !soundOn) },
-                    modifier = Modifier.weight(0.85f)
-                )
-                val cacheMb = String.format(java.util.Locale.US, "%.1f MB", cacheBytes / (1024f * 1024f))
-                TvActionButton(
-                    text = if (isCleaningCache) "清理中..." else "清理缓存 ($cacheMb)",
-                    icon = Icons.Rounded.CleaningServices,
-                    enabled = !isCleaningCache,
-                    fontSize = 14.sp,
-                    onClick = {
-                        scope.launch {
-                            isCleaningCache = true
-                            val freed = AppCacheCleaner.clearAllCache(context)
-                            cacheBytes = AppCacheCleaner.calculateCacheSizeBytes(context)
-                            isCleaningCache = false
-                            Toast.makeText(
-                                context,
-                                "已清理 ${String.format(java.util.Locale.US, "%.1f", freed / (1024f * 1024f))} MB 缓存",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-            }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }
@@ -479,7 +467,7 @@ fun TvUpdatePromptDialog(
                 )
                 TvSingleLineText(
                     text = "发现新版本 v${updateInfo.latestVersion}（当前 v${updateInfo.currentVersion}）",
-                    color = Color.White,
+                    color = TvTextPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -497,7 +485,7 @@ fun TvUpdatePromptDialog(
             ) {
                 Text(
                     text = updateInfo.releaseNotes,
-                    color = Color(0xFFE2E8F0),
+                    color = TvTextPrimary,
                     fontSize = 14.sp,
                     lineHeight = 21.sp
                 )
@@ -508,7 +496,7 @@ fun TvUpdatePromptDialog(
                     LinearProgressIndicator(
                         progress = { progress },
                         color = TvFocusBorderColor,
-                        trackColor = Color.White.copy(alpha = 0.15f),
+                        trackColor = TvTextSecondary.copy(alpha = 0.22f),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(8.dp)
@@ -525,7 +513,7 @@ fun TvUpdatePromptDialog(
             errorMsg?.let { err ->
                 TvSingleLineText(
                     text = "下载失败：$err",
-                    color = Color(0xFFF87171),
+                    color = Color(0xFFEF4444),
                     fontSize = 13.sp
                 )
             }

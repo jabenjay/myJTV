@@ -137,6 +137,7 @@ class TvBoxRepository(context: Context) {
 
         private const val KEY_SUBSCRIPTIONS = "tvbox_subscriptions"
         private const val KEY_SEEDED_V2 = "tvbox_seeded_v3"
+        private const val KEY_SEEDED_V4 = "tvbox_seeded_v4"
         private const val KEY_ACTIVE_SUB_ID = "tvbox_active_sub_id"
         private const val KEY_CACHED_CONFIG_PREFIX = "tvbox_cached_cfg_"
         private const val KEY_CACHED_CONFIG_BASE_PREFIX = "tvbox_cached_cfg_base_"
@@ -144,6 +145,26 @@ class TvBoxRepository(context: Context) {
         private const val KEY_ACTIVE_SITE_KEY = "tvbox_active_site_key"
         private const val KEY_ACTIVE_REPO_URL = "tvbox_active_repo_url"
         private const val KEY_SEARCH_HISTORY = "tvbox_search_history"
+        private const val KEY_BLOCK_ADULT_CONTENT = "tvbox_block_adult_content"
+        private val ADULT_SITE_SUBSTRING_KEYWORDS = listOf(
+            "18+", "18禁", "18岁", "🔞",
+            "成人", "色情", "情色", "伦理", "福利", "午夜", "深夜",
+            "里番", "禁漫", "涩漫", "涩图", "瑟瑟", "色色", "色播", "色花堂", "色中色",
+            "撸管", "撸啊撸", "老司机", "黄片", "黄色", "小黄书", "三级片", "限制级",
+            "无码", "有码", "国产自拍", "日韩无码", "欧美色情", "偷拍", "性爱", "约炮",
+            "肉番", "h漫", "h动漫", "本子", "大尺度", "羞羞", "污污",
+            "麻豆", "蜜桃传媒", "精东影业", "天美传媒", "果冻传媒", "星空传媒",
+            "大象传媒", "爱豆传媒", "皇家华人", "糖心", "玩偶姐姐", "兔子先生",
+            "杏吧", "红杏", "春色", "草榴", "海角社区", "第一会所", "四虎",
+            "91视频", "91porn", "91制片", "抖阴", "暗网", "黑料", "吃瓜",
+            "丝瓜视频", "香蕉视频", "黄瓜视频", "辣椒视频", "秋葵视频", "榴莲视频",
+            "写真", "秀人", "尤果", "森萝", "嫩模", "女优", "巨乳", "人妻", "少妇",
+            "乱伦", "熟女", "潮吹", "内射", "口交", "自慰", "调教", "情趣",
+            "丝袜诱惑", "美腿丝袜", "制服诱惑", "av解说", "av在线", "草逼", "操逼", "做爱", "夜色", "adulcatcr", "avbox"
+        )
+        private val ADULT_SITE_WORD_REGEX = Regex(
+            """(?i)(?:^|[^a-z0-9])(av|jav|porn|pornhub|xvideos|xnxx|xhamster|redtube|youporn|xxx|nsfw|hentai|erotic|ecchi|r18|r-18|nc-17|18x|adult|sex|sexy|nude|nudity|milf|bdsm|fetish|onlyfans|camgirl|stripchat|chaturbate|missav|jable|avgle|madou|91tv|91av|se8|caoliu|t66y|sis001|porntube|spankbang|eporner|hqporner|brazzers|bangbros|naughty|playboy|penthouse)(?:[^a-z0-9]|$)"""
+        )
         const val BUILTIN_CMS_DIRECT_ID = "builtin_cms_direct"
 
         private val organizeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -165,6 +186,12 @@ class TvBoxRepository(context: Context) {
             TvBoxSite(key = "builtin_mt", name = "茅台资源", type = 1, api = "https://mtzy.me/api.php/provide/vod/")
         )
 
+        private val EXTRA_BUILTIN_SOURCES_V4 = listOf(
+            TvBoxSubscription("builtin_adult_catcr", "Adult源", "https://raw.githubusercontent.com/jabenjay/readingbook/main/adulcatcr.json", isPreset = false),
+            TvBoxSubscription("builtin_avbox", "AVbox", "https://fastly.jsdelivr.net/gh/tfyt81167/TVBOX@main/AVbox.json", isPreset = false),
+            TvBoxSubscription("builtin_lubin776", "lubin776", "https://fastly.jsdelivr.net/gh/lubin776/0@main/py.json", isPreset = false)
+        )
+
         private val DEFAULT_BUILTIN_SOURCES = listOf(
             TvBoxSubscription(PRESET_FANTAIYING_ID, "饭太硬", PRESET_FANTAIYING_URL, isPreset = false),
             TvBoxSubscription(BUILTIN_CMS_DIRECT_ID, "精选直连片源", "builtin://cms_direct", isPreset = false),
@@ -173,7 +200,7 @@ class TvBoxRepository(context: Context) {
             TvBoxSubscription("builtin_dianshi", "Qist 电视直连源", "https://raw.githubusercontent.com/qist/tvbox/master/dianshi.json", isPreset = false),
             TvBoxSubscription("builtin_zy", "采集接口大全 (zy)", "https://raw.githubusercontent.com/hd9211/Tvbox1/main/zy.json", isPreset = false),
             TvBoxSubscription("builtin_gao", "高天流云 (0821)", "https://raw.githubusercontent.com/gaotianliuyun/gao/master/0821.json", isPreset = false)
-        )
+        ) + EXTRA_BUILTIN_SOURCES_V4
     }
 
     private fun ensureBuiltinSeeded(): List<TvBoxSubscription> {
@@ -188,7 +215,7 @@ class TvBoxRepository(context: Context) {
                     val url = o.optString("url")
                     if (id.isNotBlank() && url.isNotBlank()) {
                         val fixedUrl = if (id == PRESET_FANTAIYING_ID && url == "http://www.饭太硬.com/tv") PRESET_FANTAIYING_URL else url
-                        add(TvBoxSubscription(id = id, name = name.ifBlank { "自定义影视源" }, url = fixedUrl, isPreset = false))
+                        add(TvBoxSubscription(id = id, name = name.ifBlank { "自定义影视源" }, url = fixedUrl, isPreset = false, enabled = o.optBoolean("enabled", true)))
                     }
                 }
             }
@@ -196,10 +223,28 @@ class TvBoxRepository(context: Context) {
 
         if (!prefs.getBoolean(KEY_SEEDED_V2, false)) {
             val existingIds = existing.map { it.id }.toSet()
-            val existingUrls = existing.map { it.url }.toSet()
-            val merged = (DEFAULT_BUILTIN_SOURCES.filter { it.id !in existingIds && it.url !in existingUrls } + existing)
+            val existingUrls = existing.map { normalizeDedupUrl(it.url) }.toSet()
+            val merged = (DEFAULT_BUILTIN_SOURCES.filter {
+                it.id !in existingIds && normalizeDedupUrl(it.url) !in existingUrls
+            } + existing)
             saveCustomSubscriptions(merged)
-            prefs.edit().putBoolean(KEY_SEEDED_V2, true).apply()
+            prefs.edit()
+                .putBoolean(KEY_SEEDED_V2, true)
+                .putBoolean(KEY_SEEDED_V4, true)
+                .apply()
+            return merged
+        }
+        if (!prefs.getBoolean(KEY_SEEDED_V4, false)) {
+            val existingIds = existing.map { it.id }.toSet()
+            val existingUrls = existing.map { normalizeDedupUrl(it.url) }.toSet()
+            val additions = EXTRA_BUILTIN_SOURCES_V4.filter {
+                it.id !in existingIds && normalizeDedupUrl(it.url) !in existingUrls
+            }
+            val merged = existing + additions
+            if (additions.isNotEmpty()) {
+                saveCustomSubscriptions(merged)
+            }
+            prefs.edit().putBoolean(KEY_SEEDED_V4, true).apply()
             return merged
         }
         return existing
@@ -208,11 +253,13 @@ class TvBoxRepository(context: Context) {
     fun getSubscriptions(): List<TvBoxSubscription> = ensureBuiltinSeeded()
 
     fun getActiveSubscriptionId(): String {
-        val subs = getSubscriptions()
+        val subs = getSubscriptions().filter { it.enabled }
+        val enabledSubs = subs.filter { it.enabled }
+        val pool = enabledSubs.ifEmpty { subs }
         val saved = prefs.getString(KEY_ACTIVE_SUB_ID, "").orEmpty()
-        return subs.firstOrNull { it.id == saved }?.id
-            ?: subs.firstOrNull { it.id == "builtin_gao" }?.id
-            ?: subs.firstOrNull()?.id
+        return pool.firstOrNull { it.id == saved }?.id
+            ?: pool.firstOrNull { it.id == "builtin_gao" }?.id
+            ?: pool.firstOrNull()?.id
             ?: "builtin_gao"
     }
 
@@ -248,12 +295,22 @@ class TvBoxRepository(context: Context) {
         prefs.edit().remove(KEY_CACHED_CONFIG_PREFIX + id).apply()
     }
 
+    fun setSubscriptionEnabled(id: String, enabled: Boolean) {
+        val all = getSubscriptions().map {
+            if (it.id == id) it.copy(enabled = enabled) else it
+        }
+        saveCustomSubscriptions(all)
+        if (!enabled && prefs.getString(KEY_ACTIVE_SUB_ID, "") == id) {
+            all.firstOrNull { it.enabled }?.let { setActiveSubscriptionId(it.id) }
+        }
+    }
+
     fun deleteSubscription(id: String) {
         val all = getSubscriptions().filter { it.id != id }
         saveCustomSubscriptions(all)
         prefs.edit().remove(KEY_CACHED_CONFIG_PREFIX + id).apply()
         if (getActiveSubscriptionId() == id) {
-            all.firstOrNull()?.let { setActiveSubscriptionId(it.id) }
+            (all.firstOrNull { it.enabled } ?: all.firstOrNull())?.let { setActiveSubscriptionId(it.id) }
         }
     }
 
@@ -264,6 +321,7 @@ class TvBoxRepository(context: Context) {
                 put("id", it.id)
                 put("name", it.name)
                 put("url", it.url)
+                put("enabled", it.enabled)
             })
         }
         prefs.edit().putString(KEY_SUBSCRIPTIONS, arr.toString()).apply()
@@ -558,21 +616,101 @@ class TvBoxRepository(context: Context) {
         finalSites
     }
 
-    fun getMergedSitesConfig(): List<TvBoxSite> {
-        mergedSitesCache?.let { return it }
-        if (!mergedSitesFile.exists()) return emptyList()
-        val loaded = runCatching {
-            val type = object : TypeToken<List<TvBoxSite>>() {}.type
-            gson.fromJson<List<TvBoxSite>>(mergedSitesFile.readText(Charsets.UTF_8), type).orEmpty()
-        }.getOrDefault(emptyList())
-        if (loaded.isNotEmpty()) mergedSitesCache = loaded
-        return loaded
+    fun getBlockAdultContent(): Boolean = prefs.getBoolean(KEY_BLOCK_ADULT_CONTENT, true)
+
+    fun setBlockAdultContent(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BLOCK_ADULT_CONTENT, enabled).apply()
+        mergedSitesCache = null
     }
 
-    private fun saveMergedSitesConfig(sites: List<TvBoxSite>) {
-        mergedSitesCache = sites
+    fun isAdultText(text: String): Boolean {
+        if (text.isBlank()) return false
+        val lower = text.lowercase()
+        if (ADULT_SITE_SUBSTRING_KEYWORDS.any { lower.contains(it) }) return true
+        return ADULT_SITE_WORD_REGEX.containsMatchIn(lower)
+    }
+
+    fun isAdultSite(site: TvBoxSite): Boolean {
+        val extSnippet = if (site.ext.length > 600) site.ext.substring(0, 600) else site.ext
+        val combined = buildString {
+            append(site.key).append(' ')
+            append(site.name).append(' ')
+            append(site.api).append(' ')
+            append(site.effectiveApi).append(' ')
+            append(extSnippet).append(' ')
+            if (site.categories.isNotEmpty()) {
+                append(site.categories.joinToString(" "))
+            }
+        }
+        return isAdultText(combined)
+    }
+
+    fun isAdultRepo(repo: TvBoxRepoEntry): Boolean {
+        return isAdultText("${repo.name} ${repo.url}")
+    }
+
+    fun isAdultSubscription(sub: TvBoxSubscription): Boolean {
+        return isAdultText("${sub.id} ${sub.name} ${sub.url}")
+    }
+
+    fun hasUncommentedAdultSitesInMergedConfig(): Boolean {
+        if (!getBlockAdultContent()) return false
+        if (!mergedSitesFile.exists()) return false
+        val raw = runCatching { mergedSitesFile.readText(Charsets.UTF_8) }.getOrNull() ?: return false
+        val loaded = runCatching {
+            val type = object : TypeToken<List<TvBoxSite>>() {}.type
+            gson.fromJson<List<TvBoxSite>>(stripJsonComments(raw), type).orEmpty()
+        }.getOrDefault(emptyList())
+        return loaded.any { isAdultSite(it) }
+    }
+
+    fun getMergedSitesConfig(): List<TvBoxSite> {
+        val blockAdult = getBlockAdultContent()
+        mergedSitesCache?.let { cached ->
+            return if (blockAdult) cached.filterNot { isAdultSite(it) } else cached
+        }
+        if (!mergedSitesFile.exists()) return emptyList()
+        val loaded = runCatching {
+            val raw = mergedSitesFile.readText(Charsets.UTF_8)
+            val sanitized = stripJsonComments(raw).trim()
+            val type = object : TypeToken<List<TvBoxSite>>() {}.type
+            gson.fromJson<List<TvBoxSite>>(sanitized, type).orEmpty()
+        }.getOrDefault(emptyList())
+        val effective = if (blockAdult) loaded.filterNot { isAdultSite(it) } else loaded
+        if (effective.isNotEmpty()) mergedSitesCache = effective
+        return effective
+    }
+
+    private fun saveMergedSitesConfig(
+        sites: List<TvBoxSite>,
+        commentedOutAdultSites: List<TvBoxSite> = emptyList()
+    ) {
+        val blockAdult = getBlockAdultContent()
+        val activeSites: List<TvBoxSite>
+        val adultToComment: List<TvBoxSite>
+        if (blockAdult) {
+            val (adultFromSites, cleanSites) = sites.partition { isAdultSite(it) }
+            activeSites = cleanSites
+            val seenAdult = LinkedHashMap<String, TvBoxSite>()
+            (commentedOutAdultSites + adultFromSites).forEach { s ->
+                seenAdult.putIfAbsent(siteDedupKey(s), s)
+            }
+            adultToComment = seenAdult.values.toList()
+        } else {
+            activeSites = sites
+            adultToComment = emptyList()
+        }
+        mergedSitesCache = activeSites
         runCatching {
-            mergedSitesFile.writeText(gson.toJson(sites), Charsets.UTF_8)
+            val sb = StringBuilder()
+            sb.append(gson.toJson(activeSites))
+            if (adultToComment.isNotEmpty()) {
+                sb.append("\n// 以下成人相关站点已自动注释屏蔽 (${adultToComment.size} 站)\n")
+                for (s in adultToComment) {
+                    sb.append("// ").append(gson.toJson(s)).append("\n")
+                }
+            }
+            mergedSitesFile.writeText(sb.toString(), Charsets.UTF_8)
         }
     }
 
@@ -603,10 +741,16 @@ class TvBoxRepository(context: Context) {
     }
 
 
-    fun startOrganizeAllSources() {
-        if (activeOrganizeJob?.isActive == true) return
+    fun startOrganizeAllSources(forceRestart: Boolean = false) {
+        if (activeOrganizeJob?.isActive == true) {
+            if (!forceRestart) return
+            activeOrganizeJob?.cancel()
+        }
         activeOrganizeJob = organizeScope.launch {
-            val allSubs = getSubscriptions()
+            val blockAdult = getBlockAdultContent()
+            val rawAllSubs = getSubscriptions()
+            val disabledSubCount = rawAllSubs.count { !it.enabled }
+            val allSubs = rawAllSubs.filter { it.enabled }
             // 自建订阅（非内置）优先排序在前，按 normalizeDedupUrl(sub.url) 去重
             val prioritizedSubs = allSubs.sortedBy { if (it.isPreset) 1 else 0 }
             val uniqueSubs = mutableListOf<TvBoxSubscription>()
@@ -623,6 +767,9 @@ class TvBoxRepository(context: Context) {
             val customCnt = uniqueSubs.count { !it.isPreset }
             val builtinCnt = uniqueSubs.count { it.isPreset }
             val logs = java.util.Collections.synchronizedList(mutableListOf<String>())
+            if (disabledSubCount > 0) {
+                logs.add("[已关闭] 跳过 $disabledSubCount 条已关闭的订阅源")
+            }
             if (dupCount > 0) {
                 logs.add("[去重] 跳过 $dupCount 条重复订阅地址")
             }
@@ -642,6 +789,9 @@ class TvBoxRepository(context: Context) {
             )
 
             val collectedSites = mutableListOf<TvBoxSite>()
+            val blockedAdultSites = mutableListOf<TvBoxSite>()
+            val seenAdultKeys = mutableSetOf<String>()
+            var adultBlockedCount = 0
             val seenSiteKeys = mutableSetOf<String>()
             val siteLock = Any()
             val multiRepos = mutableListOf<Pair<TvBoxSubscription, TvBoxRepoEntry>>()
@@ -649,12 +799,19 @@ class TvBoxRepository(context: Context) {
             var doneSubs = 0
             var lastUiEmitMs = 0L
 
-            fun appendSitesFrom(sites: List<TvBoxSite>): Int {
+            fun appendSitesFrom(sites: List<TvBoxSite>, forceAdultSub: Boolean = false): Int {
                 var added = 0
                 synchronized(siteLock) {
                     for (s in sites) {
                         if (!s.isAnySupported || !s.searchable) continue
                         val k = siteDedupKey(s)
+                        if (blockAdult && (forceAdultSub || isAdultSite(s))) {
+                            if (seenAdultKeys.add(k)) {
+                                blockedAdultSites.add(s)
+                                adultBlockedCount++
+                            }
+                            continue
+                        }
                         if (seenSiteKeys.add(k)) {
                             collectedSites.add(s)
                             added++
@@ -677,12 +834,12 @@ class TvBoxRepository(context: Context) {
                     } else {
                         sem.withPermit {
                             val netCfg = withTimeoutOrNull(20_000L) {
-                                runCatching { loadConfig(sub) }.getOrNull()
+                                runCatching { loadConfig(sub, filterAdult = false) }.getOrNull()
                             }
                             if (netCfg != null && (netCfg.sites.isNotEmpty() || netCfg.repos.isNotEmpty())) {
                                 netCfg
                             } else {
-                                val cached = getCachedConfig(sub.id)
+                                val cached = getCachedConfig(sub.id, filterAdult = false)
                                 if (cached != null && (cached.sites.isNotEmpty() || cached.repos.isNotEmpty())) {
                                     usedCache = true
                                     cached
@@ -693,10 +850,15 @@ class TvBoxRepository(context: Context) {
                             }
                         }
                     }
-                    val added = if (cfg != null) appendSitesFrom(cfg.sites) else 0
+                    val isAdultSub = isAdultSubscription(sub)
+                    val added = if (cfg != null) appendSitesFrom(cfg.sites, forceAdultSub = isAdultSub) else 0
                     if (cfg != null && cfg.repos.isNotEmpty()) {
                         synchronized(multiRepos) {
-                            cfg.repos.forEach { r -> multiRepos.add(sub to r) }
+                            cfg.repos.forEach { r ->
+                                if (!blockAdult || !isAdultRepo(r)) {
+                                    multiRepos.add(sub to r)
+                                }
+                            }
                         }
                     }
                     val logLine = when {
@@ -739,10 +901,10 @@ class TvBoxRepository(context: Context) {
                     organizeScope.launch {
                         val cfg = sem.withPermit {
                             withTimeoutOrNull(20_000L) {
-                                runCatching { loadConfig(parentSub, overrideUrl = repoEntry.url) }.getOrNull()
+                                runCatching { loadConfig(parentSub, overrideUrl = repoEntry.url, filterAdult = false) }.getOrNull()
                             }
                         }
-                        val added = if (cfg != null) appendSitesFrom(cfg.sites) else 0
+                        val added = if (cfg != null) appendSitesFrom(cfg.sites, forceAdultSub = isAdultSubscription(parentSub) || isAdultRepo(repoEntry)) else 0
                         if (cfg == null) {
                             logs.add("[失败] [子仓] ${repoEntry.name}：拉取超时或解析失败")
                         } else {
@@ -768,18 +930,22 @@ class TvBoxRepository(context: Context) {
             }
 
             val finalSites = collectedSites.take(2000)
-            if (finalSites.isNotEmpty()) {
+            if (blockAdult && adultBlockedCount > 0) {
+                logs.add("[成人屏蔽] 已在配置中注释屏蔽 $adultBlockedCount 个成人相关站点")
+            }
+            if (finalSites.isNotEmpty() || blockedAdultSites.isNotEmpty()) {
                 mergedSitesMutex.withLock {
-                    saveMergedSitesConfig(finalSites)
+                    saveMergedSitesConfig(finalSites, blockedAdultSites)
                 }
             }
-            appendSearchLog("整理全部源完成: 内置=$builtinCnt, 自建=$customCnt, 保留=${finalSites.size}站, 已去重=$dupCount")
+            val adultSummary = if (blockAdult && adultBlockedCount > 0) "，已注释成人 $adultBlockedCount 站" else ""
+            appendSearchLog("整理全部源完成: 内置=$builtinCnt, 自建=$customCnt, 保留=${finalSites.size}站, 已去重=$dupCount$adultSummary")
             _organizeState.value = _organizeState.value.copy(
                 isRunning = false,
                 hasRun = true,
                 totalSteps = _organizeState.value.totalSteps.coerceAtLeast(doneSubs),
                 completedSteps = _organizeState.value.totalSteps.coerceAtLeast(doneSubs),
-                currentLabel = "整理完成：共保留 ${finalSites.size} 站（已去重 $dupCount）",
+                currentLabel = "整理完成：共保留 ${finalSites.size} 站（已去重 $dupCount$adultSummary）",
                 collectedSiteCount = finalSites.size,
                 duplicateSkippedCount = dupCount,
                 subLogs = logs.toList(),
@@ -842,7 +1008,8 @@ class TvBoxRepository(context: Context) {
             if (currentSites.isEmpty()) return@withContext local
             val seen = HashSet<String>(local.size + currentSites.size)
             val combined = ArrayList<TvBoxSite>(local.size + currentSites.size)
-            currentSites.filter { it.isAnySupported && it.searchable }.forEach { s ->
+            val blockAdult = getBlockAdultContent()
+            currentSites.filter { it.isAnySupported && it.searchable && (!blockAdult || !isAdultSite(it)) }.forEach { s ->
                 if (seen.add(siteDedupeSignature(s))) combined.add(s)
             }
             local.forEach { s ->
@@ -851,14 +1018,18 @@ class TvBoxRepository(context: Context) {
             combined
         }
 
-    fun getCachedConfig(subId: String): TvBoxParsedConfig? {
+    fun getCachedConfig(subId: String, filterAdult: Boolean = getBlockAdultContent()): TvBoxParsedConfig? {
         val raw = prefs.getString(KEY_CACHED_CONFIG_PREFIX + subId, null) ?: return null
         val base = prefs.getString(KEY_CACHED_CONFIG_BASE_PREFIX + subId, null)
             ?: getSubscriptions().firstOrNull { it.id == subId }?.url.orEmpty()
-        return runCatching { parseTvBoxJson(raw, base) }.getOrNull()
+        return runCatching { parseTvBoxJson(raw, base, filterAdult = filterAdult) }.getOrNull()
     }
 
-    suspend fun loadConfig(sub: TvBoxSubscription, overrideUrl: String? = null): TvBoxParsedConfig {
+    suspend fun loadConfig(
+        sub: TvBoxSubscription,
+        overrideUrl: String? = null,
+        filterAdult: Boolean = getBlockAdultContent()
+    ): TvBoxParsedConfig {
         val targetUrl = overrideUrl?.trim()?.takeIf { it.isNotBlank() } ?: sub.url
         if (targetUrl == "builtin://cms_direct" || (overrideUrl == null && sub.id == BUILTIN_CMS_DIRECT_ID && sub.url == "builtin://cms_direct")) {
             return TvBoxParsedConfig(sites = BUILTIN_DIRECT_CMS_SITES)
@@ -874,7 +1045,7 @@ class TvBoxRepository(context: Context) {
             val res = runCatching {
                 val rawBytes = httpGetBytes(candidate)
                 val jsonText = decodeTvBoxConfig(rawBytes)
-                val parsed = parseTvBoxJson(jsonText, candidate)
+                val parsed = parseTvBoxJson(jsonText, candidate, filterAdult = filterAdult)
                 if (parsed.sites.isEmpty() && parsed.repos.isEmpty()) {
                     throw IllegalStateException("配置中未找到有效站点或仓库")
                 }
@@ -1192,7 +1363,7 @@ class TvBoxRepository(context: Context) {
         return resolved + suffixPart
     }
 
-    private fun parseTvBoxJson(jsonText: String, baseUrl: String = ""): TvBoxParsedConfig {
+    private fun parseTvBoxJson(jsonText: String, baseUrl: String = "", filterAdult: Boolean = getBlockAdultContent()): TvBoxParsedConfig {
         var sanitized = stripJsonComments(jsonText).trim()
         if (!sanitized.startsWith("{")) {
             val firstBrace = sanitized.indexOf('{')
@@ -1297,9 +1468,11 @@ class TvBoxRepository(context: Context) {
             }
             sites
         }
+        val effectiveRepos = if (filterAdult) repos.filterNot { isAdultRepo(it) } else repos
+        val effectiveSites = if (filterAdult) resolvedSites.filterNot { isAdultSite(it) } else resolvedSites
         return TvBoxParsedConfig(
-            repos = repos,
-            sites = resolvedSites,
+            repos = effectiveRepos,
+            sites = effectiveSites,
             parses = parses,
             lives = lives,
             wallpaper = obj.optString("wallpaper").trim(),
@@ -1482,7 +1655,10 @@ class TvBoxRepository(context: Context) {
         onPartialResults: (suspend (List<VodItem>) -> Unit)? = null
     ): List<VodItem> = withContext(Dispatchers.IO) {
         val allowJar = getEnableJarSpider()
-        val dedupedSites = sites.distinctBy { siteDedupeSignature(it) }
+        val blockAdult = getBlockAdultContent()
+        val dedupedSites = sites
+            .filter { !blockAdult || !isAdultSite(it) }
+            .distinctBy { siteDedupeSignature(it) }
         val httpTargets = dedupedSites
             .filter { it.searchable && it.isHttpDirectSupported }
             .sortedByDescending { siteLaunchPriority(it) }
@@ -1499,58 +1675,80 @@ class TvBoxRepository(context: Context) {
                 val cloudBoost = if (isCloudDrivePrioritySite(site)) 25 else 0
                 siteLaunchPriority(site) + cloudBoost
             }
-            .take(100)
+            .take(60)
         val targets = httpTargets + pluginTargets
-        val httpThreads = threads.coerceIn(10, 16)
-        val pluginThreads = 6
+        val httpThreads = threads.coerceIn(16, 28)
+        val pluginThreads = 10
         appendSearchLog("searchStart: kw=\"$keyword\", http=${httpTargets.size}($httpThreads), plugin=${pluginTargets.size}($pluginThreads)")
         if (targets.isEmpty()) return@withContext emptyList()
         val normKw = normalizeSearchText(keyword)
-        fun isHighRelevance(item: VodItem): Boolean {
-            if (normKw.isEmpty()) return true
+        fun highRelevanceTier(item: VodItem): Int {
+            if (normKw.isEmpty()) return 3
             val normTitle = normalizeSearchText(item.vodName)
-            return normTitle == normKw || normTitle.startsWith(normKw) || normTitle.contains(normKw)
+            if (normTitle.isEmpty()) return 0
+            if (normTitle == normKw) return 3
+            if (normTitle.startsWith(normKw)) {
+                val extraLen = normTitle.length - normKw.length
+                return if (normKw.length == 1 && extraLen > 8) 0 else 2
+            }
+            if (normTitle.contains(normKw)) {
+                val maxAllowedLen = when (normKw.length) {
+                    1 -> 8
+                    2 -> 14
+                    else -> normKw.length + 14
+                }
+                return if (normTitle.length <= maxAllowedLen) 1 else 0
+            }
+            return 0
+        }
+
+        fun sortHighRel(list: List<VodItem>): List<VodItem> {
+            return list.sortedWith(
+                compareByDescending<VodItem> { highRelevanceTier(it) }
+                    .thenBy { normalizeSearchText(it.vodName).length }
+            )
         }
 
         // 双通道独立信号量：HTTP 直连与插件/网盘互不阻塞
         val httpSem = Semaphore(httpThreads)
         val pluginSem = Semaphore(pluginThreads)
-        val channel = Channel<List<VodItem>>(Channel.UNLIMITED)
+        val channel = Channel<Pair<Boolean, List<VodItem>>>(Channel.UNLIMITED)
         val errHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
         val bgScope = kotlinx.coroutines.CoroutineScope(searchDispatcher + kotlinx.coroutines.SupervisorJob() + errHandler)
+        val searchStartMs = System.currentTimeMillis()
         val httpJobs = httpTargets.map { site ->
             bgScope.launch {
                 if (getSiteReputation(site.key) < 0) {
-                    kotlinx.coroutines.delay(250L)
+                    kotlinx.coroutines.delay(180L)
                 }
                 val part = runCatching {
                     httpSem.withPermit {
-                        withTimeoutOrNull(4_500L) {
+                        withTimeoutOrNull(3_200L) {
                             searchSite(site, keyword)
                         }.orEmpty()
                     }
                 }.getOrDefault(emptyList())
-                channel.trySend(part)
+                channel.trySend(true to part)
             }
         }
         val pluginJobs = pluginTargets.map { site ->
             bgScope.launch {
                 if (getSiteReputation(site.key) < 0) {
-                    kotlinx.coroutines.delay(350L)
+                    kotlinx.coroutines.delay(250L)
                 }
                 val part = runCatching {
                     pluginSem.withPermit {
                         val toMs = when {
-                            site.isPythonSpider -> 11_000L
-                            site.isSpiderPlugin -> 16_000L
-                            else -> 7_500L
+                            site.isPythonSpider -> 7_500L
+                            site.isSpiderPlugin -> 10_000L
+                            else -> 5_500L
                         }
                         withTimeoutOrNull(toMs) {
                             searchSite(site, keyword)
                         }.orEmpty()
                     }
                 }.getOrDefault(emptyList())
-                channel.trySend(part)
+                channel.trySend(false to part)
             }
         }
         val jobs = httpJobs + pluginJobs
@@ -1560,17 +1758,20 @@ class TvBoxRepository(context: Context) {
         val seenKeys = mutableSetOf<String>()
         var lastEmitAt = 0L
         var receivedCount = 0
+        var httpReceivedCount = 0
+        val httpEarlyStopThreshold = (httpTargets.size * 0.75).toInt()
         try {
-            withTimeoutOrNull(60_000L) {
+            withTimeoutOrNull(18_000L) {
                 while (receivedCount < targets.size) {
-                    val part = channel.receive()
+                    val (isHttp, part) = channel.receive()
                     receivedCount++
+                    if (isHttp) httpReceivedCount++
                     if (part.isNotEmpty()) {
                         var addedHigh = false
                         for (item in part) {
                             val k = "${item.siteKey}_${item.vodId}"
                             if (!seenKeys.add(k)) continue
-                            if (isHighRelevance(item)) {
+                            if (highRelevanceTier(item) > 0) {
                                 highRelList.add(item)
                                 addedHigh = true
                             } else {
@@ -1578,10 +1779,14 @@ class TvBoxRepository(context: Context) {
                             }
                         }
                         val now = System.currentTimeMillis()
-                        if (addedHigh && onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 900L)) {
+                        if (addedHigh && onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 220L)) {
                             lastEmitAt = now
-                            onPartialResults.invoke(highRelList.toList())
+                            onPartialResults.invoke(sortHighRel(highRelList))
                         }
+                    }
+                    val elapsed = System.currentTimeMillis() - searchStartMs
+                    if (highRelList.size >= 45 && httpReceivedCount >= httpEarlyStopThreshold && elapsed >= 4_500L) {
+                        break
                     }
                 }
             }
@@ -1591,7 +1796,7 @@ class TvBoxRepository(context: Context) {
             channel.close()
         }
 
-        fun isAcceptableLowRelevance(item: VodItem, hasExactPool: Boolean): Boolean {
+        fun isAcceptableLowRelevance(item: VodItem, highCount: Int): Boolean {
             if (normKw.length <= 1) return false
             val normTitle = normalizeSearchText(item.vodName)
             if (normTitle.isEmpty()) return false
@@ -1610,24 +1815,39 @@ class TvBoxRepository(context: Context) {
                     if (run > maxRun) maxRun = run
                 }
             }
-            return if (hasExactPool) {
-                val minOrdered = kotlin.math.ceil(normKw.length * 0.75).toInt().coerceAtLeast(2)
-                val minRun = minOf(normKw.length, 3)
-                ki >= minOrdered && maxRun >= minRun
-            } else {
-                val minOrdered = kotlin.math.ceil(normKw.length * 0.6).toInt().coerceAtLeast(2)
-                ki >= minOrdered && maxRun >= 2
+            return when {
+                highCount >= 8 -> {
+                    val minOrdered = kotlin.math.ceil(normKw.length * 0.85).toInt().coerceAtLeast(2)
+                    val minRun = minOf(normKw.length, 3)
+                    ki >= minOrdered && maxRun >= minRun && normTitle.length <= normKw.length + 8
+                }
+                highCount > 0 -> {
+                    val minOrdered = kotlin.math.ceil(normKw.length * 0.75).toInt().coerceAtLeast(2)
+                    val minRun = minOf(normKw.length, 3)
+                    ki >= minOrdered && maxRun >= minRun && normTitle.length <= normKw.length + 10
+                }
+                else -> {
+                    val minOrdered = kotlin.math.ceil(normKw.length * 0.65).toInt().coerceAtLeast(2)
+                    ki >= minOrdered && maxRun >= 2
+                }
             }
         }
-        val filteredLowRel = lowRelList.filter { isAcceptableLowRelevance(it, highRelList.isNotEmpty()) }
-        // 不重排已有顺序：高相关结果维持先出顺序，过滤后的相关变体追加到最后
-        val finalOrdered = (highRelList + filteredLowRel)
+        val lowCap = when {
+            highRelList.size >= 8 -> 10
+            highRelList.isNotEmpty() -> 16
+            else -> 40
+        }
+        val filteredLowRel = lowRelList
+            .filter { isAcceptableLowRelevance(it, highRelList.size) }
+            .take(lowCap)
+        val finalOrdered = sortHighRel(highRelList) + filteredLowRel
         appendSearchLog("searchDone: received=$receivedCount/${targets.size}, high=${highRelList.size}, lowKept=${filteredLowRel.size}/${lowRelList.size}")
         onPartialResults?.invoke(finalOrdered)
         finalOrdered
     }
 
     suspend fun searchSite(site: TvBoxSite, keyword: String, page: Int = 1): List<VodItem> {
+        if (getBlockAdultContent() && isAdultSite(site)) return emptyList()
         if (!site.isAnySupported || !site.searchable) return emptyList()
         val startMs = System.currentTimeMillis()
         if (!site.isHttpDirectSupported) {
@@ -1645,7 +1865,7 @@ class TvBoxRepository(context: Context) {
         if (site.isAppYsV2) {
             val base = if (site.effectiveApi.endsWith("/")) site.effectiveApi else "${site.effectiveApi}/"
             val res = runCatching {
-                httpGetText("${base}search?text=$wd&pg=$page", 3_000, 3_500, allowSchemeFallback = true)
+                httpGetText("${base}search?text=$wd&pg=$page", 2_000, 2_600, allowSchemeFallback = false)
             }
             val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
             if (res.isFailure) {
@@ -1659,7 +1879,7 @@ class TvBoxRepository(context: Context) {
         // 先请求轻量的 ac=list（体积小、速度快且兼容性最高），存活但无结果时再回退 ac=videolist
         val firstUrl = appendQuery(site.effectiveApi, "ac=list&wd=$wd&pg=$page")
         val firstRes = runCatching {
-            httpGetText(firstUrl, 3_000, 3_500, allowSchemeFallback = true)
+            httpGetText(firstUrl, 2_000, 2_600, allowSchemeFallback = false)
         }
         if (firstRes.isFailure) {
             val err = firstRes.exceptionOrNull()
@@ -1680,7 +1900,7 @@ class TvBoxRepository(context: Context) {
             return emptyList()
         }
         val vlRes = runCatching {
-            httpGetText(appendQuery(site.effectiveApi, "ac=videolist&wd=$wd&pg=$page"), 2_500, 3_000, allowSchemeFallback = true)
+            httpGetText(appendQuery(site.effectiveApi, "ac=videolist&wd=$wd&pg=$page"), 1_800, 2_400, allowSchemeFallback = false)
         }
         val vlRaw = vlRes.getOrNull().orEmpty()
         val vlItems = parseVodList(vlRaw, site)

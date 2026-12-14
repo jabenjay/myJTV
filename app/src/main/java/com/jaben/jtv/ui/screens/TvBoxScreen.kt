@@ -230,6 +230,8 @@ import com.jaben.jtv.data.DanmakuSettings
 import com.jaben.jtv.data.TvBoxDanmakuManager
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import com.jaben.jtv.data.GfwRuleManager
 import com.jaben.jtv.data.VodEpisode
 import com.jaben.jtv.data.VodPlayLine
@@ -1222,6 +1224,8 @@ fun TvBoxScreen(
     var tvSearchThreads by remember { mutableIntStateOf(repo.getSearchThreads()) }
     var tvDownloadThreads by remember { mutableIntStateOf(repo.getDownloadThreads()) }
     var tvShowInGallery by remember { mutableStateOf(repo.getShowDownloadedInGallery()) }
+    var blockAdultContent by remember { mutableStateOf(repo.getBlockAdultContent()) }
+    var settingsDialogSourceDirty by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showDownloadsDialog by remember { mutableStateOf(false) }
     var showDanmakuSearchDialog by remember { mutableStateOf(false) }
@@ -1579,16 +1583,27 @@ fun TvBoxScreen(
     LaunchedEffect(Unit) {
         com.jaben.jtv.data.TvThemeManager.init(context)
         scope.launch {
+            com.jaben.jtv.data.TvThemeManager.syncSunriseSunsetFromNetwork(context)
+        }
+        scope.launch {
+            var lastSunSyncDay = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_YEAR)
             while (true) {
                 kotlinx.coroutines.delay(60_000L)
-                com.jaben.jtv.data.TvThemeManager.refreshAutoTheme()
+                val todayDay = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_YEAR)
+                if (todayDay != lastSunSyncDay) {
+                    lastSunSyncDay = todayDay
+                    com.jaben.jtv.data.TvThemeManager.syncSunriseSunsetFromNetwork(context)
+                } else {
+                    com.jaben.jtv.data.TvThemeManager.refreshAutoTheme()
+                }
             }
         }
         // 仅在首次未整理过站点库时延迟自动整理，避免每次启动后台大并发拉源造成首页操作卡顿
         scope.launch {
             kotlinx.coroutines.delay(6_000L)
             val existingMerged = withContext(Dispatchers.IO) { repo.getMergedSitesConfig() }
-            if (existingMerged.isEmpty()) {
+            val needsAdultCleanup = withContext(Dispatchers.IO) { repo.hasUncommentedAdultSitesInMergedConfig() }
+            if (existingMerged.isEmpty() || needsAdultCleanup) {
                 repo.startOrganizeAllSources()
             }
         }
@@ -4070,6 +4085,14 @@ fun TvBoxScreen(
                                     .clickable { isFullscreen = true }
                             ) {
                                     sharedDetailPlayer(false)
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null
+                                            ) { isFullscreen = true }
+                                    )
                                     if (isPlayerFocused) {
                                         Box(
                                             modifier = Modifier
@@ -4900,9 +4923,38 @@ fun TvBoxScreen(
         )
     }
 
+    val handleToggleBlockAdultContent: (Boolean) -> Unit = { enabled ->
+        blockAdultContent = enabled
+        repo.setBlockAdultContent(enabled)
+        if (enabled) {
+            parsedConfig?.let { cur ->
+                val filteredSites = cur.sites.filterNot { repo.isAdultSite(it) }
+                val filteredRepos = cur.repos.filterNot { repo.isAdultRepo(it) }
+                if (filteredSites.size != cur.sites.size || filteredRepos.size != cur.repos.size) {
+                    parsedConfig = cur.copy(sites = filteredSites, repos = filteredRepos)
+                    if (activeSite != null && repo.isAdultSite(activeSite!!)) {
+                        activeSite = filteredSites.firstOrNull { it.isAnySupported } ?: filteredSites.firstOrNull()
+                    }
+                }
+            }
+            knownSitesByKey.entries.removeAll { repo.isAdultSite(it.value) }
+            knownSitesByApi.entries.removeAll { repo.isAdultSite(it.value) }
+            repo.startOrganizeAllSources(forceRestart = true)
+            Toast.makeText(context, "已开启屏蔽成人内容，正在自动整理源站点", Toast.LENGTH_SHORT).show()
+        } else {
+            repo.startOrganizeAllSources(forceRestart = true)
+            subscriptions.firstOrNull { it.id == activeSubId }?.let { activeSub ->
+                loadSubscription(activeSub, silent = true)
+            }
+            Toast.makeText(context, "已关闭屏蔽成人内容，正在重新整理源站点", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     if (showAppSettingsDialog) {
         TvAppSettingsDialog(
             lanUrl = lanUrl,
+            blockAdultContent = blockAdultContent,
+            onToggleBlockAdultContent = handleToggleBlockAdultContent,
             onOpenSkipSettings = { showSkipSettingsDialog = true },
             onUpdateFound = { info ->
                 showAppSettingsDialog = false
@@ -4976,33 +5028,63 @@ fun TvBoxScreen(
                 tvShowInGallery = show
                 repo.setShowDownloadedInGallery(show)
             },
-            onDismiss = { showSettingsDialog = false },
-            onSelectSub = { sub ->
-                repo.setActiveSubscriptionId(sub.id)
-                activeSubId = sub.id
+            blockAdultContent = blockAdultContent,
+            onBlockAdultContentChange = handleToggleBlockAdultContent,
+            onDismiss = {
                 showSettingsDialog = false
-                loadSubscription(sub, preferFirstSite = true)
+                if (settingsDialogSourceDirty) {
+                    settingsDialogSourceDirty = false
+                    val nextActiveId = repo.getActiveSubscriptionId()
+                    if (nextActiveId != activeSubId) {
+                        activeSubId = nextActiveId
+                        subscriptions.firstOrNull { it.id == nextActiveId }?.let { nextSub ->
+                            loadSubscription(nextSub, preferFirstSite = true)
+                        }
+                    }
+                    repo.startOrganizeAllSources(forceRestart = true)
+                    Toast.makeText(context, "配置已变更，正在自动刷新订阅源", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onSelectSub = { sub ->
+                if (!sub.enabled) {
+                    Toast.makeText(context, "该影视源已关闭，请先开启后再切换", Toast.LENGTH_SHORT).show()
+                } else {
+                    repo.setActiveSubscriptionId(sub.id)
+                    activeSubId = sub.id
+                    showSettingsDialog = false
+                    loadSubscription(sub, preferFirstSite = true)
+                    if (settingsDialogSourceDirty) {
+                        settingsDialogSourceDirty = false
+                        repo.startOrganizeAllSources(forceRestart = true)
+                    }
+                }
+            },
+            onToggleSubEnabled = { id, enabled ->
+                repo.setSubscriptionEnabled(id, enabled)
+                subscriptions = repo.getSubscriptions()
+                activeSubId = repo.getActiveSubscriptionId()
+                settingsDialogSourceDirty = true
             },
             onAddSub = { name, url ->
                 val created = repo.addSubscription(name, url)
                 subscriptions = repo.getSubscriptions()
                 activeSubId = created.id
+                settingsDialogSourceDirty = true
                 loadSubscription(created, preferFirstSite = true)
-                repo.startOrganizeAllSources()
             },
             onEditSub = { id, name, url ->
                 repo.updateSubscription(id, name, url)
                 subscriptions = repo.getSubscriptions()
+                settingsDialogSourceDirty = true
                 if (activeSubId == id) {
                     subscriptions.firstOrNull { it.id == id }?.let { loadSubscription(it, preferFirstSite = true) }
                 }
-                repo.startOrganizeAllSources()
             },
             onDeleteSub = { id ->
                 repo.deleteSubscription(id)
                 subscriptions = repo.getSubscriptions()
                 activeSubId = repo.getActiveSubscriptionId()
-                repo.startOrganizeAllSources()
+                settingsDialogSourceDirty = true
             },
             onSelectDanmaku = { id ->
                 danmakuMgr.setActiveSourceId(id)
@@ -7594,9 +7676,9 @@ private fun TvBoxOrganizeDialog(
                 items(state.subLogs.size) { idx ->
                     val line = state.subLogs[idx]
                     val lineColor = when {
-                        line.startsWith("[失败]") -> Color(0xFFF87171)
+                        line.startsWith("[失败]") -> Color(0xFFEF4444)
                         line.startsWith("[自建]") -> TvFocusBorderColor
-                        line.startsWith("[去重]") -> Color(0xFFFBBF24)
+                        line.startsWith("[去重]") -> if (TvIsDarkTheme) Color(0xFFFBBF24) else Color(0xFFD97706)
                         else -> TvTextSecondary
                     }
                     Text(
@@ -7661,8 +7743,11 @@ private fun TvBoxSettingsDialog(
     onDownloadThreadsChange: (Int) -> Unit,
     showDownloadedInGallery: Boolean = false,
     onShowDownloadedInGalleryChange: (Boolean) -> Unit = {},
+    blockAdultContent: Boolean = true,
+    onBlockAdultContentChange: (Boolean) -> Unit = {},
     onDismiss: () -> Unit,
     onSelectSub: (TvBoxSubscription) -> Unit,
+    onToggleSubEnabled: (String, Boolean) -> Unit = { _, _ -> },
     onAddSub: (String, String) -> Unit,
     onEditSub: (String, String, String) -> Unit,
     onDeleteSub: (String) -> Unit,
@@ -7880,6 +7965,14 @@ private fun TvBoxSettingsDialog(
                             fontSize = 14.sp,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        TvActionButton(
+                            text = if (blockAdultContent) "屏蔽成人内容：开启" else "屏蔽成人内容：关闭",
+                            selected = blockAdultContent,
+                            accent = blockAdultContent,
+                            onClick = { onBlockAdultContentChange(!blockAdultContent) },
+                            fontSize = 14.sp,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 } else if (tab == 0) {
                     val subListState = rememberLazyListState()
@@ -7950,12 +8043,30 @@ private fun TvBoxSettingsDialog(
                                         ) {
                                             TvSingleLineText(
                                                 text = sub.name,
-                                                color = if (isFocused || selected) TvFocusBorderColor else TvTextPrimary,
+                                                color = when {
+                                                    !sub.enabled -> TvTextSecondary.copy(alpha = 0.65f)
+                                                    isFocused || selected -> TvFocusBorderColor
+                                                    else -> TvTextPrimary
+                                                },
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 13.5.sp,
                                                 modifier = Modifier.weight(1f, fill = false)
                                             )
-                                            if (selected) {
+                                            if (!sub.enabled) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = TvTextSecondary.copy(alpha = 0.18f)
+                                                ) {
+                                                    TvSingleLineText(
+                                                        text = "已关",
+                                                        color = TvTextSecondary,
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (selected && sub.enabled) {
                                                 Surface(
                                                     shape = RoundedCornerShape(50),
                                                     color = TvFocusBorderColor.copy(alpha = 0.2f)
@@ -7985,8 +8096,16 @@ private fun TvBoxSettingsDialog(
                                     }
                                 }
                                 TvActionButton(
+                                    text = if (sub.enabled) "开" else "关",
+                                    selected = sub.enabled,
+                                    accent = sub.enabled,
+                                    onClick = { onToggleSubEnabled(sub.id, !sub.enabled) },
+                                    fontSize = 12.sp,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                                )
+                                TvActionButton(
                                     text = if (isSubUpdating) "更新中" else "更新",
-                                    enabled = !isSubUpdating,
+                                    enabled = !isSubUpdating && sub.enabled,
                                     onClick = {
                                         if (!isSubUpdating) {
                                             subRefreshingSet[sub.id] = true
@@ -8913,16 +9032,45 @@ private fun TvDanmakuSliderRow(
 ) {
     val focusManager = LocalFocusManager.current
     var isFocused by remember { mutableStateOf(false) }
-    val fraction = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    val latestOnChange by rememberUpdatedState(onValueChange)
+
+    fun quantizeAndEmit(targetFraction: Float) {
+        val clamped = targetFraction.coerceIn(0f, 1f)
+        val raw = valueRange.start + clamped * span
+        val quantized = if (step > 0f) {
+            val steps = kotlin.math.round((raw - valueRange.start) / step)
+            (valueRange.start + steps * step).coerceIn(valueRange.start, valueRange.endInclusive)
+        } else {
+            raw.coerceIn(valueRange.start, valueRange.endInclusive)
+        }
+        latestOnChange(quantized)
+    }
+
+    val cardBg = if (isFocused) {
+        TvSurfaceSelected.copy(alpha = if (TvIsDarkTheme) 0.24f else 0.16f)
+    } else {
+        TvSurfaceElevated
+    }
+    val cardBorder = if (isFocused) {
+        TvFocusBorderColor
+    } else {
+        TvTextSecondary.copy(alpha = if (TvIsDarkTheme) 0.18f else 0.28f)
+    }
+    val trackBg = TvTextSecondary.copy(alpha = if (TvIsDarkTheme) 0.24f else 0.26f)
+    val activeFill = if (isFocused) TvFocusBorderColor else TvFocusBorderColor.copy(alpha = 0.78f)
+    val stepBtnBg = TvSurfaceDark.copy(alpha = if (TvIsDarkTheme) 0.72f else 0.88f)
+    val stepBtnBorder = TvTextSecondary.copy(alpha = if (TvIsDarkTheme) 0.26f else 0.34f)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(if (isFocused) Color(0xFF1B2640) else Color(0xFF131B2E))
+            .background(cardBg)
             .border(
-                width = if (isFocused) 2.5.dp else 1.dp,
-                color = if (isFocused) TvFocusBorderColor else Color.White.copy(alpha = 0.08f),
+                width = if (isFocused) 2.2.dp else 1.dp,
+                color = cardBorder,
                 shape = RoundedCornerShape(10.dp)
             )
             .onFocusChanged { isFocused = it.isFocused }
@@ -8951,7 +9099,7 @@ private fun TvDanmakuSliderRow(
             }
             .focusable()
             .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -8962,29 +9110,93 @@ private fun TvDanmakuSliderRow(
                 text = label,
                 color = TvTextPrimary,
                 fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
-            TvSingleLineText(
-                text = if (isFocused) "◀  $valueText  ▶" else valueText,
-                color = if (isFocused) TvFocusBorderColor else TvTextSecondary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(stepBtnBg)
+                        .border(1.dp, stepBtnBorder, RoundedCornerShape(6.dp))
+                        .clickable {
+                            onValueChange((value - step).coerceIn(valueRange.start, valueRange.endInclusive))
+                        }
+                ) {
+                    TvSingleLineText(
+                        text = "−",
+                        color = TvTextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                TvSingleLineText(
+                    text = valueText,
+                    color = if (isFocused) TvFocusBorderColor else TvTextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(stepBtnBg)
+                        .border(1.dp, stepBtnBorder, RoundedCornerShape(6.dp))
+                        .clickable {
+                            onValueChange((value + step).coerceIn(valueRange.start, valueRange.endInclusive))
+                        }
+                ) {
+                    TvSingleLineText(
+                        text = "+",
+                        color = TvTextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
         Box(
+            contentAlignment = Alignment.CenterStart,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(8.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(Color.White.copy(alpha = 0.16f))
+                .height(24.dp)
+                .pointerInput(valueRange, step) {
+                    detectTapGestures { offset ->
+                        if (size.width > 0) {
+                            quantizeAndEmit(offset.x / size.width.toFloat())
+                        }
+                    }
+                }
+                .pointerInput(valueRange, step) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        if (size.width > 0) {
+                            quantizeAndEmit(change.position.x / size.width.toFloat())
+                        }
+                    }
+                }
         ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(fraction)
+                    .fillMaxWidth()
                     .height(8.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(if (isFocused) TvFocusBorderColor else Color(0xFF38BDF8).copy(alpha = 0.7f))
-            )
+                    .background(trackBg)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(activeFill)
+                )
+            }
         }
     }
 }

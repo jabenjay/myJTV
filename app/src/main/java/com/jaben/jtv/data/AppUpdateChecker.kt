@@ -226,7 +226,7 @@ object AppUpdateChecker {
                 currentVersion = currentVersion,
                 latestVersion = latestVer,
                 releaseName = matched.optString("name", tagName).ifBlank { "v$latestVer" },
-                releaseNotes = matched.optString("body", "").trim().ifBlank { "常规性能优化与体验提升" },
+                releaseNotes = (if (matched.isNull("body")) "" else matched.optString("body", "").trim()).takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } ?: "常规性能优化与体验提升",
                 downloadUrl = apkUrl
             )
         }.getOrElse {

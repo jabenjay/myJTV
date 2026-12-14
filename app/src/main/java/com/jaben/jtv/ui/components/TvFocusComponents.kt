@@ -267,7 +267,6 @@ fun TvFocusCard(
                     false
                 }
             }
-            .focusable(enabled = enabled)
             .clickable(
                 enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
@@ -293,6 +292,8 @@ fun TvActionButton(
     enabled: Boolean = true,
     accent: Boolean = false,
     fontSize: TextUnit = 16.sp,
+    minFontSize: TextUnit = 8.5.sp,
+    autoShrinkText: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
     focusRequester: FocusRequester? = null,
     marqueeWhenFocused: Boolean = false,
@@ -326,6 +327,10 @@ fun TvActionButton(
         focusRequester = focusRequester,
         onFocused = onFocused
     ) { isFocused ->
+        var fittedFontSize by remember(text, fontSize, autoShrinkText) { mutableStateOf(fontSize) }
+        val useMarquee = marqueeWhenFocused && isFocused
+        val activeFontSize = if (autoShrinkText && !useMarquee) fittedFontSize else fontSize
+        val compactIcon = activeFontSize.value < 12.5f
         Row(
             modifier = Modifier.padding(contentPadding),
             verticalAlignment = Alignment.CenterVertically,
@@ -336,19 +341,27 @@ fun TvActionButton(
                     imageVector = icon,
                     contentDescription = null,
                     tint = if (isFocused && !accent) TvFocusBorderColor else fgColor,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(if (compactIcon) 15.dp else 18.dp)
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(if (compactIcon) 4.dp else 6.dp))
             }
             Text(
                 text = text,
                 color = if (isFocused) (if (accent || TvIsDarkTheme) Color.White else TvTextPrimary) else fgColor,
-                fontSize = fontSize,
+                fontSize = activeFontSize,
                 fontWeight = if (isFocused || selected || accent) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false,
-                overflow = if (marqueeWhenFocused && isFocused) TextOverflow.Clip else TextOverflow.Ellipsis,
-                modifier = if (marqueeWhenFocused && isFocused) {
+                overflow = if (useMarquee || autoShrinkText) TextOverflow.Clip else TextOverflow.Ellipsis,
+                onTextLayout = { layoutResult ->
+                    if (autoShrinkText && !useMarquee &&
+                        (layoutResult.didOverflowWidth || layoutResult.hasVisualOverflow) &&
+                        fittedFontSize.value > minFontSize.value
+                    ) {
+                        fittedFontSize = (fittedFontSize.value - 0.75f).coerceAtLeast(minFontSize.value).sp
+                    }
+                },
+                modifier = if (useMarquee) {
                     Modifier.basicMarquee(
                         iterations = Int.MAX_VALUE,
                         initialDelayMillis = 150,

@@ -7,7 +7,8 @@ data class TvBoxSubscription(
     val id: String,
     val name: String,
     val url: String,
-    val isPreset: Boolean = false
+    val isPreset: Boolean = false,
+    val enabled: Boolean = true
 )
 
 data class TvBoxRepoEntry(

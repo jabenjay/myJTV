@@ -61,6 +61,7 @@ import com.jaben.jtv.ui.components.TvActionButton
 import com.jaben.jtv.ui.components.TvFocusBorderColor
 import com.jaben.jtv.ui.components.TvSingleLineText
 import com.jaben.jtv.ui.components.TvSurfaceDark
+import com.jaben.jtv.ui.components.TvTextPrimary
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.verticalScroll
@@ -361,7 +362,7 @@ fun TvSkipSettingsDialog(
             ) {
                 TvSingleLineText(
                     text = if (showTitle.isNotBlank()) "《$showTitle》片头片尾设置（本剧专属）" else "片头片尾与解码设置",
-                    color = Color.White,
+                    color = TvTextPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -375,7 +376,7 @@ fun TvSkipSettingsDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TvSingleLineText(
                     text = "跳过片头：${prefs.skipIntroSec} 秒",
-                    color = Color(0xFFE2E8F0),
+                    color = TvTextPrimary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -412,7 +413,7 @@ fun TvSkipSettingsDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TvSingleLineText(
                     text = "跳过片尾：${prefs.skipOutroSec} 秒",
-                    color = Color(0xFFE2E8F0),
+                    color = TvTextPrimary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold
                 )
