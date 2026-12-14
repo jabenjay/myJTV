@@ -138,6 +138,7 @@ class TvBoxRepository(context: Context) {
         private const val KEY_SUBSCRIPTIONS = "tvbox_subscriptions"
         private const val KEY_SEEDED_V2 = "tvbox_seeded_v3"
         private const val KEY_SEEDED_V4 = "tvbox_seeded_v4"
+        private const val KEY_REMOVED_FEIMAO_V5 = "tvbox_removed_feimao_v5"
         private const val KEY_ACTIVE_SUB_ID = "tvbox_active_sub_id"
         private const val KEY_CACHED_CONFIG_PREFIX = "tvbox_cached_cfg_"
         private const val KEY_CACHED_CONFIG_BASE_PREFIX = "tvbox_cached_cfg_base_"
@@ -195,7 +196,6 @@ class TvBoxRepository(context: Context) {
         private val DEFAULT_BUILTIN_SOURCES = listOf(
             TvBoxSubscription(PRESET_FANTAIYING_ID, "饭太硬", PRESET_FANTAIYING_URL, isPreset = false),
             TvBoxSubscription(BUILTIN_CMS_DIRECT_ID, "精选直连片源", "builtin://cms_direct", isPreset = false),
-            TvBoxSubscription("builtin_feimao", "肥猫多仓", "http://肥猫.com", isPreset = false),
             TvBoxSubscription("builtin_xc", "采集直连源 (XC)", "https://raw.githubusercontent.com/hy5528/tvbox/main/XC.json", isPreset = false),
             TvBoxSubscription("builtin_dianshi", "Qist 电视直连源", "https://raw.githubusercontent.com/qist/tvbox/master/dianshi.json", isPreset = false),
             TvBoxSubscription("builtin_zy", "采集接口大全 (zy)", "https://raw.githubusercontent.com/hd9211/Tvbox1/main/zy.json", isPreset = false),
@@ -231,23 +231,37 @@ class TvBoxRepository(context: Context) {
             prefs.edit()
                 .putBoolean(KEY_SEEDED_V2, true)
                 .putBoolean(KEY_SEEDED_V4, true)
+                .putBoolean(KEY_REMOVED_FEIMAO_V5, true)
                 .apply()
             return merged
         }
+        var current = existing
+        var changed = false
         if (!prefs.getBoolean(KEY_SEEDED_V4, false)) {
-            val existingIds = existing.map { it.id }.toSet()
-            val existingUrls = existing.map { normalizeDedupUrl(it.url) }.toSet()
+            val existingIds = current.map { it.id }.toSet()
+            val existingUrls = current.map { normalizeDedupUrl(it.url) }.toSet()
             val additions = EXTRA_BUILTIN_SOURCES_V4.filter {
                 it.id !in existingIds && normalizeDedupUrl(it.url) !in existingUrls
             }
-            val merged = existing + additions
             if (additions.isNotEmpty()) {
-                saveCustomSubscriptions(merged)
+                current = current + additions
+                changed = true
             }
             prefs.edit().putBoolean(KEY_SEEDED_V4, true).apply()
-            return merged
         }
-        return existing
+        if (!prefs.getBoolean(KEY_REMOVED_FEIMAO_V5, false)) {
+            val cleaned = current.filterNot { it.id == "builtin_feimao" }
+            if (cleaned.size != current.size) {
+                current = cleaned
+                changed = true
+                prefs.edit().remove(KEY_CACHED_CONFIG_PREFIX + "builtin_feimao").apply()
+            }
+            prefs.edit().putBoolean(KEY_REMOVED_FEIMAO_V5, true).apply()
+        }
+        if (changed) {
+            saveCustomSubscriptions(current)
+        }
+        return current
     }
 
     fun getSubscriptions(): List<TvBoxSubscription> = ensureBuiltinSeeded()

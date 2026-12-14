@@ -3472,6 +3472,7 @@ fun TvBoxScreen(
                                             shape = RoundedCornerShape(8.dp),
                                             containerColor = if (isCurrent) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f),
                                             focusedContainerColor = Color(0xFF1E293B),
+                                            focusedBorderColor = if (TvIsDarkTheme) TvFocusBorderColor else Color(0xFF38BDF8),
                                             modifier = Modifier.fillMaxWidth()
                                         ) { _ ->
                                             Row(
@@ -3934,7 +3935,7 @@ fun TvBoxScreen(
                                 TvSingleLineText(lanUrl, color = TvFocusBorderColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                 Text(
                                     text = "扫码打开网页后可遥控播放、切换影视源与站点、推送搜片关键词及同步跳过片头片尾设置。",
-                                    color = Color(0xFF94A3B8),
+                                    color = TvTextSecondary,
                                     fontSize = 12.5.sp
                                 )
                                 TvActionButton(
@@ -4100,13 +4101,17 @@ fun TvBoxScreen(
                                                 .align(Alignment.TopEnd)
                                                 .padding(10.dp)
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .background(Color.Black.copy(alpha = 0.72f))
-                                                .border(1.dp, TvFocusBorderColor, RoundedCornerShape(8.dp))
+                                                .background(Color.Black.copy(alpha = 0.76f))
+                                                .border(
+                                                    1.dp,
+                                                    if (TvIsDarkTheme) TvFocusBorderColor else Color.White.copy(alpha = 0.65f),
+                                                    RoundedCornerShape(8.dp)
+                                                )
                                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                                         ) {
                                             TvSingleLineText(
                                                 text = "按确认键全屏播放",
-                                                color = TvFocusBorderColor,
+                                                color = Color.White,
                                                 fontSize = 14.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             )
@@ -4555,7 +4560,7 @@ fun TvBoxScreen(
                                                                             ) {
                                                                                 TvSingleLineText(
                                                                                     text = h.episodeName,
-                                                                                    color = TvFocusBorderColor,
+                                                                                    color = Color.White,
                                                                                     fontSize = 11.5.sp,
                                                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                                                 )
@@ -4587,7 +4592,7 @@ fun TvBoxScreen(
                                             if (rowIdx == 0) {
                                                 TvSingleLineText(
                                                     text = if (doubanCategoryId == "all") "近期热播" else doubanCategories.firstOrNull { it.typeId == doubanCategoryId }?.typeName ?: "影视推荐",
-                                                    color = Color(0xFF94A3B8),
+                                                    color = TvTextSecondary,
                                                     fontSize = 14.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     modifier = Modifier.padding(horizontal = 20.dp)
@@ -6285,7 +6290,7 @@ private fun TvBoxPlayerSection(
                                     .fillMaxWidth(seekFraction)
                                     .fillMaxHeight()
                                     .clip(RoundedCornerShape(3.dp))
-                                    .background(TvFocusBorderColor)
+                                    .background(if (TvIsDarkTheme) TvFocusBorderColor else Color(0xFF38BDF8))
                             )
                         }
                         TvSingleLineText(
@@ -7569,6 +7574,7 @@ private fun TvBoxEpisodeRows(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         focusRequester = epFocusReq,
                         marqueeWhenFocused = true,
+                        onDarkOverlay = darkOverlay,
                         onClick = { onSelectEpisode(eIdx) },
                         modifier = Modifier.weight(1f)
                     )
@@ -8090,7 +8096,7 @@ private fun TvBoxSettingsDialog(
                                         if (!subStatusMsg.isNullOrBlank()) {
                                             TvSingleLineText(
                                                 text = subStatusMsg,
-                                                color = if (subStatusMsg.startsWith("更新失败")) Color(0xFFF87171) else TvFocusBorderColor,
+                                                color = if (subStatusMsg.startsWith("更新失败")) (if (TvIsDarkTheme) Color(0xFFF87171) else Color(0xFFDC2626)) else TvFocusBorderColor,
                                                 fontSize = 11.sp
                                             )
                                         }
@@ -8544,7 +8550,7 @@ private fun TvBoxCloudDriveLoginDialog(
                             TvSingleLineText(
                                 text = "已登录",
                                 fontSize = 12.sp,
-                                color = Color(0xFF4ADE80),
+                                color = if (TvIsDarkTheme) Color(0xFF4ADE80) else Color(0xFF15803D),
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )

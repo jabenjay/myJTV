@@ -59,6 +59,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.jaben.jtv.data.TvPlayerPrefsState
 import com.jaben.jtv.ui.components.TvActionButton
 import com.jaben.jtv.ui.components.TvFocusBorderColor
+import com.jaben.jtv.ui.components.TvIsDarkTheme
 import com.jaben.jtv.ui.components.TvSingleLineText
 import com.jaben.jtv.ui.components.TvSurfaceDark
 import com.jaben.jtv.ui.components.TvTextPrimary
@@ -206,6 +207,7 @@ fun TvFullscreenControlBar(
                 TvActionButton(
                     text = "搜弹幕",
                     icon = Icons.Rounded.Search,
+                    onDarkOverlay = true,
                     focusRequester = focusMap["dm_search"],
                     onFocused = { onControlFocusedKey("dm_search"); onAnyControlFocused() },
                     onClick = onOpenDanmakuSearch
@@ -214,6 +216,7 @@ fun TvFullscreenControlBar(
                     text = if (danmakuEnabled) "弹幕开" else "弹幕关",
                     icon = Icons.Rounded.Subtitles,
                     selected = danmakuEnabled,
+                    onDarkOverlay = true,
                     focusRequester = focusMap["dm_toggle"],
                     onFocused = { onControlFocusedKey("dm_toggle"); onAnyControlFocused() },
                     onClick = onToggleDanmaku
@@ -221,6 +224,7 @@ fun TvFullscreenControlBar(
                 TvActionButton(
                     text = "弹幕样式",
                     icon = Icons.Rounded.Settings,
+                    onDarkOverlay = true,
                     focusRequester = focusMap["dm_style"],
                     onFocused = { onControlFocusedKey("dm_style"); onAnyControlFocused() },
                     onClick = onOpenDanmakuStyle
@@ -228,6 +232,7 @@ fun TvFullscreenControlBar(
                 TvActionButton(
                     text = "${playbackSpeed}x",
                     icon = Icons.Rounded.Speed,
+                    onDarkOverlay = true,
                     focusRequester = focusMap["speed"],
                     onFocused = { onControlFocusedKey("speed"); onAnyControlFocused() },
                     onClick = onCycleSpeed
@@ -235,6 +240,7 @@ fun TvFullscreenControlBar(
                 TvActionButton(
                     text = aspectLabel,
                     icon = Icons.Rounded.AspectRatio,
+                    onDarkOverlay = true,
                     focusRequester = focusMap["aspect"],
                     onFocused = { onControlFocusedKey("aspect"); onAnyControlFocused() },
                     onClick = onCycleAspect
@@ -248,6 +254,7 @@ fun TvFullscreenControlBar(
                     text = skipSummary,
                     icon = Icons.Rounded.FastForward,
                     selected = playerPrefs.skipIntroSec > 0 || playerPrefs.skipOutroSec > 0,
+                    onDarkOverlay = true,
                     focusRequester = focusMap["skip"],
                     onFocused = { onControlFocusedKey("skip"); onAnyControlFocused() },
                     onClick = onOpenSkipSettings
@@ -256,6 +263,7 @@ fun TvFullscreenControlBar(
                     text = "显示时间",
                     icon = Icons.Rounded.Schedule,
                     selected = playerPrefs.showClockOverlay,
+                    onDarkOverlay = true,
                     focusRequester = focusMap["clock"],
                     onFocused = { onControlFocusedKey("clock"); onAnyControlFocused() },
                     onClick = { onAnyControlFocused(); onToggleShowClock() }
@@ -264,6 +272,7 @@ fun TvFullscreenControlBar(
                     text = "显示小进度",
                     icon = Icons.Rounded.Timer,
                     selected = playerPrefs.showMiniProgressOverlay,
+                    onDarkOverlay = true,
                     focusRequester = focusMap["mini_progress"],
                     onFocused = { onControlFocusedKey("mini_progress"); onAnyControlFocused() },
                     onClick = { onAnyControlFocused(); onToggleShowMiniProgress() }
@@ -285,6 +294,7 @@ fun TvFullscreenControlBar(
                     text = if (isPlaying) "暂停" else "播放",
                     icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     accent = true,
+                    onDarkOverlay = true,
                     focusRequester = focusMap["play_pause"],
                     onFocused = { onControlFocusedKey("play_pause"); onAnyControlFocused() },
                     onClick = onTogglePlayPause
@@ -292,6 +302,7 @@ fun TvFullscreenControlBar(
                 TvActionButton(
                     text = "下一集",
                     icon = Icons.Rounded.SkipNext,
+                    onDarkOverlay = true,
                     focusRequester = focusMap["next_ep"],
                     onFocused = { onControlFocusedKey("next_ep"); onAnyControlFocused() },
                     onClick = onNextEpisode
@@ -300,6 +311,7 @@ fun TvFullscreenControlBar(
                     TvActionButton(
                         text = "换源",
                         icon = Icons.Rounded.SwapHoriz,
+                        onDarkOverlay = true,
                         focusRequester = focusMap["source"],
                         onFocused = { onControlFocusedKey("source"); onAnyControlFocused() },
                         onClick = onOpenSourcePicker
@@ -309,6 +321,7 @@ fun TvFullscreenControlBar(
                     TvActionButton(
                         text = "选集",
                         icon = Icons.Rounded.List,
+                        onDarkOverlay = true,
                         focusRequester = focusMap["episode"],
                         onFocused = { onControlFocusedKey("episode"); onAnyControlFocused() },
                         onClick = onOpenEpisodePicker
@@ -317,6 +330,7 @@ fun TvFullscreenControlBar(
                 TvActionButton(
                     text = "退出全屏",
                     icon = Icons.Rounded.FullscreenExit,
+                    onDarkOverlay = true,
                     focusRequester = focusMap["exit_fs"],
                     onFocused = { onControlFocusedKey("exit_fs"); onAnyControlFocused() },
                     onClick = onExitFullscreen
@@ -497,7 +511,7 @@ private fun TvIsolatedProgressBar(
                     .fillMaxWidth(ratio)
                     .height(6.dp)
                     .clip(RoundedCornerShape(3.dp))
-                    .background(TvFocusBorderColor)
+                    .background(if (TvIsDarkTheme) TvFocusBorderColor else Color(0xFF38BDF8))
             )
         }
         TvSingleLineText(

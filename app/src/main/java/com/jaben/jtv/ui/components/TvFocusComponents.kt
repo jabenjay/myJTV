@@ -297,21 +297,44 @@ fun TvActionButton(
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
     focusRequester: FocusRequester? = null,
     marqueeWhenFocused: Boolean = false,
+    onDarkOverlay: Boolean = false,
     onFocused: (() -> Unit)? = null
 ) {
-    val baseBg = when {
-        !enabled -> TvSurfaceDark.copy(alpha = 0.45f)
-        accent -> TvAccentDeep
-        selected -> TvSurfaceSelected.copy(alpha = if (TvIsDarkTheme) 0.25f else 0.18f)
-        TvIsLiquidGlass && !TvIsDarkTheme -> Color(0xFFE2E8F0).copy(alpha = 0.55f)
-        else -> TvSurfaceDark
+    val baseBg = if (onDarkOverlay) {
+        when {
+            !enabled -> Color.White.copy(alpha = 0.08f)
+            accent -> Color(0xFF0284C7)
+            selected -> Color(0xFF38BDF8).copy(alpha = 0.28f)
+            else -> Color.White.copy(alpha = 0.14f)
+        }
+    } else {
+        when {
+            !enabled -> TvSurfaceDark.copy(alpha = 0.45f)
+            accent -> TvAccentDeep
+            selected -> TvSurfaceSelected.copy(alpha = if (TvIsDarkTheme) 0.25f else 0.18f)
+            TvIsLiquidGlass && !TvIsDarkTheme -> Color(0xFFE2E8F0).copy(alpha = 0.55f)
+            else -> TvSurfaceDark
+        }
     }
-    val focusBg = if (accent) TvSurfaceSelected.copy(alpha = if (TvIsDarkTheme) 0.62f else 0.84f) else TvSurfaceElevated
-    val fgColor = when {
-        !enabled -> TvTextPrimary.copy(alpha = 0.35f)
-        accent -> Color.White
-        selected -> if (TvIsDarkTheme) TvFocusBorderColor else TvAccentDeep
-        else -> TvTextPrimary.copy(alpha = 0.90f)
+    val focusBg = if (onDarkOverlay) {
+        if (accent) Color(0xFF0EA5E9) else Color(0xFF1E293B)
+    } else {
+        if (accent) TvSurfaceSelected.copy(alpha = if (TvIsDarkTheme) 0.62f else 0.84f) else TvSurfaceElevated
+    }
+    val fgColor = if (onDarkOverlay) {
+        when {
+            !enabled -> Color.White.copy(alpha = 0.38f)
+            accent -> Color.White
+            selected -> Color(0xFF7DD3FC)
+            else -> Color.White.copy(alpha = 0.94f)
+        }
+    } else {
+        when {
+            !enabled -> TvTextPrimary.copy(alpha = 0.35f)
+            accent -> Color.White
+            selected -> if (TvIsDarkTheme) TvFocusBorderColor else TvAccentDeep
+            else -> TvTextPrimary.copy(alpha = 0.90f)
+        }
     }
 
     TvFocusCard(
@@ -324,6 +347,7 @@ fun TvActionButton(
         containerColor = baseBg,
         focusedContainerColor = focusBg,
         selectedContainerColor = baseBg,
+        focusedBorderColor = if (onDarkOverlay) Color(0xFF38BDF8) else TvFocusBorderColor,
         focusRequester = focusRequester,
         onFocused = onFocused
     ) { isFocused ->
@@ -340,14 +364,14 @@ fun TvActionButton(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = if (isFocused && !accent) TvFocusBorderColor else fgColor,
+                    tint = if (isFocused && !accent) (if (onDarkOverlay) Color(0xFF7DD3FC) else TvFocusBorderColor) else fgColor,
                     modifier = Modifier.size(if (compactIcon) 15.dp else 18.dp)
                 )
                 Spacer(Modifier.width(if (compactIcon) 4.dp else 6.dp))
             }
             Text(
                 text = text,
-                color = if (isFocused) (if (accent || TvIsDarkTheme) Color.White else TvTextPrimary) else fgColor,
+                color = if (isFocused) (if (onDarkOverlay || accent || TvIsDarkTheme) Color.White else TvTextPrimary) else fgColor,
                 fontSize = activeFontSize,
                 fontWeight = if (isFocused || selected || accent) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
