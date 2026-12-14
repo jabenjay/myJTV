@@ -15,6 +15,7 @@ import com.jaben.jtv.ui.components.TvBgColor
 import com.jaben.jtv.ui.components.TvTextPrimary
 import com.jaben.jtv.ui.components.TvTextSecondary
 import com.jaben.jtv.ui.components.TvFocusBorderColor
+import com.jaben.jtv.ui.components.TvIsDarkTheme
 import com.jaben.jtv.ui.components.TvFocusCard
 import com.jaben.jtv.ui.components.TvSingleLineText
 import com.jaben.jtv.ui.components.TvSurfaceDark

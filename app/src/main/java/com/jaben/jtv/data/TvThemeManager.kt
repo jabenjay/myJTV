@@ -323,7 +323,7 @@ object TvThemeManager {
     }
 
     private fun parseLocalIsoMinutes(iso: String): Int? {
-        val m = Regex("T(\d{2}):(\d{2})").find(iso) ?: return null
+        val m = Regex("""T(\d{2}):(\d{2})""").find(iso) ?: return null
         val h = m.groupValues[1].toIntOrNull() ?: return null
         val min = m.groupValues[2].toIntOrNull() ?: return null
         if (h !in 0..23 || min !in 0..59) return null
@@ -332,7 +332,7 @@ object TvThemeManager {
 
     private fun parseUtcIsoToLocalMinutes(iso: String): Int? {
         val normalized = iso.trim().replace("Z", "+0000")
-            .replace(Regex("([+-]\d{2}):(\d{2})$"), "$1$2")
+            .replace(Regex("""([+-]\d{2}):(\d{2})$"""), "$1$2")
         val date = runCatching {
             val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US)
             sdf.timeZone = TimeZone.getTimeZone("UTC")
