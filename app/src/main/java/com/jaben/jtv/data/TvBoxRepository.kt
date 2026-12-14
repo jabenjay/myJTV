@@ -147,24 +147,54 @@ class TvBoxRepository(context: Context) {
         private const val KEY_ACTIVE_REPO_URL = "tvbox_active_repo_url"
         private const val KEY_SEARCH_HISTORY = "tvbox_search_history"
         private const val KEY_BLOCK_ADULT_CONTENT = "tvbox_block_adult_content"
-        private val ADULT_SITE_SUBSTRING_KEYWORDS = listOf(
+        private const val KEY_ADULT_FILTER_V2 = "tvbox_adult_filter_v2"
+        // 站点与影片内容通用的强成人特征词（避免误杀正常电影名）
+        private val ADULT_COMMON_KEYWORDS = listOf(
             "18+", "18禁", "18岁", "🔞",
-            "成人", "色情", "情色", "伦理", "福利", "午夜", "深夜",
-            "里番", "禁漫", "涩漫", "涩图", "瑟瑟", "色色", "色播", "色花堂", "色中色",
-            "撸管", "撸啊撸", "老司机", "黄片", "黄色", "小黄书", "三级片", "限制级",
-            "无码", "有码", "国产自拍", "日韩无码", "欧美色情", "偷拍", "性爱", "约炮",
-            "肉番", "h漫", "h动漫", "本子", "大尺度", "羞羞", "污污",
+            "成人", "色情", "情色", "伦理", "理论片", "福利", "三级片", "三级", "限制级",
+            "里番", "肉番", "禁漫", "涩漫", "涩图", "瑟瑟", "色色", "色播", "色花堂", "色中色",
+            "撸管", "撸啊撸", "老司机", "黄片", "黄色", "小黄书",
+            "无码", "有码", "国产自拍", "日韩无码", "欧美色情", "偷拍", "性爱", "约炮", "约啪",
+            "探花", "泄密", "网曝", "门事件", "绿帽", "换妻",
+            "h漫", "h动漫", "大尺度", "午夜剧场", "深夜福利",
             "麻豆", "蜜桃传媒", "精东影业", "天美传媒", "果冻传媒", "星空传媒",
-            "大象传媒", "爱豆传媒", "皇家华人", "糖心", "玩偶姐姐", "兔子先生",
-            "杏吧", "红杏", "春色", "草榴", "海角社区", "第一会所", "四虎",
-            "91视频", "91porn", "91制片", "抖阴", "暗网", "黑料", "吃瓜",
-            "丝瓜视频", "香蕉视频", "黄瓜视频", "辣椒视频", "秋葵视频", "榴莲视频",
-            "写真", "秀人", "尤果", "森萝", "嫩模", "女优", "巨乳", "人妻", "少妇",
-            "乱伦", "熟女", "潮吹", "内射", "口交", "自慰", "调教", "情趣",
-            "丝袜诱惑", "美腿丝袜", "制服诱惑", "av解说", "av在线", "草逼", "操逼", "做爱", "夜色", "adulcatcr", "avbox"
+            "大象传媒", "爱豆传媒", "皇家华人", "乌鸦传媒", "国产传媒", "糖心", "玩偶姐姐", "兔子先生",
+            "杏吧", "草榴", "海角社区", "第一会所", "四虎",
+            "91视频", "91porn", "91制片", "91麻豆", "91cm", "抖阴", "暗网", "黑料", "51吃瓜", "51吸瓜", "吸瓜",
+            "性巴克", "黄仓库", "大香蕉", "狼友", "丝瓜视频", "香蕉视频", "黄瓜视频", "辣椒视频", "秋葵视频", "榴莲视频",
+            "写真", "秀人", "尤果", "森萝", "女优", "巨乳", "爆乳", "波霸", "人妻", "少妇",
+            "乱伦", "熟女", "潮吹", "内射", "口交", "颜射", "足交", "乳交", "自慰", "调教", "情趣",
+            "丝袜诱惑", "美腿丝袜", "制服诱惑", "黑丝诱惑", "av解说", "av在线", "国产av", "日本av", "日韩av", "欧美av",
+            "草逼", "操逼", "做爱", "爆操", "抽插", "嫩逼", "骚逼", "肉棒", "鸡巴", "白虎", "美鲍", "丝足",
+            "淫水", "淫荡", "淫娃", "欲女", "艳母", "春宫", "番号", "中文字幕无码", "步兵无码",
+            "adulcatcr", "avbox", "lubin776",
+            "森林资源", "乐播资源", "玉兔资源", "奥斯卡资源", "老鸭资源", "滴滴资源", "鲨鱼资源",
+            "奶香香", "香奶儿", "黄瓜资源", "色猫", "色南国", "色窝", "辣椒资源", "花魁",
+            "百万资源", "大地资源", "美少女资源", "淫水机", "鸡坤", "探探资源", "酷伦理",
+            "优优资源", "白嫖资源", "小湿妹", "小鸡资源", "155资源", "jkun"
+        )
+        // 仅用于站点名/订阅名/URL/分类名的额外特征词（防止误杀正常影视片名如《挪威的森林》）
+        private val ADULT_SITE_EXTRA_KEYWORDS = listOf(
+            "午夜", "深夜", "羞羞", "污污", "夜色", "红杏", "春色", "嫩模", "本子", "吃瓜",
+            "乐播", "玉兔", "老鸭", "滴滴", "鲨鱼", "大奶", "鲍鱼", "蝌蚪", "小黄鸭",
+            "撸先生", "撸射", "夜猫", "夜来香", "水蜜桃", "淫",
+            "senlin", "lebo", "yutu", "aosika", "laoya", "didizy", "shayu", "naixiang",
+            "dadizy", "huakui", "fanhao", "155zy", "semao", "huangcang", "xxzy", "avzy",
+            "sezy", "ckzy", "bwzy", "siwazy", "xsmzy", "ttzy", "lajiaozy", "xiangjiaozy",
+            "91md", "91jp", "py_91", "tangxin", "madou", "caoliu", "sehuatang", "51cg", "heiliao",
+            "fuli", "lunli", "sebo"
+        )
+        private val ADULT_CATEGORY_KEYWORDS = listOf(
+            "伦理", "理论", "福利", "三级", "情色", "色情", "成人", "写真", "午夜", "深夜",
+            "无码", "有码", "自拍", "偷拍", "传媒", "麻豆", "里番", "禁片", "限制级",
+            "热舞", "秀人", "女优", "中文字幕", "18+", "18禁", "av", "jav"
         )
         private val ADULT_SITE_WORD_REGEX = Regex(
-            """(?i)(?:^|[^a-z0-9])(av|jav|porn|pornhub|xvideos|xnxx|xhamster|redtube|youporn|xxx|nsfw|hentai|erotic|ecchi|r18|r-18|nc-17|18x|adult|sex|sexy|nude|nudity|milf|bdsm|fetish|onlyfans|camgirl|stripchat|chaturbate|missav|jable|avgle|madou|91tv|91av|se8|caoliu|t66y|sis001|porntube|spankbang|eporner|hqporner|brazzers|bangbros|naughty|playboy|penthouse)(?:[^a-z0-9]|$)"""
+            """(?i)(?:^|[^a-z0-9])(av|jav|porn|pornhub|xvideos|xnxx|xhamster|redtube|youporn|xxx|nsfw|hentai|erotic|ecchi|r18|r-18|nc-17|18x|adult|sex|sexy|nude|nudity|milf|bdsm|fetish|onlyfans|camgirl|stripchat|chaturbate|missav|jable|avgle|madou|91tv|91av|se8|caoliu|t66y|sis001|porntube|spankbang|eporner|hqporner|brazzers|bangbros|naughty|playboy|penthouse|lubin776)(?:[^a-z0-9]|$)"""
+        )
+        // 常见日系/国产 AV 番号正则（如 SSIS-123 / IPX-456 / FC2-PPV-123456 / MD-0123 / 91CM-123）
+        private val ADULT_VOD_CODE_REGEX = Regex(
+            """(?i)(?:^|[^a-z0-9])(fc2[- ]?ppv[- ]?\d{5,7}|91cm[- ]?\d{2,4}|md[- ]?\d{4}|tmw[- ]?\d{3,4}|mky[- ][a-z]{2}[- ]?\d{3}|(?:ssis|ssni|sone|ipx|ipzz|mide|midv|mida|abp|abw|pred|start|stars|jul|juq|jux|roe|adn|atid|shkd|miaa|miab|pppd|pppe|ebod|ebwh|dass|cawd|hmn|venx|venu|nsfs|gvh|meyd|cjod|dasd|fsdss|sdde|sdmu|sdnm|snis|soe|blk|cead|dandy|dvaj|fpre|gdhh|hnd|hnds|jufe|kawd|kire|kmhrs|mifd|mird|mkmp|mmnd|mvsd|mxgs|nacr|ngod|nhdtb|nkkd|nsps|ofje|onez|oyc|pgd|ppsd|rctd|rki|saba|scop|sdab|shn|sora|sqte|svdvd|t28|tek|ure|urkk|vec|vrtm|wanz|waaa|ymdd|zmen)-\d{2,5})(?:[^a-z0-9]|$)"""
         )
         const val BUILTIN_CMS_DIRECT_ID = "builtin_cms_direct"
 
@@ -640,8 +670,37 @@ class TvBoxRepository(context: Context) {
     fun isAdultText(text: String): Boolean {
         if (text.isBlank()) return false
         val lower = text.lowercase()
-        if (ADULT_SITE_SUBSTRING_KEYWORDS.any { lower.contains(it) }) return true
+        if (ADULT_COMMON_KEYWORDS.any { lower.contains(it) }) return true
+        if (ADULT_SITE_EXTRA_KEYWORDS.any { lower.contains(it) }) return true
         return ADULT_SITE_WORD_REGEX.containsMatchIn(lower)
+    }
+
+    fun isAdultContentText(text: String): Boolean {
+        if (text.isBlank()) return false
+        val lower = text.lowercase()
+        if (ADULT_COMMON_KEYWORDS.any { lower.contains(it) }) return true
+        if (ADULT_SITE_WORD_REGEX.containsMatchIn(lower)) return true
+        return ADULT_VOD_CODE_REGEX.containsMatchIn(lower)
+    }
+
+    fun isAdultCategoryName(typeName: String): Boolean {
+        if (typeName.isBlank()) return false
+        val lower = typeName.lowercase()
+        if (ADULT_CATEGORY_KEYWORDS.any { lower.contains(it) }) return true
+        return isAdultContentText(lower)
+    }
+
+    fun isAdultVodItem(item: VodItem): Boolean {
+        if (isAdultCategoryName(item.typeName)) return true
+        if (isAdultText("${item.siteKey} ${item.siteName} ${item.siteApi}")) return true
+        val contentText = buildString {
+            append(item.vodName).append(' ')
+            append(item.vodRemarks).append(' ')
+            if (item.vodContent.isNotBlank()) {
+                append(if (item.vodContent.length > 300) item.vodContent.substring(0, 300) else item.vodContent)
+            }
+        }
+        return isAdultContentText(contentText)
     }
 
     fun isAdultSite(site: TvBoxSite): Boolean {
@@ -670,6 +729,7 @@ class TvBoxRepository(context: Context) {
     fun hasUncommentedAdultSitesInMergedConfig(): Boolean {
         if (!getBlockAdultContent()) return false
         if (!mergedSitesFile.exists()) return false
+        if (!prefs.getBoolean(KEY_ADULT_FILTER_V2, false)) return true
         val raw = runCatching { mergedSitesFile.readText(Charsets.UTF_8) }.getOrNull() ?: return false
         val loaded = runCatching {
             val type = object : TypeToken<List<TvBoxSite>>() {}.type
@@ -703,6 +763,7 @@ class TvBoxRepository(context: Context) {
         val activeSites: List<TvBoxSite>
         val adultToComment: List<TvBoxSite>
         if (blockAdult) {
+            prefs.edit().putBoolean(KEY_ADULT_FILTER_V2, true).apply()
             val (adultFromSites, cleanSites) = sites.partition { isAdultSite(it) }
             activeSites = cleanSites
             val seenAdult = LinkedHashMap<String, TvBoxSite>()
@@ -1504,10 +1565,16 @@ class TvBoxRepository(context: Context) {
             if (site.isAnySupported && (site.isXbpqOrXyq || site.isPythonSpider || site.isJsSpider || getEnableJarSpider())) {
                 val jarUrl = if (getEnableJarSpider()) site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() } else ""
                 val res = spiderManager.homeContent(site, jarUrl)
-                if (res != null) return res
+                if (res != null) {
+                    if (!getBlockAdultContent()) return res
+                    val safeCats = res.first.filterNot { isAdultCategoryName(it.typeName) }
+                    val safeItems = res.second.filterNot { isAdultVodItem(it) }
+                    return safeCats to safeItems
+                }
             }
             throw IllegalStateException("站点「${site.name}」插件加载失败或暂不支持当前规则 (type=${site.type})")
         }
+        val blockAdult = getBlockAdultContent()
         val cMs = if (fastTimeout) 3_000 else 8_000
         val rMs = if (fastTimeout) 4_000 else 12_000
         val base = site.effectiveApi.trim()
@@ -1515,29 +1582,34 @@ class TvBoxRepository(context: Context) {
         val detailUrl = appendQuery(base, "ac=detail&pg=1")
 
         val listRaw = runCatching { httpGetText(listUrl, cMs, rMs) }.getOrNull().orEmpty()
-        val categories = parseCategories(listRaw)
+        val rawCategories = parseCategories(listRaw)
+        val categories = if (blockAdult) rawCategories.filterNot { isAdultCategoryName(it.typeName) } else rawCategories
         val listItems = parseVodList(listRaw, site)
 
         val detailRaw = runCatching { httpGetText(detailUrl, cMs, rMs) }.getOrNull().orEmpty()
-        val items = parseVodList(detailRaw, site).ifEmpty { listItems }
+        val rawItems = parseVodList(detailRaw, site).ifEmpty { listItems }
+        val items = if (blockAdult) rawItems.filterNot { isAdultVodItem(it) } else rawItems
         return categories to items
     }
 
     suspend fun fetchCategoryPage(site: TvBoxSite, typeId: String, page: Int): List<VodItem> {
+        val blockAdult = getBlockAdultContent()
+        if (blockAdult && isAdultSite(site)) return emptyList()
         if (!site.isHttpDirectSupported) {
             if (site.isAnySupported && (site.isXbpqOrXyq || site.isPythonSpider || site.isJsSpider || getEnableJarSpider())) {
                 val jarUrl = if (getEnableJarSpider()) site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() } else ""
-                return spiderManager.categoryContent(site, jarUrl, typeId, page).orEmpty()
+                val rawItems = spiderManager.categoryContent(site, jarUrl, typeId, page).orEmpty()
+                return if (blockAdult) rawItems.filterNot { isAdultVodItem(it) } else rawItems
             }
             return emptyList()
         }
         val q = if (typeId.isBlank()) "ac=detail&pg=$page" else "ac=detail&t=${URLEncoder.encode(typeId, "UTF-8")}&pg=$page"
         val raw = runCatching { httpGetText(appendQuery(site.effectiveApi, q)) }.getOrNull().orEmpty()
-        val items = parseVodList(raw, site)
+        val items = parseVodList(raw, site).let { if (blockAdult) it.filterNot { v -> isAdultVodItem(v) } else it }
         if (items.isNotEmpty()) return items
         val fallbackQ = if (typeId.isBlank()) "ac=videolist&pg=$page" else "ac=videolist&t=${URLEncoder.encode(typeId, "UTF-8")}&pg=$page"
         val fallbackRaw = runCatching { httpGetText(appendQuery(site.effectiveApi, fallbackQ)) }.getOrNull().orEmpty()
-        return parseVodList(fallbackRaw, site)
+        return parseVodList(fallbackRaw, site).let { if (blockAdult) it.filterNot { v -> isAdultVodItem(v) } else it }
     }
 
 
@@ -1783,6 +1855,7 @@ class TvBoxRepository(context: Context) {
                     if (part.isNotEmpty()) {
                         var addedHigh = false
                         for (item in part) {
+                            if (blockAdult && isAdultVodItem(item)) continue
                             val k = "${item.siteKey}_${item.vodId}"
                             if (!seenKeys.add(k)) continue
                             if (highRelevanceTier(item) > 0) {
@@ -1861,7 +1934,8 @@ class TvBoxRepository(context: Context) {
     }
 
     suspend fun searchSite(site: TvBoxSite, keyword: String, page: Int = 1): List<VodItem> {
-        if (getBlockAdultContent() && isAdultSite(site)) return emptyList()
+        val blockAdult = getBlockAdultContent()
+        if (blockAdult && isAdultSite(site)) return emptyList()
         if (!site.isAnySupported || !site.searchable) return emptyList()
         val startMs = System.currentTimeMillis()
         if (!site.isHttpDirectSupported) {
@@ -1869,7 +1943,8 @@ class TvBoxRepository(context: Context) {
             val jarUrl = if (getEnableJarSpider()) site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() } else ""
             val res = runCatching { spiderManager.searchContent(site, jarUrl, keyword.trim()) }
             val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
-            val items = res.getOrDefault(emptyList())
+            val rawItems = res.getOrDefault(emptyList())
+            val items = if (blockAdult) rawItems.filterNot { isAdultVodItem(it) } else rawItems
             if (items.isNotEmpty()) {
                 appendSearchLog("[OK-JAR] ${site.name} -> ${items.size}条 (${ms}ms)")
             }
@@ -1886,7 +1961,8 @@ class TvBoxRepository(context: Context) {
                 appendSearchLog("[ERR] ${site.name} (AppYsV2): ${res.exceptionOrNull()?.javaClass?.simpleName}: ${res.exceptionOrNull()?.message}")
                 return emptyList()
             }
-            val parsed = parseVodList(res.getOrNull().orEmpty(), site).map { it.copy(latencyMs = ms) }
+            val rawParsed = parseVodList(res.getOrNull().orEmpty(), site)
+            val parsed = (if (blockAdult) rawParsed.filterNot { isAdultVodItem(it) } else rawParsed).map { it.copy(latencyMs = ms) }
             appendSearchLog("[${if (parsed.isEmpty()) "0" else "OK"}] ${site.name} (AppYsV2) -> ${parsed.size}条 (${ms}ms)")
             return parsed
         }
@@ -1901,7 +1977,8 @@ class TvBoxRepository(context: Context) {
             return emptyList()
         }
         val raw = firstRes.getOrNull().orEmpty()
-        val items = parseVodList(raw, site)
+        val rawItems = parseVodList(raw, site)
+        val items = if (blockAdult) rawItems.filterNot { isAdultVodItem(it) } else rawItems
         if (items.isNotEmpty()) {
             val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
             appendSearchLog("[OK] ${site.name} -> ${items.size}条 (${ms}ms)")
@@ -1917,7 +1994,8 @@ class TvBoxRepository(context: Context) {
             httpGetText(appendQuery(site.effectiveApi, "ac=videolist&wd=$wd&pg=$page"), 1_800, 2_400, allowSchemeFallback = false)
         }
         val vlRaw = vlRes.getOrNull().orEmpty()
-        val vlItems = parseVodList(vlRaw, site)
+        val rawVlItems = parseVodList(vlRaw, site)
+        val vlItems = if (blockAdult) rawVlItems.filterNot { isAdultVodItem(it) } else rawVlItems
         val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
         if (vlItems.isNotEmpty()) {
             appendSearchLog("[OK-VL] ${site.name} -> ${vlItems.size}条 (${ms}ms)")

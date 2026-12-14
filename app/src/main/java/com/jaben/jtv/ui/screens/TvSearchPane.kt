@@ -559,6 +559,9 @@ fun TvSearchPane(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            if (rowItems.size == 1) {
+                                Spacer(Modifier.weight(1f))
+                            }
                             rowItems.forEachIndexed { colIdx, (digit, letters) ->
                                 val req = if (rowIdx == 0 && colIdx == 0) firstKeyFocusRequester else remember(digit) { FocusRequester() }
                                 TvFocusCard(
@@ -605,7 +608,9 @@ fun TvSearchPane(
                                     }
                                 }
                             }
-                            if (rowItems.size < 3) {
+                            if (rowItems.size == 1) {
+                                Spacer(Modifier.weight(1f))
+                            } else if (rowItems.size < 3) {
                                 repeat(3 - rowItems.size) {
                                     Spacer(Modifier.weight(1f))
                                 }
@@ -687,22 +692,39 @@ fun TvSearchPane(
                         FlowRow(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 4.dp, end = 112.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                .padding(end = 112.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             searchHistory.take(16).forEachIndexed { hIdx, h ->
-                                val displayLabel = if (h.length > 6) h.take(5) + "..." else h
-                                TvActionButton(
-                                    text = displayLabel,
-                                    fontSize = 16.sp,
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                    focusRequester = if (hIdx == 0) firstHistoryFocusRequester else null,
+                                TvFocusCard(
                                     onClick = {
                                         onSearchQueryChange(h)
                                         onTriggerSearch(h)
+                                    },
+                                    focusRequester = if (hIdx == 0) firstHistoryFocusRequester else null,
+                                    shape = RoundedCornerShape(10.dp)
+                                ) { _ ->
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        Text(
+                                            text = h,
+                                            color = TvTextPrimary,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Clip,
+                                            modifier = Modifier.basicMarquee(
+                                                iterations = Int.MAX_VALUE,
+                                                initialDelayMillis = 800,
+                                                velocity = 42.dp
+                                            )
+                                        )
                                     }
-                                )
+                                }
                             }
                         }
                     }
