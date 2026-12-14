@@ -1639,6 +1639,14 @@ fun TvBoxScreen(
     }
 
 
+    fun sortSourceCandidatesBySpeed(items: List<VodItem>): List<VodItem> {
+        return items.sortedWith(
+            compareByDescending<VodItem> { if (it.speedKbps > 0.0) it.speedKbps else -1.0 }
+                .thenByDescending { if (repo.isCloudDriveHint("${it.siteName} ${it.siteKey}")) 1 else 0 }
+                .thenBy { if (it.latencyMs > 0) it.latencyMs else Int.MAX_VALUE }
+        )
+    }
+
     fun playEpisode(detail: VodDetail, lineIdx: Int, epIdx: Int, seekMs: Long = 0L, isAutoFailover: Boolean = false) {
         // 进入大码率/大体积播放前适当收缩海报位图缓存，为 20GB+ 影片索引表与解码缓冲腾出堆内存，降低 OOM 闪退概率
         runCatching {
@@ -1989,7 +1997,7 @@ fun TvBoxScreen(
         triedSubIds.clear()
         sharedExoPlayer.pause()
         sharedExoPlayer.clearMediaItems()
-        val savedPos = repo.findSavedEpisodePosition(fakeVod.vodId, folderTitle, safeIdx)
+        val savedPos = repo.findSavedEpisodePosition(folderTitle, localEps.getOrNull(safeIdx)?.name.orEmpty(), safeIdx)
         playEpisode(initialDetail, 0, safeIdx, savedPos)
         if (danmakuComments.isEmpty()) {
             val localDm = danmakuMgr.loadLocalDanmaku(clicked.fileName)
@@ -2061,8 +2069,23 @@ fun TvBoxScreen(
                 isLoadingDetail = false
                 if (detailRes.isSuccess) {
                     val d = detailRes.getOrThrow()
+                    val safeLine = d.playLines.indexOfFirst { it.episodes.isNotEmpty() }.coerceAtLeast(0)
+                    val eps = d.playLines.getOrNull(safeLine)?.episodes.orEmpty()
+                    val savedSeries = repo.findLastSeriesProgress(d.item.vodName)
+                        ?: repo.findLastSeriesProgress(item.vodName)
+                    val targetEp = if (savedSeries != null && eps.isNotEmpty()) {
+                        val savedKey = repo.normalizeEpisodeKeyForProgress(savedSeries.episodeName)
+                        val byKey = if (savedKey.isNotBlank()) eps.indexOfFirst { repo.normalizeEpisodeKeyForProgress(it.name) == savedKey } else -1
+                        val byName = if (byKey < 0 && savedSeries.episodeName.isNotBlank()) eps.indexOfFirst { it.name.trim().equals(savedSeries.episodeName.trim(), ignoreCase = true) } else -1
+                        when {
+                            byKey >= 0 -> byKey
+                            byName >= 0 -> byName
+                            else -> savedSeries.episodeIndex.coerceIn(0, eps.lastIndex)
+                        }
+                    } else 0
+                    val targetPos = if (savedSeries != null) savedSeries.positionMs else 0L
                     selectedDetail = d
-                    playEpisode(d, 0, 0, 0L)
+                    playEpisode(d, safeLine, targetEp, targetPos)
                 } else {
                     Toast.makeText(context, detailRes.exceptionOrNull()?.message ?: "获取详情失败", Toast.LENGTH_SHORT).show()
                 }
@@ -2164,8 +2187,28 @@ fun TvBoxScreen(
                     } else {
                         detail.playLines.indexOfFirst { it.episodes.isNotEmpty() }.coerceAtLeast(0)
                     }
+                    val eps = detail.playLines.getOrNull(safeLine)?.episodes.orEmpty()
+                    val (effectiveEp, effectivePos) = if (resumeEp == 0 && resumePosMs <= 0L && eps.isNotEmpty()) {
+                        val savedSeries = repo.findLastSeriesProgress(detail.item.vodName)
+                            ?: repo.findLastSeriesProgress(item.vodName)
+                        if (savedSeries != null) {
+                            val savedKey = repo.normalizeEpisodeKeyForProgress(savedSeries.episodeName)
+                            val byKey = if (savedKey.isNotBlank()) eps.indexOfFirst { repo.normalizeEpisodeKeyForProgress(it.name) == savedKey } else -1
+                            val byName = if (byKey < 0 && savedSeries.episodeName.isNotBlank()) eps.indexOfFirst { it.name.trim().equals(savedSeries.episodeName.trim(), ignoreCase = true) } else -1
+                            val matchedEp = when {
+                                byKey >= 0 -> byKey
+                                byName >= 0 -> byName
+                                else -> savedSeries.episodeIndex.coerceIn(0, eps.lastIndex)
+                            }
+                            matchedEp to savedSeries.positionMs
+                        } else {
+                            resumeEp to resumePosMs
+                        }
+                    } else {
+                        resumeEp to resumePosMs
+                    }
                     selectedDetail = detail
-                    playEpisode(detail, safeLine, resumeEp, resumePosMs)
+                    playEpisode(detail, safeLine, effectiveEp, effectivePos)
                 } else if (isConfigOrCloudItem) {
                     val isClearAction = itemHint.contains("清除") || itemHint.contains("清理") ||
                         ((itemHint.contains("cookie") || itemHint.contains("token")) && (itemHint.contains("清") || itemHint.contains("删") || itemHint.contains("重置")))
@@ -2323,14 +2366,6 @@ fun TvBoxScreen(
                 WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
             }
         }
-    }
-
-    fun sortSourceCandidatesBySpeed(items: List<VodItem>): List<VodItem> {
-        return items.sortedWith(
-            compareByDescending<VodItem> { if (it.speedKbps > 0.0) it.speedKbps else -1.0 }
-                .thenByDescending { if (repo.isCloudDriveHint("${it.siteName} ${it.siteKey}")) 1 else 0 }
-                .thenBy { if (it.latencyMs > 0) it.latencyMs else Int.MAX_VALUE }
-        )
     }
 
     suspend fun probeDownloadableMediaUrl(url: String): Boolean = withContext(Dispatchers.IO) {

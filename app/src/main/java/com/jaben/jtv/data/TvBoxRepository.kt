@@ -2908,17 +2908,37 @@ class TvBoxRepository(context: Context) {
 
     // ==================== 观看历史 ====================
 
-    private fun normalizeVodTitleForProgress(raw: String): String {
-        return raw.trim()
-            .replace(Regex("\\s*[（(\\[【][^）)\\]】]{1,20}[）)\\]】]\\s*$"), "")
-            .replace(Regex("\\s+"), "")
-            .lowercase()
+    data class SeriesLastProgress(
+        val episodeIndex: Int,
+        val episodeName: String,
+        val positionMs: Long,
+        val updatedAtMs: Long
+    )
+
+    fun normalizeVodTitleForProgress(raw: String): String {
+        var t = raw.trim()
+        // 去掉片名前后各类清晰度/语种/年份括号标签，如 【4K】、(国语)、[HD]
+        t = t.replace(Regex("""[（(\[【][^）)\]】]{1,24}[）)\]】]"""), " ")
+        // 去掉末尾常见清晰度/版本后缀
+        t = t.replace(Regex("""(?i)[\s._-]*(?:4k|2160p|1080p|720p|hd|bd|tc|ts|国语|粤语|中字|双语|未删减|完整版|全集|完结)$"""), "")
+        // 去掉空格与标点符号，保证不同站点同片名（如《庆余年：第二季》与《庆余年 第二季》）一致
+        t = t.replace(Regex("""[\s·:：\-—_~!！?？,，.。"`、/\\|]+"""), "")
+        return t.lowercase(Locale.ROOT)
+    }
+
+    fun normalizeEpisodeKeyForProgress(episodeName: String): String {
+        val clean = episodeName.trim().lowercase(Locale.ROOT)
+        if (clean.isBlank()) return ""
+        val num = Regex("""\d+""").find(clean)?.value?.toIntOrNull()
+        return if (num != null) "ep_$num" else clean
     }
 
     fun saveEpisodeProgress(vodName: String, episodeName: String, episodeIndex: Int, positionMs: Long) {
         val normTitle = normalizeVodTitleForProgress(vodName)
         if (normTitle.isBlank() || positionMs < 3000L) return
-        val cleanEp = episodeName.trim().lowercase()
+        val cleanEp = episodeName.trim().lowercase(Locale.ROOT)
+        val normEpKey = normalizeEpisodeKeyForProgress(episodeName)
+        val now = System.currentTimeMillis()
         runCatching {
             val raw = prefs.getString("tvbox_episode_progress_map", null)
             val obj = if (!raw.isNullOrBlank()) JSONObject(raw) else JSONObject()
@@ -2926,29 +2946,82 @@ class TvBoxRepository(context: Context) {
             if (cleanEp.isNotBlank()) {
                 obj.put("$normTitle::name::$cleanEp", positionMs)
             }
-            while (obj.length() > 400) {
+            if (normEpKey.isNotBlank()) {
+                obj.put("$normTitle::ep::$normEpKey", positionMs)
+            }
+            while (obj.length() > 1200) {
                 val firstKey = obj.keys().next()
                 obj.remove(firstKey)
             }
-            prefs.edit().putString("tvbox_episode_progress_map", obj.toString()).apply()
+            val rawLast = prefs.getString("tvbox_series_last_progress_map", null)
+            val lastObj = if (!rawLast.isNullOrBlank()) JSONObject(rawLast) else JSONObject()
+            lastObj.put(normTitle, JSONObject().apply {
+                put("episodeIndex", episodeIndex)
+                put("episodeName", episodeName.trim())
+                put("positionMs", positionMs)
+                put("updatedAtMs", now)
+            })
+            while (lastObj.length() > 300) {
+                val firstKey = lastObj.keys().next()
+                lastObj.remove(firstKey)
+            }
+            prefs.edit()
+                .putString("tvbox_episode_progress_map", obj.toString())
+                .putString("tvbox_series_last_progress_map", lastObj.toString())
+                .apply()
+        }
+    }
+
+    fun findLastSeriesProgress(vodName: String): SeriesLastProgress? {
+        val normTitle = normalizeVodTitleForProgress(vodName)
+        if (normTitle.isBlank()) return null
+        val fromMap = runCatching {
+            val rawLast = prefs.getString("tvbox_series_last_progress_map", null) ?: return@runCatching null
+            val o = JSONObject(rawLast).optJSONObject(normTitle) ?: return@runCatching null
+            val pos = o.optLong("positionMs", 0L)
+            val epIdx = o.optInt("episodeIndex", 0)
+            val epName = o.optString("episodeName", "")
+            val updatedAt = o.optLong("updatedAtMs", 0L)
+            if (pos > 3000L || epIdx > 0 || epName.isNotBlank()) {
+                SeriesLastProgress(epIdx, epName, pos, updatedAt)
+            } else null
+        }.getOrNull()
+        val fromHistory = getWatchHistory()
+            .firstOrNull { h ->
+                normalizeVodTitleForProgress(h.vodName) == normTitle &&
+                    (h.positionMs > 3000L || h.episodeIndex > 0 || h.episodeName.isNotBlank())
+            }
+            ?.let { h ->
+                SeriesLastProgress(h.episodeIndex, h.episodeName, h.positionMs, h.updatedAtMs)
+            }
+        return when {
+            fromMap != null && fromHistory != null ->
+                if (fromHistory.updatedAtMs >= fromMap.updatedAtMs) fromHistory else fromMap
+            else -> fromMap ?: fromHistory
         }
     }
 
     fun findSavedEpisodePosition(vodName: String, episodeName: String, episodeIndex: Int): Long {
         val normTitle = normalizeVodTitleForProgress(vodName)
         if (normTitle.isBlank()) return 0L
-        val cleanEp = episodeName.trim().lowercase()
+        val cleanEp = episodeName.trim().lowercase(Locale.ROOT)
+        val normEpKey = normalizeEpisodeKeyForProgress(episodeName)
         val fromMap = runCatching {
             val raw = prefs.getString("tvbox_episode_progress_map", null) ?: return@runCatching 0L
             val obj = JSONObject(raw)
             val byName = if (cleanEp.isNotBlank()) obj.optLong("$normTitle::name::$cleanEp", 0L) else 0L
-            if (byName > 3000L) byName else obj.optLong("$normTitle::idx::$episodeIndex", 0L)
+            if (byName > 3000L) return@runCatching byName
+            val byEpKey = if (normEpKey.isNotBlank()) obj.optLong("$normTitle::ep::$normEpKey", 0L) else 0L
+            if (byEpKey > 3000L) return@runCatching byEpKey
+            obj.optLong("$normTitle::idx::$episodeIndex", 0L)
         }.getOrDefault(0L)
         if (fromMap > 3000L) return fromMap
         return getWatchHistory()
             .firstOrNull { h ->
                 normalizeVodTitleForProgress(h.vodName) == normTitle &&
-                    (h.episodeIndex == episodeIndex || (cleanEp.isNotBlank() && h.episodeName.trim().lowercase() == cleanEp)) &&
+                    (h.episodeIndex == episodeIndex ||
+                        (cleanEp.isNotBlank() && h.episodeName.trim().lowercase(Locale.ROOT) == cleanEp) ||
+                        (normEpKey.isNotBlank() && normalizeEpisodeKeyForProgress(h.episodeName) == normEpKey)) &&
                     h.positionMs > 3000L
             }
             ?.positionMs ?: 0L
@@ -2999,7 +3072,26 @@ class TvBoxRepository(context: Context) {
                 put("updatedAtMs", r.updatedAtMs)
             })
         }
-        prefs.edit().putString(KEY_HISTORY, arr.toString()).apply()
+        val normTitle = normalizeVodTitleForProgress(record.vodName)
+        val editor = prefs.edit().putString(KEY_HISTORY, arr.toString())
+        if (normTitle.isNotBlank() && (record.positionMs > 3000L || record.episodeIndex > 0 || record.episodeName.isNotBlank())) {
+            runCatching {
+                val rawLast = prefs.getString("tvbox_series_last_progress_map", null)
+                val lastObj = if (!rawLast.isNullOrBlank()) JSONObject(rawLast) else JSONObject()
+                lastObj.put(normTitle, JSONObject().apply {
+                    put("episodeIndex", record.episodeIndex)
+                    put("episodeName", record.episodeName.trim())
+                    put("positionMs", record.positionMs)
+                    put("updatedAtMs", record.updatedAtMs)
+                })
+                while (lastObj.length() > 300) {
+                    val firstKey = lastObj.keys().next()
+                    lastObj.remove(firstKey)
+                }
+                editor.putString("tvbox_series_last_progress_map", lastObj.toString())
+            }
+        }
+        editor.apply()
     }
 
     fun clearWatchHistory() {
