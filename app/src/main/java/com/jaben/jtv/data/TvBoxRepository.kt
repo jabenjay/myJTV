@@ -147,7 +147,7 @@ class TvBoxRepository(context: Context) {
         private const val KEY_ACTIVE_REPO_URL = "tvbox_active_repo_url"
         private const val KEY_SEARCH_HISTORY = "tvbox_search_history"
         private const val KEY_BLOCK_ADULT_CONTENT = "tvbox_block_adult_content"
-        private const val KEY_ADULT_FILTER_V3 = "tvbox_adult_filter_v3"
+        private const val KEY_ADULT_FILTER_V4 = "tvbox_adult_filter_v4"
         // 站点与影片内容通用的强成人特征词（避免误杀正常电影名）
         private val ADULT_COMMON_KEYWORDS = listOf(
             "18+", "18禁", "18岁", "🔞",
@@ -709,6 +709,12 @@ class TvBoxRepository(context: Context) {
     }
 
     fun isAdultSite(site: TvBoxSite): Boolean {
+        // 网盘影视源（如玩偶哥哥、木偶、蜡笔、闪电、二小、虎斑、至臻、欧歌等）免受 ext/categories 误杀，仅在站名明确含强成人词时拦截
+        if (isCloudDrivePrioritySite(site)) {
+            val n = site.name.lowercase()
+            return listOf("成人", "色情", "情色", "18+", "18禁", "无码", "麻豆", "91porn", "玩偶姐姐").any { n.contains(it) } ||
+                ADULT_SITE_WORD_REGEX.containsMatchIn(n)
+        }
         val extSnippet = if (site.ext.length > 600) site.ext.substring(0, 600) else site.ext
         val combined = buildString {
             append(site.key).append(' ')
@@ -734,7 +740,7 @@ class TvBoxRepository(context: Context) {
     fun hasUncommentedAdultSitesInMergedConfig(): Boolean {
         if (!getBlockAdultContent()) return false
         if (!mergedSitesFile.exists()) return false
-        if (!prefs.getBoolean(KEY_ADULT_FILTER_V3, false)) return true
+        if (!prefs.getBoolean(KEY_ADULT_FILTER_V4, false)) return true
         val raw = runCatching { mergedSitesFile.readText(Charsets.UTF_8) }.getOrNull() ?: return false
         val loaded = runCatching {
             val type = object : TypeToken<List<TvBoxSite>>() {}.type
@@ -768,7 +774,7 @@ class TvBoxRepository(context: Context) {
         val activeSites: List<TvBoxSite>
         val adultToComment: List<TvBoxSite>
         if (blockAdult) {
-            prefs.edit().putBoolean(KEY_ADULT_FILTER_V3, true).apply()
+            prefs.edit().putBoolean(KEY_ADULT_FILTER_V4, true).apply()
             val (adultFromSites, cleanSites) = sites.partition { isAdultSite(it) }
             activeSites = cleanSites
             val seenAdult = LinkedHashMap<String, TvBoxSite>()
@@ -1730,13 +1736,20 @@ class TvBoxRepository(context: Context) {
         return rep * 10 + builtinBonus + cloudBonus
     }
 
-    private fun isCloudDrivePrioritySite(site: TvBoxSite): Boolean {
-        val hint = "${site.name} ${site.api} ${site.key}".lowercase(Locale.ROOT)
+    fun isCloudDriveHint(text: String): Boolean {
+        val hint = text.lowercase(Locale.ROOT)
+        if (hint.contains("玩偶姐姐")) return false
         return listOf(
             "玩偶", "四盘", "4盘", "网盘", "木偶", "蜡笔", "闪电", "二小", "虎斑", "雷鲸",
-            "欧哥", "至臻", "多多", "天翼", "夸克", "阿里", "百度", "云盘", "橙", "小纸条", "米搜",
-            "wogg", "fourpan", "pansou", "pansearch", "quark", "alipan", "yunpan", "yiso", "pan"
+            "欧哥", "至臻", "多多", "天翼", "夸克", "阿里", "百度", "云盘", "小纸条", "米搜",
+            "立播", "小米", "优汐", "盘搜", "易搜", "影搜", "七夜", "校长", "下饭", "大玩偶",
+            "wogg", "fourpan", "pansou", "pansearch", "quark", "alipan", "yunpan", "yiso",
+            "ouge", "zhizhen", "duoduo", "shandian", "erxiao", "huban", "leijing", "muou", "labi"
         ).any { hint.contains(it) }
+    }
+
+    private fun isCloudDrivePrioritySite(site: TvBoxSite): Boolean {
+        return isCloudDriveHint("${site.name} ${site.api} ${site.key}")
     }
 
     suspend fun searchSitesConcurrently(
@@ -1753,7 +1766,7 @@ class TvBoxRepository(context: Context) {
         val httpTargets = dedupedSites
             .filter { it.searchable && it.isHttpDirectSupported }
             .sortedByDescending { siteLaunchPriority(it) }
-        val pluginTargets = dedupedSites
+        val allPluginCandidates = dedupedSites
             .filter { s ->
                 s.searchable && !s.isHttpDirectSupported && (
                     s.isXbpqOrXyq ||
@@ -1762,15 +1775,14 @@ class TvBoxRepository(context: Context) {
                     (allowJar && s.isSpiderPlugin)
                 )
             }
-            .sortedByDescending { site ->
-                val cloudBoost = if (isCloudDrivePrioritySite(site)) 25 else 0
-                siteLaunchPriority(site) + cloudBoost
-            }
-            .take(60)
+        val (cloudPlugins, otherPlugins) = allPluginCandidates.partition { isCloudDrivePrioritySite(it) }
+        val pluginTargets = cloudPlugins.sortedByDescending { siteLaunchPriority(it) + 200 } +
+            otherPlugins.sortedByDescending { siteLaunchPriority(it) }.take(60)
+        val cloudTargetKeys = cloudPlugins.map { it.key }.toSet()
         val targets = httpTargets + pluginTargets
         val httpThreads = threads.coerceIn(16, 28)
-        val pluginThreads = 10
-        appendSearchLog("searchStart: kw=\"$keyword\", http=${httpTargets.size}($httpThreads), plugin=${pluginTargets.size}($pluginThreads)")
+        val pluginThreads = 14
+        appendSearchLog("searchStart: kw=\"$keyword\", http=${httpTargets.size}($httpThreads), plugin=${pluginTargets.size}(cloud=${cloudPlugins.size},$pluginThreads)")
         if (targets.isEmpty()) return@withContext emptyList()
         val normKw = normalizeSearchText(keyword)
         fun highRelevanceTier(item: VodItem): Int {
@@ -1796,6 +1808,7 @@ class TvBoxRepository(context: Context) {
         fun sortHighRel(list: List<VodItem>): List<VodItem> {
             return list.sortedWith(
                 compareByDescending<VodItem> { highRelevanceTier(it) }
+                    .thenByDescending { if (it.siteKey in cloudTargetKeys || isCloudDriveHint("${it.siteName} ${it.siteKey}")) 1 else 0 }
                     .thenBy { normalizeSearchText(it.vodName).length }
             )
         }
@@ -1803,7 +1816,8 @@ class TvBoxRepository(context: Context) {
         // 双通道独立信号量：HTTP 直连与插件/网盘互不阻塞
         val httpSem = Semaphore(httpThreads)
         val pluginSem = Semaphore(pluginThreads)
-        val channel = Channel<Pair<Boolean, List<VodItem>>>(Channel.UNLIMITED)
+        // Triple(isHttp, isCloud, items)
+        val channel = Channel<Triple<Boolean, Boolean, List<VodItem>>>(Channel.UNLIMITED)
         val errHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
         val bgScope = kotlinx.coroutines.CoroutineScope(searchDispatcher + kotlinx.coroutines.SupervisorJob() + errHandler)
         val searchStartMs = System.currentTimeMillis()
@@ -1819,7 +1833,7 @@ class TvBoxRepository(context: Context) {
                         }.orEmpty()
                     }
                 }.getOrDefault(emptyList())
-                channel.trySend(true to part)
+                channel.trySend(Triple(true, false, part))
             }
         }
         val pluginJobs = pluginTargets.map { site ->
@@ -1827,19 +1841,21 @@ class TvBoxRepository(context: Context) {
                 if (getSiteReputation(site.key) < 0) {
                     kotlinx.coroutines.delay(250L)
                 }
+                val isCloud = site.key in cloudTargetKeys
                 val part = runCatching {
                     pluginSem.withPermit {
                         val toMs = when {
-                            site.isPythonSpider -> 7_500L
+                            isCloud && site.isSpiderPlugin -> 12_000L
+                            site.isPythonSpider -> 8_000L
                             site.isSpiderPlugin -> 10_000L
-                            else -> 5_500L
+                            else -> 6_000L
                         }
                         withTimeoutOrNull(toMs) {
                             searchSite(site, keyword)
                         }.orEmpty()
                     }
                 }.getOrDefault(emptyList())
-                channel.trySend(false to part)
+                channel.trySend(Triple(false, isCloud, part))
             }
         }
         val jobs = httpJobs + pluginJobs
@@ -1850,13 +1866,16 @@ class TvBoxRepository(context: Context) {
         var lastEmitAt = 0L
         var receivedCount = 0
         var httpReceivedCount = 0
+        var cloudReceivedCount = 0
+        val cloudTargetsCount = cloudPlugins.size
         val httpEarlyStopThreshold = (httpTargets.size * 0.75).toInt()
         try {
-            withTimeoutOrNull(18_000L) {
+            withTimeoutOrNull(20_000L) {
                 while (receivedCount < targets.size) {
-                    val (isHttp, part) = channel.receive()
+                    val (isHttp, isCloud, part) = channel.receive()
                     receivedCount++
                     if (isHttp) httpReceivedCount++
+                    if (isCloud) cloudReceivedCount++
                     if (part.isNotEmpty()) {
                         var addedHigh = false
                         for (item in part) {
@@ -1877,7 +1896,11 @@ class TvBoxRepository(context: Context) {
                         }
                     }
                     val elapsed = System.currentTimeMillis() - searchStartMs
-                    if (highRelList.size >= 45 && httpReceivedCount >= httpEarlyStopThreshold && elapsed >= 4_500L) {
+                    val cloudDone = cloudTargetsCount == 0 ||
+                        cloudReceivedCount >= cloudTargetsCount ||
+                        (cloudReceivedCount >= (cloudTargetsCount * 0.75).toInt().coerceAtLeast(1) && elapsed >= 9_000L) ||
+                        elapsed >= 12_500L
+                    if (highRelList.size >= 45 && httpReceivedCount >= httpEarlyStopThreshold && cloudDone && elapsed >= 5_000L) {
                         break
                     }
                 }

@@ -808,10 +808,10 @@ fun TvBoxScreen(
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setAllocator(androidx.media3.exoplayer.upstream.DefaultAllocator(true, androidx.media3.common.C.DEFAULT_BUFFER_SEGMENT_SIZE))
-            .setBufferDurationsMs(12_000, 30_000, 800, 1_800)
-            .setTargetBufferBytes(20 * 1024 * 1024)
-            .setBackBuffer(0, false)
-            .setPrioritizeTimeOverSizeThresholds(false)
+            .setBufferDurationsMs(30_000, 75_000, 1_500, 4_000)
+            .setTargetBufferBytes(64 * 1024 * 1024)
+            .setBackBuffer(15_000, true)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val audioAttrs = androidx.media3.common.AudioAttributes.Builder()
             .setUsage(androidx.media3.common.C.USAGE_MEDIA)
@@ -1766,27 +1766,31 @@ fun TvBoxScreen(
                 spiderWaitSteps++
                 if (activePlaybackToken != token || selectedDetail == null || userPaused) return@launch
             }
-            // 未加载出影片时长时 15s 触发换源；若已明确报错（如 403/404）则在 1.5s 后立即自动换源
-            for (step in 0 until 30) {
+            // 未加载出影片时长时 8s 触发换源；若已明确报错（如 403/404/失效）则在 1s 后立即自动换源
+            for (step in 0 until 16) {
                 kotlinx.coroutines.delay(500L)
                 if (activePlaybackToken != token || selectedDetail == null || userPaused) return@launch
                 if (sharedExoPlayer.isPlaying || (sharedExoPlayer.playbackState == Player.STATE_READY && sharedExoPlayer.currentPosition > 300L)) {
                     repo.recordSitePlayOutcome(detail.item.siteKey, true)
                     return@launch
                 }
-                if (step >= 3 && !isProbingStream && sharedExoPlayer.playerError != null) {
+                if (step >= 2 && !isProbingStream && sharedExoPlayer.playerError != null) {
                     repo.recordSitePlayOutcome(detail.item.siteKey, false)
                     break
                 }
             }
             if (activePlaybackToken != token || selectedDetail == null || userPaused) return@launch
-            val hasDurationOrBuffer = sharedExoPlayer.duration > 0L || sharedExoPlayer.bufferedPosition > 500L
+            val hasDurationOrBuffer = sharedExoPlayer.playerError == null && (sharedExoPlayer.duration > 0L || sharedExoPlayer.bufferedPosition > 500L)
             if (hasDurationOrBuffer) {
-                for (extra in 0 until 40) {
+                for (extra in 0 until 24) {
                     kotlinx.coroutines.delay(500L)
                     if (activePlaybackToken != token || selectedDetail == null || userPaused) return@launch
                     if (sharedExoPlayer.isPlaying || (sharedExoPlayer.playbackState == Player.STATE_READY && sharedExoPlayer.currentPosition > 300L)) {
                         return@launch
+                    }
+                    if (!isProbingStream && sharedExoPlayer.playerError != null) {
+                        repo.recordSitePlayOutcome(detail.item.siteKey, false)
+                        break
                     }
                 }
             }
@@ -1806,9 +1810,11 @@ fun TvBoxScreen(
 
             // 2. 线路均不可用 -> 自动切换当前搜索/站内同片名其他站点
             val title = detail.item.vodName.trim()
-            var siteCandidates = searchResultItems.filter {
-                it.vodName.trim().equals(title, ignoreCase = true) && it.siteKey !in triedSiteKeys
-            }
+            var siteCandidates = sortSourceCandidatesBySpeed(
+                searchResultItems.filter {
+                    it.vodName.trim().equals(title, ignoreCase = true) && it.siteKey !in triedSiteKeys
+                }
+            )
             val mergedForLookup = repo.getSearchableMergedSites(parsedConfig?.sites.orEmpty())
             mergedForLookup.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
             if (siteCandidates.isEmpty()) {
@@ -2102,9 +2108,11 @@ fun TvBoxScreen(
                     repo.recordSitePlayOutcome(site.key, false)
                     val mergedAll = repo.getSearchableMergedSites(parsedConfig?.sites.orEmpty())
                     mergedAll.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
-                    val alts = searchResultItems.filter {
-                        it.vodName.trim().equals(item.vodName.trim(), ignoreCase = true) && it.siteKey != item.siteKey
-                    }.take(10)
+                    val alts = sortSourceCandidatesBySpeed(
+                        searchResultItems.filter {
+                            it.vodName.trim().equals(item.vodName.trim(), ignoreCase = true) && it.siteKey != item.siteKey
+                        }
+                    ).take(10)
                     for (alt in alts) {
                         val altSite = (if (alt.siteApi.isNotEmpty()) {
                             parsedConfig?.sites?.firstOrNull { it.effectiveApi == alt.siteApi }
@@ -2320,6 +2328,7 @@ fun TvBoxScreen(
     fun sortSourceCandidatesBySpeed(items: List<VodItem>): List<VodItem> {
         return items.sortedWith(
             compareByDescending<VodItem> { if (it.speedKbps > 0.0) it.speedKbps else -1.0 }
+                .thenByDescending { if (repo.isCloudDriveHint("${it.siteName} ${it.siteKey}")) 1 else 0 }
                 .thenBy { if (it.latencyMs > 0) it.latencyMs else Int.MAX_VALUE }
         )
     }
