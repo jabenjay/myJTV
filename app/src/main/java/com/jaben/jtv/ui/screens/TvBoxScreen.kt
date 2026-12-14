@@ -8622,8 +8622,39 @@ private fun TvConfirmImeOutlinedTextField(
     onImeAction: (() -> Unit)? = null
 ) {
     val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val inputModeManager = androidx.compose.ui.platform.LocalInputModeManager.current
+    val isTouchMode = inputModeManager.inputMode == androidx.compose.ui.input.InputMode.Touch
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val view = androidx.compose.ui.platform.LocalView.current
     val scope = rememberCoroutineScope()
+    val focusRequester = remember { FocusRequester() }
+    val interactionSource = remember { MutableInteractionSource() }
     var imeUnlocked by remember { mutableStateOf(false) }
+
+    val showIme: () -> Unit = {
+        imeUnlocked = true
+        scope.launch {
+            withFrameNanos { }
+            runCatching { focusRequester.requestFocus() }
+            kotlinx.coroutines.delay(50L)
+            keyboardController?.show()
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+            imm?.showSoftInput(view, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    LaunchedEffect(interactionSource) {
+        interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is androidx.compose.foundation.interaction.PressInteraction.Press -> {
+                    imeUnlocked = true
+                }
+                is androidx.compose.foundation.interaction.PressInteraction.Release -> {
+                    showIme()
+                }
+            }
+        }
+    }
 
     OutlinedTextField(
         value = value,
@@ -8631,7 +8662,8 @@ private fun TvConfirmImeOutlinedTextField(
         label = label,
         singleLine = singleLine,
         maxLines = maxLines,
-        readOnly = !imeUnlocked,
+        readOnly = !isTouchMode && !imeUnlocked,
+        interactionSource = interactionSource,
         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = imeAction),
         keyboardActions = androidx.compose.foundation.text.KeyboardActions(
             onDone = {
@@ -8646,6 +8678,7 @@ private fun TvConfirmImeOutlinedTextField(
             }
         ),
         modifier = modifier
+            .focusRequester(focusRequester)
             .onFocusChanged { state ->
                 if (!state.isFocused) {
                     imeUnlocked = false
@@ -8653,11 +8686,7 @@ private fun TvConfirmImeOutlinedTextField(
             }
             .onPreviewKeyEvent { ev ->
                 if (!imeUnlocked && ev.type == KeyEventType.KeyDown && isDpadConfirmKey(ev.nativeKeyEvent.keyCode)) {
-                    imeUnlocked = true
-                    scope.launch {
-                        kotlinx.coroutines.delay(50L)
-                        keyboardController?.show()
-                    }
+                    showIme()
                     true
                 } else {
                     false

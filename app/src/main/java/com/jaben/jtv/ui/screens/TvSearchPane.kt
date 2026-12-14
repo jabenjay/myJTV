@@ -1,6 +1,13 @@
 package com.jaben.jtv.ui.screens
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.view.inputmethod.InputMethodManager
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -315,9 +322,37 @@ fun TvSearchPane(
                 )
             }
 
-            // 搜索输入框（默认获焦，按确认键唤醒系统输入法直接输入）
+            // 搜索输入框（触控点击直接唤起输入法；TV 遥控器获焦后按确认键唤起输入法）
+            val context = LocalContext.current
+            val view = LocalView.current
+            val inputModeManager = LocalInputModeManager.current
+            val isTouchMode = inputModeManager.inputMode == InputMode.Touch
             var isInputFocused by remember { mutableStateOf(false) }
             var allowTextFieldFocus by remember { mutableStateOf(false) }
+            val textFieldInteractionSource = remember { MutableInteractionSource() }
+            val showSearchIme: () -> Unit = {
+                allowTextFieldFocus = true
+                leftPaneScope.launch {
+                    withFrameNanos { }
+                    runCatching { textFieldFocusRequester.requestFocus() }
+                    kotlinx.coroutines.delay(50L)
+                    keyboardController?.show()
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
+            LaunchedEffect(textFieldInteractionSource) {
+                textFieldInteractionSource.interactions.collect { interaction ->
+                    when (interaction) {
+                        is PressInteraction.Press -> {
+                            allowTextFieldFocus = true
+                        }
+                        is PressInteraction.Release -> {
+                            showSearchIme()
+                        }
+                    }
+                }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -336,9 +371,7 @@ fun TvSearchPane(
                     }
                     .onPreviewKeyEvent { ev ->
                         if (ev.type == KeyEventType.KeyUp && isDpadConfirmKey(ev.nativeKeyEvent.keyCode)) {
-                            allowTextFieldFocus = true
-                            runCatching { textFieldFocusRequester.requestFocus() }
-                            keyboardController?.show()
+                            showSearchIme()
                             true
                         } else if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
                             keyboardController?.hide()
@@ -354,9 +387,7 @@ fun TvSearchPane(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) {
-                        allowTextFieldFocus = true
-                        runCatching { textFieldFocusRequester.requestFocus() }
-                        keyboardController?.show()
+                        showSearchIme()
                     }
                     .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
@@ -389,6 +420,7 @@ fun TvSearchPane(
                                 onSetShowingResults(false)
                             },
                             singleLine = true,
+                            interactionSource = textFieldInteractionSource,
                             textStyle = TextStyle(
                                 color = TvTextPrimary,
                                 fontSize = 17.sp,
@@ -406,7 +438,7 @@ fun TvSearchPane(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .focusProperties { canFocus = allowTextFieldFocus }
+                                .focusProperties { canFocus = isTouchMode || allowTextFieldFocus }
                                 .focusRequester(textFieldFocusRequester)
                         )
                     }
