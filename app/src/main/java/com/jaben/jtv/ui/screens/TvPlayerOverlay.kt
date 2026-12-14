@@ -61,6 +61,10 @@ import com.jaben.jtv.ui.components.TvActionButton
 import com.jaben.jtv.ui.components.TvFocusBorderColor
 import com.jaben.jtv.ui.components.TvSingleLineText
 import com.jaben.jtv.ui.components.TvSurfaceDark
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalConfiguration
 
 @Composable
 fun TvFullscreenControlBar(
@@ -333,18 +337,22 @@ fun TvSkipSettingsDialog(
         runCatching { firstFocus.requestFocus() }
     }
 
+    val maxSkipHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp.coerceAtMost(520.dp)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Column(
             modifier = Modifier
-                .width(560.dp)
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 560.dp)
+                .heightIn(max = maxSkipHeight)
                 .clip(RoundedCornerShape(16.dp))
                 .background(TvSurfaceDark)
                 .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
-                .padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

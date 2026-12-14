@@ -278,6 +278,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 import kotlin.math.roundToInt
+import androidx.compose.ui.platform.LocalConfiguration
 
 private val tvBoxImageCache = object : android.util.LruCache<String, Bitmap>(72) {}
 private val tvBoxTitlePosterCache = object : android.util.LruCache<String, Bitmap>(48) {}
@@ -3858,17 +3859,21 @@ fun TvBoxScreen(
                     if (showTopQrDialog) {
                         val closeTopQrFocus = remember { FocusRequester() }
                         LaunchedEffect(Unit) { runCatching { closeTopQrFocus.requestFocus() } }
+                        val maxTopQrHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp.coerceAtMost(520.dp)
                         Dialog(
                             onDismissRequest = { showTopQrDialog = false },
                             properties = DialogProperties(usePlatformDefaultWidth = false)
                         ) {
                             Column(
                                 modifier = Modifier
-                                    .width(420.dp)
+                                    .fillMaxWidth(0.90f)
+                                    .widthIn(max = 420.dp)
+                                    .heightIn(max = maxTopQrHeight)
                                     .clip(RoundedCornerShape(18.dp))
                                     .background(TvSurfaceDark)
                                     .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
-                                    .padding(24.dp),
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(20.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
@@ -4215,8 +4220,8 @@ fun TvBoxScreen(
                             fun focusHomeListTarget(listIdx: Int, movingDown: Boolean, reqProvider: () -> FocusRequester?) {
                                 val info = homeListState.layoutInfo
                                 val visItem = info.visibleItemsInfo.firstOrNull { it.index == listIdx }
-                                val viewTop = info.viewportStartOffset
-                                val viewBottom = info.viewportEndOffset
+                                val viewTop = 0
+                                val viewBottom = (info.viewportEndOffset - info.afterContentPadding).coerceAtLeast(1)
                                 val isFullyVisible = visItem != null && visItem.offset >= viewTop && (visItem.offset + visItem.size) <= viewBottom
                                 val existingReq = reqProvider()
                                 if (isFullyVisible && existingReq != null) {
@@ -4227,16 +4232,16 @@ fun TvBoxScreen(
                                 if (visItem != null && existingReq != null) {
                                     // 立即移动光标，再同步快速平顺滚动到位，消除上下换行延迟卡顿
                                     runCatching { existingReq.requestFocus() }
-                                    val delta = if (visItem.offset < viewTop) {
-                                        (visItem.offset - viewTop - 8).toFloat()
-                                    } else {
-                                        (visItem.offset + visItem.size - viewBottom + 12).toFloat()
+                                    val delta = when {
+                                        visItem.offset < viewTop -> (visItem.offset - viewTop).toFloat()
+                                        visItem.offset + visItem.size > viewBottom -> (visItem.offset + visItem.size - viewBottom).toFloat()
+                                        else -> 0f
                                     }
-                                    if (kotlin.math.abs(delta) > 1f) {
+                                    if (kotlin.math.abs(delta) > 2f) {
                                         homeScrollJob = scope.launch {
                                             homeListState.animateScrollBy(
                                                 value = delta,
-                                                animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                                                animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing)
                                             )
                                         }
                                     }
@@ -4249,12 +4254,13 @@ fun TvBoxScreen(
                                     val afterVis = homeListState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listIdx }
                                     if (afterVis != null) {
                                         val aInfo = homeListState.layoutInfo
+                                        val aBottom = (aInfo.viewportEndOffset - aInfo.afterContentPadding).coerceAtLeast(1)
                                         val aDelta = when {
-                                            afterVis.offset < aInfo.viewportStartOffset -> (afterVis.offset - aInfo.viewportStartOffset - 8).toFloat()
-                                            afterVis.offset + afterVis.size > aInfo.viewportEndOffset -> (afterVis.offset + afterVis.size - aInfo.viewportEndOffset + 12).toFloat()
+                                            afterVis.offset < 0 -> afterVis.offset.toFloat()
+                                            afterVis.offset + afterVis.size > aBottom -> (afterVis.offset + afterVis.size - aBottom).toFloat()
                                             else -> 0f
                                         }
-                                        if (kotlin.math.abs(aDelta) > 1f) {
+                                        if (kotlin.math.abs(aDelta) > 2f) {
                                             homeListState.scrollBy(aDelta)
                                         }
                                     }
@@ -4353,19 +4359,14 @@ fun TvBoxScreen(
                                 }
 
                                 @OptIn(ExperimentalFoundationApi::class)
+                                // 主页海报墙滚动完全由 focusHomeListTarget 精确接管，禁用系统 BringIntoView 自动滚动避免双重动画打架抖动
                                 val stableBringIntoViewSpec = remember {
                                     object : BringIntoViewSpec {
                                         override fun calculateScrollDistance(
                                             offset: Float,
                                             size: Float,
                                             containerSize: Float
-                                        ): Float {
-                                            return when {
-                                                offset < 0f && offset + size <= containerSize -> offset
-                                                offset + size > containerSize && offset >= 0f -> (offset + size) - containerSize
-                                                else -> 0f
-                                            }
-                                        }
+                                        ): Float = 0f
                                     }
                                 }
                                 CompositionLocalProvider(LocalBringIntoViewSpec provides stableBringIntoViewSpec) {
@@ -4735,14 +4736,20 @@ fun TvBoxScreen(
             },
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
         ) {
+            val maxNoticeHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp.coerceAtMost(480.dp)
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 6.dp,
-                modifier = Modifier.width(520.dp)
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .widthIn(max = 520.dp)
+                    .heightIn(max = maxNoticeHeight)
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -5054,10 +5061,11 @@ fun TvBoxScreen(
                 if (watchHistory.isEmpty()) {
                     Text("暂无观看记录", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
+                    val maxHistH = (LocalConfiguration.current.screenHeightDp * 0.55f).dp.coerceAtMost(320.dp)
                     LazyColumn(
                         modifier = Modifier
                             .isolatedVerticalBounce()
-                            .height(320.dp),
+                            .heightIn(max = maxHistH),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(watchHistory) { h ->
@@ -7482,14 +7490,16 @@ private fun TvBoxOrganizeDialog(
     val progress = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
     val pct = (progress * 100f).roundToInt()
 
+    val maxOrgHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp.coerceAtMost(500.dp)
     Dialog(
         onDismissRequest = { if (state.isRunning) onMinimize() else onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Column(
             modifier = Modifier
-                .width(620.dp)
-                .heightIn(max = 480.dp)
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 620.dp)
+                .heightIn(max = maxOrgHeight)
                 .clip(RoundedCornerShape(18.dp))
                 .background(TvSurfaceDark)
                 .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
@@ -7654,6 +7664,7 @@ private fun TvBoxSettingsDialog(
         runCatching { initialTabFocus.requestFocus() }
     }
 
+    val maxCfgHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp.coerceAtMost(540.dp)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -7662,8 +7673,10 @@ private fun TvBoxSettingsDialog(
             shape = RoundedCornerShape(18.dp),
             color = TvSurfaceDark,
             modifier = Modifier
-                .width(760.dp)
-                .heightIn(min = 420.dp, max = 492.dp)
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 760.dp)
+                .fillMaxHeight(0.88f)
+                .heightIn(max = maxCfgHeight)
                 .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
         ) {
             Column(
@@ -8187,6 +8200,7 @@ private fun TvBoxSettingsDialog(
 
     if (showEditorDialog) {
         val isEdit = editingId != null
+        val maxEditorHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp.coerceAtMost(480.dp)
         Dialog(
             onDismissRequest = { showEditorDialog = false },
             properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -8195,12 +8209,15 @@ private fun TvBoxSettingsDialog(
                 shape = RoundedCornerShape(16.dp),
                 color = TvSurfaceDark,
                 modifier = Modifier
-                    .width(500.dp)
+                    .fillMaxWidth(0.92f)
+                    .widthIn(max = 500.dp)
+                    .heightIn(max = maxEditorHeight)
                     .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                         .padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -8345,6 +8362,7 @@ private fun TvBoxCloudDriveLoginDialog(
         kotlinx.coroutines.delay(60L)
         runCatching { closeCloudFocus.requestFocus() }
     }
+    val maxCloudHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp.coerceAtMost(540.dp)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -8353,15 +8371,16 @@ private fun TvBoxCloudDriveLoginDialog(
             shape = RoundedCornerShape(18.dp),
             color = TvSurfaceDark,
             modifier = Modifier
-                .width(540.dp)
-                .heightIn(max = 488.dp)
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 540.dp)
+                .heightIn(max = maxCloudHeight)
                 .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(22.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -8719,6 +8738,7 @@ fun TvBoxDanmakuSearchDialog(
         }
     }
 
+    val maxDmSearchHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp.coerceAtMost(520.dp)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -8728,8 +8748,9 @@ fun TvBoxDanmakuSearchDialog(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 6.dp,
             modifier = Modifier
-                .width(620.dp)
-                .heightIn(max = 470.dp)
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 620.dp)
+                .heightIn(max = maxDmSearchHeight)
         ) {
             Column(
                 modifier = Modifier
@@ -8966,14 +8987,16 @@ private fun TvBoxDanmakuStyleDialog(
         kotlinx.coroutines.delay(40L)
         runCatching { firstFocus.requestFocus() }
     }
+    val maxDmSettingsHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp.coerceAtMost(520.dp)
     Dialog(
         onDismissRequest = flushAndDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Column(
             modifier = Modifier
-                .width(560.dp)
-                .heightIn(max = 480.dp)
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 560.dp)
+                .heightIn(max = maxDmSettingsHeight)
                 .clip(RoundedCornerShape(18.dp))
                 .background(TvSurfaceDark)
                 .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
@@ -9215,6 +9238,7 @@ private fun TvBoxEpisodeDownloadDialog(
     var downloadDanmaku by remember { mutableStateOf(true) }
     var isSubmitting by remember { mutableStateOf(false) }
 
+    val maxEpDlHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp.coerceAtMost(520.dp)
     Dialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -9224,8 +9248,9 @@ private fun TvBoxEpisodeDownloadDialog(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 6.dp,
             modifier = Modifier
-                .width(660.dp)
-                .heightIn(max = 480.dp)
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 660.dp)
+                .heightIn(max = maxEpDlHeight)
         ) {
             Column(
                 modifier = Modifier
@@ -9967,6 +9992,7 @@ private fun TvBoxDownloadedTab(
                 k !in cData.cachedEpKeys
             }
         }
+        val maxCacheMoreHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp.coerceAtMost(520.dp)
         Dialog(
             onDismissRequest = { if (!isSubmittingMore) cacheMoreData = null },
             properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -9976,8 +10002,9 @@ private fun TvBoxDownloadedTab(
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 6.dp,
                 modifier = Modifier
-                    .width(640.dp)
-                    .heightIn(max = 480.dp)
+                    .fillMaxWidth(0.92f)
+                    .widthIn(max = 640.dp)
+                    .heightIn(max = maxCacheMoreHeight)
             ) {
                 Column(
                     modifier = Modifier

@@ -114,6 +114,9 @@ import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.LocalConfiguration
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -623,6 +626,23 @@ fun TvSearchPane(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (!isShowingResults) {
+                val rightPaneBringIntoViewSpec = remember {
+                    object : BringIntoViewSpec {
+                        override fun calculateScrollDistance(
+                            offset: Float,
+                            size: Float,
+                            containerSize: Float
+                        ): Float {
+                            val trailing = offset + size
+                            return when {
+                                offset < -2f && trailing <= containerSize -> offset
+                                trailing > containerSize + 2f && offset >= 0f -> trailing - containerSize
+                                else -> 0f
+                            }
+                        }
+                    }
+                }
+                CompositionLocalProvider(LocalBringIntoViewSpec provides rightPaneBringIntoViewSpec) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -769,6 +789,7 @@ fun TvSearchPane(
                         }
                     }
                 }
+                }
             } else {
                 // 搜索结果区（含聚合搜源状态、增量测速重排、站点过滤）
                 val siteBuckets = remember(searchResultItems) {
@@ -890,8 +911,8 @@ fun TvSearchPane(
                         val rowStart = ((targetIdx / cols) * cols).coerceIn(0, (filteredResults.size - 1).coerceAtLeast(0))
                         val info = searchGridState.layoutInfo
                         val visItem = info.visibleItemsInfo.firstOrNull { it.index == targetIdx }
-                        val viewTop = info.viewportStartOffset
-                        val viewBottom = info.viewportEndOffset
+                        val viewTop = 0
+                        val viewBottom = (info.viewportEndOffset - info.afterContentPadding).coerceAtLeast(1)
                         val isFullyVisible = visItem != null && visItem.offset.y >= viewTop && (visItem.offset.y + visItem.size.height) <= viewBottom
                         val targetReq = spFocusRequesters[targetIdx]
                         if (isFullyVisible && targetReq != null) {
@@ -901,16 +922,16 @@ fun TvSearchPane(
                         searchScrollJob?.cancel()
                         if (visItem != null && targetReq != null) {
                             runCatching { targetReq.requestFocus() }
-                            val delta = if (visItem.offset.y < viewTop) {
-                                (visItem.offset.y - viewTop - 8).toFloat()
-                            } else {
-                                (visItem.offset.y + visItem.size.height - viewBottom + 12).toFloat()
+                            val delta = when {
+                                visItem.offset.y < viewTop -> (visItem.offset.y - viewTop).toFloat()
+                                visItem.offset.y + visItem.size.height > viewBottom -> (visItem.offset.y + visItem.size.height - viewBottom).toFloat()
+                                else -> 0f
                             }
-                            if (kotlin.math.abs(delta) > 1f) {
+                            if (kotlin.math.abs(delta) > 2f) {
                                 searchScrollJob = spScope.launch {
                                     searchGridState.animateScrollBy(
                                         value = delta,
-                                        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                                        animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing)
                                     )
                                 }
                             }
@@ -923,12 +944,13 @@ fun TvSearchPane(
                             val afterVis = searchGridState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIdx }
                             if (afterVis != null) {
                                 val aInfo = searchGridState.layoutInfo
+                                val aBottom = (aInfo.viewportEndOffset - aInfo.afterContentPadding).coerceAtLeast(1)
                                 val aDelta = when {
-                                    afterVis.offset.y < aInfo.viewportStartOffset -> (afterVis.offset.y - aInfo.viewportStartOffset - 8).toFloat()
-                                    afterVis.offset.y + afterVis.size.height > aInfo.viewportEndOffset -> (afterVis.offset.y + afterVis.size.height - aInfo.viewportEndOffset + 12).toFloat()
+                                    afterVis.offset.y < 0 -> afterVis.offset.y.toFloat()
+                                    afterVis.offset.y + afterVis.size.height > aBottom -> (afterVis.offset.y + afterVis.size.height - aBottom).toFloat()
                                     else -> 0f
                                 }
-                                if (kotlin.math.abs(aDelta) > 1f) {
+                                if (kotlin.math.abs(aDelta) > 2f) {
                                     searchGridState.scrollBy(aDelta)
                                 }
                             }
@@ -936,15 +958,10 @@ fun TvSearchPane(
                             runCatching { spFocusRequesters[targetIdx]?.requestFocus() }
                         }
                     }
+                    // 网格滚动完全由 focusSearchGridTarget 精确接管，禁用系统 BringIntoView 自动滚动避免双重动画打架抖动
                     val searchBringIntoViewSpec = remember {
                         object : BringIntoViewSpec {
-                            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
-                                return when {
-                                    offset < 0f && offset + size <= containerSize -> offset
-                                    offset + size > containerSize && offset >= 0f -> (offset + size) - containerSize
-                                    else -> 0f
-                                }
-                            }
+                            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
                         }
                     }
                     CompositionLocalProvider(LocalBringIntoViewSpec provides searchBringIntoViewSpec) {
@@ -1019,19 +1036,23 @@ fun TvSearchPane(
         LaunchedEffect(Unit) {
             runCatching { closeQrFocus.requestFocus() }
         }
+        val maxQrHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp.coerceAtMost(520.dp)
         Dialog(
             onDismissRequest = { showQrPushDialog = false },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             Column(
                 modifier = Modifier
-                    .width(420.dp)
+                    .fillMaxWidth(0.90f)
+                    .widthIn(max = 420.dp)
+                    .heightIn(max = maxQrHeight)
                     .clip(RoundedCornerShape(18.dp))
                     .background(TvSurfaceDark)
                     .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
-                    .padding(24.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 TvSingleLineText(
                     text = "手机扫码推送输入",

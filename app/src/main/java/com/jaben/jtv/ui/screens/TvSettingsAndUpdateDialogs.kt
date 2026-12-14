@@ -65,6 +65,8 @@ import com.jaben.jtv.ui.components.TvSurfaceElevated
 import com.jaben.jtv.ui.components.TvTextPrimary
 import com.jaben.jtv.ui.components.TvTextSecondary
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.LocalConfiguration
 
 @Composable
 fun TvAppSettingsDialog(
@@ -87,19 +89,21 @@ fun TvAppSettingsDialog(
         runCatching { checkBtnFocus.requestFocus() }
     }
 
+    val maxSettingsHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp.coerceAtMost(540.dp)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Column(
             modifier = Modifier
-                .width(640.dp)
-                .heightIn(max = 492.dp)
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 640.dp)
+                .heightIn(max = maxSettingsHeight)
                 .clip(RoundedCornerShape(18.dp))
                 .background(TvSurfaceDark)
                 .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
                 .verticalScroll(rememberScrollState())
-                .padding(24.dp),
+                .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
@@ -431,19 +435,21 @@ fun TvUpdatePromptDialog(
         runCatching { updateBtnFocus.requestFocus() }
     }
 
+    val maxUpdateHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp.coerceAtMost(500.dp)
     Dialog(
         onDismissRequest = { if (!isDownloading) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Column(
             modifier = Modifier
-                .width(560.dp)
-                .heightIn(max = 480.dp)
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 560.dp)
+                .heightIn(max = maxUpdateHeight)
                 .clip(RoundedCornerShape(18.dp))
                 .background(TvSurfaceDark)
                 .border(1.5.dp, TvFocusBorderColor.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -466,11 +472,12 @@ fun TvUpdatePromptDialog(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 80.dp, max = 200.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(min = 64.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(TvSurfaceElevated)
-                    .padding(14.dp)
                     .verticalScroll(rememberScrollState())
+                    .padding(14.dp)
             ) {
                 Text(
                     text = updateInfo.releaseNotes,
