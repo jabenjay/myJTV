@@ -1790,7 +1790,7 @@ class TvBoxRepository(context: Context) {
             }
         val (cloudPlugins, otherPlugins) = allPluginCandidates.partition { isCloudDrivePrioritySite(it) }
         val pluginTargets = cloudPlugins.sortedByDescending { siteLaunchPriority(it) + 200 } +
-            otherPlugins.sortedByDescending { siteLaunchPriority(it) }.take(60)
+            otherPlugins.sortedByDescending { siteLaunchPriority(it) }.take(15)
         val cloudTargetKeys = cloudPlugins.map { it.key }.toSet()
         val targets = httpTargets + pluginTargets
         val httpThreads = threads.coerceIn(10, 16)

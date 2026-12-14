@@ -4948,7 +4948,8 @@ fun TvBoxScreen(
                                         focusScale = 1.02f,
                                         focusRequester = itemReq,
                                         shape = RoundedCornerShape(8.dp),
-                                        containerColor = if (isCurrent) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f),
+                                        containerColor = Color(0xFF0F172A).copy(alpha = 0.84f),
+                                        selectedContainerColor = Color(0xFF0369A1),
                                         focusedContainerColor = Color(0xFF1E293B),
                                         focusedBorderColor = Color(0xFF38BDF8),
                                         modifier = Modifier.fillMaxWidth()
@@ -4967,7 +4968,7 @@ fun TvBoxScreen(
                                             ) {
                                                 Text(
                                                     text = cand.siteName.ifBlank { cand.siteKey },
-                                                    color = if (isCurrent) Color(0xFF73D1FF) else Color.White,
+                                                    color = Color.White,
                                                     fontSize = 12.5.sp,
                                                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
                                                     maxLines = 1,
@@ -7630,10 +7631,10 @@ private fun TvBoxCollapsibleEpisodeGrid(
                 },
                 shape = RoundedCornerShape(10.dp),
                 color = when {
-                    darkOverlay && hasActive -> Color(0xFF2D6CE0).copy(alpha = 0.35f)
-                    darkOverlay -> Color.White.copy(alpha = 0.12f)
-                    hasActive -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                    darkOverlay && hasActive -> Color(0xFF0369A1)
+                    darkOverlay -> Color(0xFF1E293B).copy(alpha = 0.86f)
+                    hasActive -> TvSurfaceSelected.copy(alpha = if (TvIsDarkTheme) 0.26f else 0.18f)
+                    else -> TvSurfaceDark
                 },
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -7646,12 +7647,12 @@ private fun TvBoxCollapsibleEpisodeGrid(
                         text = "第 ${start + 1} - $end 集",
                         fontSize = 12.5.sp,
                         fontWeight = if (hasActive) FontWeight.Bold else FontWeight.SemiBold,
-                        color = if (darkOverlay) Color.White else MaterialTheme.colorScheme.onSurface
+                        color = if (darkOverlay) Color.White else TvTextPrimary
                     )
                     Text(
                         text = if (isExpanded) "收起 ▲" else "展开 ▼",
                         fontSize = 11.5.sp,
-                        color = if (darkOverlay) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (darkOverlay) Color.White.copy(alpha = 0.86f) else TvTextSecondary
                     )
                 }
             }

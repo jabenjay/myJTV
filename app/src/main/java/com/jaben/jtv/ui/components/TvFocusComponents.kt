@@ -139,11 +139,13 @@ fun TvFocusCard(
     }
     val bg = if (liquidMode) {
         val targetAlpha = when {
-            isFocused -> if (TvIsDarkTheme) 0.78f else 0.88f
-            selected -> if (TvIsDarkTheme) 0.68f else 0.80f
-            else -> if (TvIsDarkTheme) (0.54f + proximityBoost * 0.22f) else (0.64f + proximityBoost * 0.22f)
+            isFocused -> if (TvIsDarkTheme) 0.82f else 0.90f
+            selected -> if (TvIsDarkTheme) 0.72f else 0.84f
+            else -> if (TvIsDarkTheme) (0.58f + proximityBoost * 0.22f) else (0.68f + proximityBoost * 0.22f)
         }
-        rawBg.copy(alpha = targetAlpha.coerceIn(0.45f, 0.94f))
+        // 保留调用方有意设置的低透明度浅染底（如 selected 0.16..0.28f），避免白玻/黑玻模式将其强行拉高到 0.80f 导致文字糊成一片
+        val finalAlpha = if (rawBg.alpha < 0.45f) rawBg.alpha else targetAlpha.coerceIn(0.45f, 0.94f)
+        rawBg.copy(alpha = finalAlpha)
     } else {
         rawBg
     }
@@ -302,10 +304,10 @@ fun TvActionButton(
 ) {
     val baseBg = if (onDarkOverlay) {
         when {
-            !enabled -> Color.White.copy(alpha = 0.08f)
+            !enabled -> Color(0xFF0F172A).copy(alpha = 0.48f)
             accent -> Color(0xFF0284C7)
-            selected -> Color(0xFF38BDF8).copy(alpha = 0.28f)
-            else -> Color.White.copy(alpha = 0.14f)
+            selected -> Color(0xFF0369A1)
+            else -> Color(0xFF0F172A).copy(alpha = 0.78f)
         }
     } else {
         when {
@@ -317,16 +319,16 @@ fun TvActionButton(
         }
     }
     val focusBg = if (onDarkOverlay) {
-        if (accent) Color(0xFF0EA5E9) else Color(0xFF1E293B)
+        if (accent) Color(0xFF0284C7) else Color(0xFF1E293B)
     } else {
-        if (accent) TvSurfaceSelected.copy(alpha = if (TvIsDarkTheme) 0.62f else 0.84f) else TvSurfaceElevated
+        if (accent) TvAccentDeep else TvSurfaceElevated
     }
     val fgColor = if (onDarkOverlay) {
         when {
-            !enabled -> Color.White.copy(alpha = 0.38f)
+            !enabled -> Color.White.copy(alpha = 0.45f)
             accent -> Color.White
-            selected -> Color(0xFF7DD3FC)
-            else -> Color.White.copy(alpha = 0.94f)
+            selected -> Color.White
+            else -> Color.White
         }
     } else {
         when {
@@ -364,7 +366,7 @@ fun TvActionButton(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = if (isFocused && !accent) (if (onDarkOverlay) Color(0xFF7DD3FC) else TvFocusBorderColor) else fgColor,
+                    tint = if (isFocused && !accent) (if (onDarkOverlay) Color(0xFF7DD3FC) else if (TvIsDarkTheme) TvFocusBorderColor else TvAccentDeep) else fgColor,
                     modifier = Modifier.size(if (compactIcon) 15.dp else 18.dp)
                 )
                 Spacer(Modifier.width(if (compactIcon) 4.dp else 6.dp))

@@ -55,7 +55,11 @@ class TvBoxSpiderManager(
         appContext.assets.open("tvbox_drpy_runner.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
     }
     private val jarLoadMutexes = ConcurrentHashMap<String, Mutex>()
+    private val jarLoadSem = Semaphore(2)
+    private val jsEvalMutex = Mutex()
+    private val pyEvalMutex = Mutex()
     private val classLoaders = ConcurrentHashMap<String, DexClassLoader>()
+    private val classLoaderOrder = java.util.Collections.synchronizedList(mutableListOf<String>())
     private val failedJarCooldown = ConcurrentHashMap<String, Long>()
 
     fun clearInstances() {
@@ -197,11 +201,11 @@ class TvBoxSpiderManager(
         }
     }
 
-    private suspend fun evalJsSpider(site: TvBoxSite, callExpr: String): String {
-        val scriptCode = resolveJsScriptText(site) ?: return ""
+    private suspend fun evalJsSpider(site: TvBoxSite, callExpr: String): String = jsEvalMutex.withLock {
+        val scriptCode = resolveJsScriptText(site) ?: return@withLock ""
         val rawExtText = resolveExtString(site.ext, forceDownloadJson = false)
         val extText = injectCloudDriveAuthIntoExt(site, rawExtText)
-        return quickJs(Dispatchers.IO) {
+        quickJs(Dispatchers.IO) {
             function("__jools_req") { args ->
                 val u = args.getOrNull(0)?.toString().orEmpty()
                 val m = args.getOrNull(1)?.toString().orEmpty().ifBlank { "GET" }
@@ -413,71 +417,76 @@ class TvBoxSpiderManager(
             val failAtLocked = failedJarCooldown[url]
             if (failAtLocked != null && System.currentTimeMillis() - failAtLocked < 8_000L) return@withLock null
             classLoaders[url]?.let { return@withLock it }
-            val loaded = runCatching {
-                runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
-                val hash = md5Hex(url)
-                val jarFile = File(jarCacheDir, "$hash.jar")
-                if (!jarFile.exists() || jarFile.length() < 1024L) {
-                    val bytes = downloadBytes(url, 12_000)
-                    if (bytes.size > 40 * 1024 * 1024) {
-                        throw IllegalStateException("插件包体积过大 (${bytes.size / (1024 * 1024)}MB)")
-                    }
-                    val pkIdx = findZipMagic(bytes)
-                    val dexBytes = if (pkIdx > 0) bytes.copyOfRange(pkIdx, bytes.size) else bytes
-                    if (jarFile.exists()) {
-                        jarFile.setWritable(true)
-                        jarFile.delete()
-                    }
-                    jarFile.writeBytes(dexBytes)
-                }
-                val hasDex = runCatching {
-                    java.util.zip.ZipFile(jarFile).use { zf -> zf.getEntry("classes.dex") != null }
-                }.getOrDefault(false)
-                if (!hasDex) {
-                    throw IllegalStateException("非有效 Android DEX 插件包 (缺少 classes.dex)")
-                }
-                // Android 14+ 要求动态加载的 dex/jar 必须只读
-                jarFile.setReadOnly()
-                val subOpt = File(optDir, hash).apply { mkdirs() }
-                val loader = DexClassLoader(
-                    jarFile.absolutePath,
-                    subOpt.absolutePath,
-                    null,
-                    appContext.classLoader
-                )
-                loader to jarFile.length()
-            }
-            if (loaded.isFailure) {
-                val err = loaded.exceptionOrNull()
-                if (err is CancellationException) throw err
-                failedJarCooldown[url] = System.currentTimeMillis()
-                onLog?.invoke("[JAR-ERR] $url -> ${err?.javaClass?.simpleName}: ${err?.message}")
-                return@withLock null
-            }
-            val (loader, sizeBytes) = loaded.getOrThrow()
-            TvBoxCloudDriveAuthManager.syncToSpiderStorage(appContext)
-            // Init.init 放到独立后台 HandlerThread（带 Looper 且后台优先级）执行，既兼容内部 new Handler()，又彻底避免阻塞 Android 主线程导致搜索画面卡死
-            val initLatch = java.util.concurrent.CountDownLatch(1)
-            spiderInitHandler.post {
-                try {
+            jarLoadSem.withPermit {
+                classLoaders[url]?.let { return@withPermit it }
+                val loaded = runCatching {
                     runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
-                    runCatching {
-                        val initCls = loader.loadClass("com.github.catvod.spider.Init")
-                        val mCtx = runCatching { initCls.getMethod("init", Context::class.java) }.getOrNull()
-                        if (mCtx != null) {
-                            runCatching { mCtx.invoke(null, appContext) }
-                        } else if (appContext is android.app.Application) {
-                            initCls.getMethod("init", android.app.Application::class.java).invoke(null, appContext)
-                        }
+                    val hash = md5Hex(url)
+                    val jarFile = File(jarCacheDir, "$hash.jar")
+                    if (!jarFile.exists() || jarFile.length() < 1024L) {
+                        downloadJarStreaming(url, jarFile, timeoutMs = 12_000, maxBytes = 25 * 1024 * 1024L)
                     }
-                } finally {
-                    initLatch.countDown()
+                    val hasDex = runCatching {
+                        java.util.zip.ZipFile(jarFile).use { zf -> zf.getEntry("classes.dex") != null }
+                    }.getOrDefault(false)
+                    if (!hasDex) {
+                        runCatching {
+                            jarFile.setWritable(true)
+                            jarFile.delete()
+                        }
+                        throw IllegalStateException("非有效 Android DEX 插件包 (缺少 classes.dex)")
+                    }
+                    // Android 14+ 要求动态加载的 dex/jar 必须只读
+                    jarFile.setReadOnly()
+                    val subOpt = File(optDir, hash).apply { mkdirs() }
+                    val loader = DexClassLoader(
+                        jarFile.absolutePath,
+                        subOpt.absolutePath,
+                        null,
+                        appContext.classLoader
+                    )
+                    loader to jarFile.length()
                 }
+                if (loaded.isFailure) {
+                    val err = loaded.exceptionOrNull()
+                    if (err is CancellationException) throw err
+                    failedJarCooldown[url] = System.currentTimeMillis()
+                    onLog?.invoke("[JAR-ERR] $url -> ${err?.javaClass?.simpleName}: ${err?.message}")
+                    return@withPermit null
+                }
+                val (loader, sizeBytes) = loaded.getOrThrow()
+                TvBoxCloudDriveAuthManager.syncToSpiderStorage(appContext)
+                // Init.init 放到独立后台 HandlerThread（带 Looper 且后台优先级）执行，既兼容内部 new Handler()，又彻底避免阻塞 Android 主线程导致搜索画面卡死
+                val initLatch = java.util.concurrent.CountDownLatch(1)
+                spiderInitHandler.post {
+                    try {
+                        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+                        runCatching {
+                            val initCls = loader.loadClass("com.github.catvod.spider.Init")
+                            val mCtx = runCatching { initCls.getMethod("init", Context::class.java) }.getOrNull()
+                            if (mCtx != null) {
+                                runCatching { mCtx.invoke(null, appContext) }
+                            } else if (appContext is android.app.Application) {
+                                initCls.getMethod("init", android.app.Application::class.java).invoke(null, appContext)
+                            }
+                        }
+                    } finally {
+                        initLatch.countDown()
+                    }
+                }
+                runCatching { initLatch.await(3_000L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                onLog?.invoke("[JAR-OK] 加载成功: $url (${sizeBytes / 1024}KB)")
+                classLoaders[url] = loader
+                synchronized(classLoaderOrder) {
+                    classLoaderOrder.remove(url)
+                    classLoaderOrder.add(url)
+                    while (classLoaderOrder.size > 6) {
+                        val oldest = classLoaderOrder.removeAt(0)
+                        classLoaders.remove(oldest)
+                    }
+                }
+                loader
             }
-            runCatching { initLatch.await(3_000L, java.util.concurrent.TimeUnit.MILLISECONDS) }
-            onLog?.invoke("[JAR-OK] 加载成功: $url (${sizeBytes / 1024}KB)")
-            classLoaders[url] = loader
-            loader
         }
     }
 
@@ -491,6 +500,123 @@ class TvBoxSpiderManager(
             }
         }
         return 0
+    }
+
+    private fun downloadJarStreaming(rawUrl: String, destFile: File, timeoutMs: Int = 12_000, maxBytes: Long = 25 * 1024 * 1024L) {
+        val normalizedRaw = normalizeIdnUrl(rawUrl)
+        val candidates = if (GitHubMirrorHelper.isGitHubResourceUrl(normalizedRaw) && GitHubMirrorHelper.isEnabled(appContext)) {
+            GitHubMirrorHelper.buildCandidateUrls(appContext, normalizedRaw)
+        } else {
+            listOf(normalizedRaw)
+        }
+        var lastErr: Throwable? = null
+        val tmpRaw = File(jarCacheDir, "${destFile.name}.tmp")
+        for (cand in candidates) {
+            val res = runCatching {
+                var cur = normalizeIdnUrl(cand)
+                var redirects = 0
+                while (redirects < 5) {
+                    val conn = (URL(cur).openConnection() as HttpURLConnection).apply {
+                        if (this is HttpsURLConnection) {
+                            sslFactory?.let { sslSocketFactory = it }
+                            hostnameVerifier = trustAllHosts
+                        }
+                        requestMethod = "GET"
+                        instanceFollowRedirects = false
+                        connectTimeout = timeoutMs
+                        readTimeout = timeoutMs + 4_000
+                        setRequestProperty("User-Agent", "okhttp/3.12.11")
+                    }
+                    try {
+                        val code = conn.responseCode
+                        if (code in 300..399) {
+                            val loc = conn.getHeaderField("Location")?.trim()
+                            if (!loc.isNullOrBlank()) {
+                                cur = normalizeIdnUrl(URL(URL(cur), loc).toString())
+                                redirects++
+                                continue
+                            }
+                        }
+                        if (code !in 200..299) throw IllegalStateException("HTTP $code")
+                        val cl = conn.contentLengthLong
+                        if (cl > maxBytes) throw IllegalStateException("插件包体积过大 (${cl / (1024 * 1024)}MB)")
+                        var total = 0L
+                        tmpRaw.outputStream().buffered(16 * 1024).use { out ->
+                            conn.inputStream.use { inp ->
+                                val buf = ByteArray(16 * 1024)
+                                while (true) {
+                                    val n = inp.read(buf)
+                                    if (n < 0) break
+                                    total += n
+                                    if (total > maxBytes) {
+                                        throw IllegalStateException("插件包体积超过上限 (${maxBytes / (1024 * 1024)}MB)")
+                                    }
+                                    out.write(buf, 0, n)
+                                }
+                            }
+                        }
+                        // 在临时文件头部查找 PK\x03\x04（最多扫描前 4MB，流式分块零大数组分配）
+                        var pkOffset = 0L
+                        val scanLimit = minOf(total, 4L * 1024L * 1024L)
+                        tmpRaw.inputStream().buffered(16 * 1024).use { inp ->
+                            val buf = ByteArray(16 * 1024)
+                            var pos = 0L
+                            var prev0 = 0
+                            var prev1 = 0
+                            var prev2 = 0
+                            var found = false
+                            while (pos < scanLimit && !found) {
+                                val n = inp.read(buf, 0, minOf(buf.size.toLong(), scanLimit - pos).toInt())
+                                if (n <= 0) break
+                                for (i in 0 until n) {
+                                    val b = buf[i].toInt() and 0xFF
+                                    if (prev0 == 0x50 && prev1 == 0x4B && prev2 == 0x03 && b == 0x04) {
+                                        pkOffset = pos + i - 3L
+                                        found = true
+                                        break
+                                    }
+                                    prev0 = prev1
+                                    prev1 = prev2
+                                    prev2 = b
+                                }
+                                pos += n
+                            }
+                        }
+                        if (destFile.exists()) {
+                            destFile.setWritable(true)
+                            destFile.delete()
+                        }
+                        if (pkOffset > 0L) {
+                            tmpRaw.inputStream().buffered(16 * 1024).use { inp ->
+                                var skipped = 0L
+                                while (skipped < pkOffset) {
+                                    val s = inp.skip(pkOffset - skipped)
+                                    if (s <= 0) break
+                                    skipped += s
+                                }
+                                destFile.outputStream().buffered(16 * 1024).use { out ->
+                                    inp.copyTo(out, 16 * 1024)
+                                }
+                            }
+                            tmpRaw.delete()
+                        } else {
+                            if (!tmpRaw.renameTo(destFile)) {
+                                tmpRaw.copyTo(destFile, overwrite = true)
+                                tmpRaw.delete()
+                            }
+                        }
+                        return@runCatching Unit
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+                throw IllegalStateException("Redirect loop")
+            }
+            if (res.isSuccess) return
+            runCatching { tmpRaw.delete() }
+            lastErr = res.exceptionOrNull()
+        }
+        throw lastErr ?: IllegalStateException("Download failed")
     }
 
     private suspend fun resolveExtString(rawExt: String, forceDownloadJson: Boolean = false): String {
@@ -724,10 +850,12 @@ class TvBoxSpiderManager(
             if (site.isPythonSpider) {
                 val pyPath = resolvePythonScriptPath(site)
                 if (pyPath != null) {
-                    val res = runCatching {
-                        val extText = injectCloudDriveAuthIntoExt(site, resolveExtString(site.ext, forceDownloadJson = false))
-                        ensurePythonStarted().getModule("py_spider_runner")
-                            .callAttr("search_content", pyPath, extText, keyword, false, "1").toString()
+                    val res = pyEvalMutex.withLock {
+                        runCatching {
+                            val extText = injectCloudDriveAuthIntoExt(site, resolveExtString(site.ext, forceDownloadJson = false))
+                            ensurePythonStarted().getModule("py_spider_runner")
+                                .callAttr("search_content", pyPath, extText, keyword, false, "1").toString()
+                        }
                     }
                     if (res.isFailure) {
                         onLog?.invoke("[ERR-PY] ${site.name}: ${res.exceptionOrNull()?.message}")

@@ -77,7 +77,7 @@ enum class TvThemePreset(
         elevatedHex = 0xFF212836,
         accentHex = 0xFF34D399,
         selectedHex = 0xFF10B981,
-        accentDeepHex = 0xFF059669,
+        accentDeepHex = 0xFF047857,
         textPrimaryHex = 0xFFE8EEF5,
         textSecondaryHex = 0xFF9AA8BC
     ),
@@ -90,7 +90,7 @@ enum class TvThemePreset(
         elevatedHex = 0xFF212836,
         accentHex = 0xFFFBBF24,
         selectedHex = 0xFFF59E0B,
-        accentDeepHex = 0xFFD97706,
+        accentDeepHex = 0xFFB45309,
         textPrimaryHex = 0xFFE8EEF5,
         textSecondaryHex = 0xFF9AA8BC
     ),

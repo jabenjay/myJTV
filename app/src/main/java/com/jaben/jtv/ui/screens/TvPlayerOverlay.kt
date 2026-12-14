@@ -172,7 +172,7 @@ fun TvFullscreenControlBar(
                 )
                 TvSingleLineText(
                     text = "右移下集/换源/选集 · 上移弹幕/设置 · 返回隐藏",
-                    color = Color(0xFF94A3B8),
+                    color = Color.White.copy(alpha = 0.88f),
                     fontSize = 12.sp
                 )
             }
@@ -516,7 +516,7 @@ private fun TvIsolatedProgressBar(
         }
         TvSingleLineText(
             text = formatTime(durationMs),
-            color = Color(0xFFCBD5E1),
+            color = Color.White.copy(alpha = 0.90f),
             fontSize = 13.sp
         )
     }
