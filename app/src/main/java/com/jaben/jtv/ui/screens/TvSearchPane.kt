@@ -211,7 +211,7 @@ fun TvSearchPane(
             isFetchingOnline = false
         } else {
             isFetchingOnline = true
-            kotlinx.coroutines.delay(160L)
+            kotlinx.coroutines.delay(35L)
             val fetched = runCatching { onFetchOnlineSuggestions(q) }.getOrDefault(emptyList())
             if (searchQuery.trim() == q) {
                 onlineSuggestions = fetched

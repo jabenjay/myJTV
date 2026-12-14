@@ -200,21 +200,32 @@ fun TvFocusCard(
     }
 
     val glassBorderMod = if (liquidMode) {
-        val rimHighlight = if (TvIsDarkTheme) {
-            Color.White.copy(alpha = if (isFocused) 0.56f else 0.20f)
+        if (TvIsDarkTheme) {
+            val rimHighlight = Color.White.copy(alpha = if (isFocused) 0.56f else 0.22f)
+            val rimMid = Color(0xFF94A3B8).copy(alpha = if (isFocused) 0.30f else 0.14f)
+            Modifier.border(
+                width = if (isFocused) focusedBorderWidth else 1.dp,
+                brush = Brush.verticalGradient(listOf(rimHighlight, rimMid, rimHighlight.copy(alpha = rimHighlight.alpha * 0.78f))),
+                shape = shape
+            )
         } else {
-            Color.White.copy(alpha = if (isFocused) 0.70f else 0.48f)
+            // 白玻主题：使用连续闭环的冷灰/主题色垂直微渐变描边，避免左右圆弧用白色导致融进浅色背景
+            val topEdge = when {
+                isFocused -> focusedBorderColor.copy(alpha = 0.85f)
+                selected -> TvFocusBorderColor.copy(alpha = 0.55f)
+                else -> Color(0xFF475569).copy(alpha = 0.30f)
+            }
+            val bottomEdge = when {
+                isFocused -> focusedBorderColor.copy(alpha = 0.62f)
+                selected -> TvFocusBorderColor.copy(alpha = 0.42f)
+                else -> Color(0xFF334155).copy(alpha = 0.38f)
+            }
+            Modifier.border(
+                width = if (isFocused) focusedBorderWidth else 1.2.dp,
+                brush = Brush.verticalGradient(listOf(topEdge, bottomEdge)),
+                shape = shape
+            )
         }
-        val rimMid = if (TvIsDarkTheme) {
-            Color(0xFF94A3B8).copy(alpha = if (isFocused) 0.30f else 0.12f)
-        } else {
-            Color(0xFF64748B).copy(alpha = if (isFocused) 0.38f else 0.18f)
-        }
-        Modifier.border(
-            width = if (isFocused) focusedBorderWidth else 1.dp,
-            brush = Brush.linearGradient(listOf(rimHighlight, rimMid, rimHighlight.copy(alpha = rimHighlight.alpha * 0.72f))),
-            shape = shape
-        )
     } else {
         Modifier.border(
             width = if (isFocused) focusedBorderWidth else 1.dp,
@@ -290,7 +301,8 @@ fun TvActionButton(
     val baseBg = when {
         !enabled -> TvSurfaceDark.copy(alpha = 0.45f)
         accent -> TvAccentDeep
-        selected -> TvSurfaceSelected.copy(alpha = if (TvIsDarkTheme) 0.25f else 0.16f)
+        selected -> TvSurfaceSelected.copy(alpha = if (TvIsDarkTheme) 0.25f else 0.18f)
+        TvIsLiquidGlass && !TvIsDarkTheme -> Color(0xFFE2E8F0).copy(alpha = 0.55f)
         else -> TvSurfaceDark
     }
     val focusBg = if (accent) TvSurfaceSelected.copy(alpha = if (TvIsDarkTheme) 0.62f else 0.84f) else TvSurfaceElevated

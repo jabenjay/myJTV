@@ -43,6 +43,8 @@ object AppUpdateChecker {
     private const val PREFS_NAME = "jtv_update_prefs"
     private const val KEY_CHANNEL = "update_channel"
     private const val KEY_IGNORED_VERSION = "ignored_update_version"
+    private const val KEY_MUTED_CURRENT_VERSION = "muted_current_version"
+    private const val KEY_PERMANENTLY_MUTED = "permanently_mute_updates"
 
     private fun normalizeVersionKey(version: String): String {
         return version.trim().removePrefix("v").removePrefix("V").lowercase()
@@ -71,6 +73,35 @@ object AppUpdateChecker {
             .getString(KEY_IGNORED_VERSION, "")
             .orEmpty()
         return saved.isNotBlank() && saved == key
+    }
+
+    fun isCurrentVersionMuted(context: Context): Boolean {
+        val cur = normalizeVersionKey(getCurrentVersionName(context))
+        if (cur.isBlank()) return false
+        val saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_MUTED_CURRENT_VERSION, "")
+            .orEmpty()
+        return saved.isNotBlank() && saved == cur
+    }
+
+    fun setCurrentVersionMuted(context: Context, muted: Boolean) {
+        val cur = if (muted) normalizeVersionKey(getCurrentVersionName(context)) else ""
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_MUTED_CURRENT_VERSION, cur)
+            .apply()
+    }
+
+    fun isUpdatePermanentlyMuted(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_PERMANENTLY_MUTED, false)
+    }
+
+    fun setUpdatePermanentlyMuted(context: Context, muted: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_PERMANENTLY_MUTED, muted)
+            .apply()
     }
 
     fun getSelectedChannel(context: Context): UpdateChannel {
@@ -110,6 +141,9 @@ object AppUpdateChecker {
         respectIgnored: Boolean = false
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
         val currentVersion = getCurrentVersionName(context)
+        if (respectIgnored && (isUpdatePermanentlyMuted(context) || isCurrentVersionMuted(context))) {
+            return@withContext UpdateCheckResult.UpToDate(currentVersion)
+        }
         val candidateApiUrls = GitHubMirrorHelper.buildCandidateUrls(context, RELEASES_LIST_API)
         var bodyText: String? = null
         var lastErr = ""

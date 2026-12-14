@@ -2155,7 +2155,16 @@ class TvBoxRepository(context: Context) {
         list
     }
 
-    private val onlineSuggestCache = android.util.LruCache<String, List<String>>(120)
+    private val onlineSuggestCache = android.util.LruCache<String, List<String>>(240)
+    private val suggestHttpClient: okhttp3.OkHttpClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .connectTimeout(1200, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .callTimeout(1800, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .connectionPool(okhttp3.ConnectionPool(8, 120, java.util.concurrent.TimeUnit.SECONDS))
+            .followRedirects(true)
+            .build()
+    }
 
     fun getAllCachedDoubanTitles(): List<String> {
         return doubanHotCache.values.flatten().map { it.vodName }.filter { it.isNotBlank() }.distinct()
@@ -2164,112 +2173,140 @@ class TvBoxRepository(context: Context) {
     suspend fun fetchOnlineTitleSuggestions(query: String): List<String> = withContext(Dispatchers.IO) {
         val q = query.trim()
         if (q.isEmpty()) return@withContext emptyList()
-        onlineSuggestCache.get(q.lowercase(Locale.ROOT))?.let { return@withContext it }
+        val cacheKey = q.lowercase(Locale.ROOT)
+        onlineSuggestCache.get(cacheKey)?.let { return@withContext it }
 
         val enc = URLEncoder.encode(q, "UTF-8")
-        fun getText(url: String, referer: String? = null): String? = runCatching {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                instanceFollowRedirects = true
-                connectTimeout = 3_000
-                readTimeout = 3_500
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
-                setRequestProperty("Accept", "application/json, text/plain, */*")
-                if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
-            }
-            try {
-                if (conn.responseCode in 200..299) conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } else null
-            } finally {
-                conn.disconnect()
+        val htmlTagRegex = Regex("<[^>]+>")
+        fun getTextFast(url: String, referer: String? = null): String? = runCatching {
+            val rb = okhttp3.Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                .header("Accept", "application/json, text/plain, */*")
+            if (!referer.isNullOrBlank()) rb.header("Referer", referer)
+            suggestHttpClient.newCall(rb.build()).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
             }
         }.getOrNull()
 
+        // 竞速返回：5 个联想接口并发复用 Keep-Alive 长连接，首个非空结果返回后最多再等 120ms 合并其余快源，立即丢弃慢源实现秒出
         val results = coroutineScope {
-            // 1. 爱奇艺移动端联想接口（TVBox/OK影视主力接口，原生支持拼音首字母、全拼与中文）
-            val iqiyiDef = async {
-                runCatching {
-                    val raw = getText("https://suggest.video.iqiyi.com/?if=mobile&key=$enc", "https://m.iqiyi.com/")
-                        ?: getText("https://suggest.video.iqiyi.com/?key=$enc&platform=11&r=1", "https://www.iqiyi.com/")
-                        ?: return@runCatching emptyList()
-                    val arr = JSONObject(raw).optJSONArray("data") ?: return@runCatching emptyList()
-                    buildList {
-                        for (i in 0 until arr.length()) {
-                            val name = arr.optJSONObject(i)?.optString("name")?.trim().orEmpty()
-                            if (name.isNotBlank()) add(name)
+            val ch = Channel<Pair<Int, List<String>>>(Channel.UNLIMITED)
+            val jobs = listOf(
+                // 0. 爱奇艺移动端联想接口（主力，原生支持拼音首字母、全拼与中文）
+                launch {
+                    val list = runCatching {
+                        val raw = getTextFast("https://suggest.video.iqiyi.com/?if=mobile&key=$enc", "https://m.iqiyi.com/")
+                            ?: return@runCatching emptyList()
+                        val arr = JSONObject(raw).optJSONArray("data") ?: return@runCatching emptyList()
+                        buildList {
+                            for (i in 0 until arr.length()) {
+                                val name = arr.optJSONObject(i)?.optString("name")?.trim().orEmpty()
+                                if (name.isNotBlank()) add(name)
+                            }
                         }
-                    }
-                }.getOrDefault(emptyList())
-            }
-            // 2. 腾讯视频 Smartbox 联想接口
-            val qqDef = async {
-                runCatching {
-                    val raw = getText("https://s.video.qq.com/smartbox?plat=2&ver=0&num=20&otype=json&query=$enc", "https://v.qq.com/") ?: return@runCatching emptyList()
-                    val jsonStr = raw.trim().removePrefix("QZOutputJson=").trimEnd(';', ' ')
-                    val root = JSONObject(jsonStr)
-                    val arr = root.optJSONArray("item") ?: root.optJSONArray("smartbox") ?: return@runCatching emptyList()
-                    buildList {
-                        for (i in 0 until arr.length()) {
-                            val o = arr.optJSONObject(i) ?: continue
-                            val w = o.optString("word").ifBlank { o.optString("title") }.trim()
-                            if (w.isNotBlank()) add(w)
+                    }.getOrDefault(emptyList())
+                    ch.trySend(0 to list)
+                },
+                // 1. 腾讯视频 Smartbox 联想接口
+                launch {
+                    val list = runCatching {
+                        val raw = getTextFast("https://s.video.qq.com/smartbox?plat=2&ver=0&num=20&otype=json&query=$enc", "https://v.qq.com/")
+                            ?: return@runCatching emptyList()
+                        val jsonStr = raw.trim().removePrefix("QZOutputJson=").trimEnd(';', ' ')
+                        val root = JSONObject(jsonStr)
+                        val arr = root.optJSONArray("item") ?: root.optJSONArray("smartbox") ?: return@runCatching emptyList()
+                        buildList {
+                            for (i in 0 until arr.length()) {
+                                val o = arr.optJSONObject(i) ?: continue
+                                val w = o.optString("word").ifBlank { o.optString("title") }.trim()
+                                if (w.isNotBlank()) add(w)
+                            }
                         }
-                    }
-                }.getOrDefault(emptyList())
-            }
-            // 3. 优酷 / 搜库影视联想接口（支持拼音与首字母）
-            val youkuDef = async {
-                runCatching {
-                    val raw = getText("https://tip.soku.com/search_tip_1?query=$enc", "https://www.youku.com/") ?: return@runCatching emptyList()
-                    val arr = JSONObject(raw).optJSONArray("r") ?: return@runCatching emptyList()
-                    buildList {
-                        for (i in 0 until arr.length()) {
-                            val w = arr.optJSONObject(i)?.optString("w")?.trim().orEmpty()
-                            if (w.isNotBlank()) add(w)
+                    }.getOrDefault(emptyList())
+                    ch.trySend(1 to list)
+                },
+                // 2. 豆瓣影视联想接口
+                launch {
+                    val list = runCatching {
+                        val raw = getTextFast("https://movie.douban.com/j/subject_suggest?q=$enc", "https://movie.douban.com/")
+                            ?: return@runCatching emptyList()
+                        val arr = JSONArray(raw)
+                        buildList {
+                            for (i in 0 until arr.length()) {
+                                val t = arr.optJSONObject(i)?.optString("title")?.trim().orEmpty()
+                                if (t.isNotBlank()) add(t)
+                            }
                         }
-                    }
-                }.getOrDefault(emptyList())
-            }
-            // 4. 芒果 TV 联想接口
-            val mgtvDef = async {
-                runCatching {
-                    val raw = getText("https://mobileso.bz.mgtv.com/msite/autocomplete?q=$enc", "https://www.mgtv.com/") ?: return@runCatching emptyList()
-                    val data = JSONObject(raw).optJSONObject("data")
-                    val arr = data?.optJSONArray("items") ?: JSONObject(raw).optJSONArray("data") ?: return@runCatching emptyList()
-                    buildList {
-                        for (i in 0 until arr.length()) {
-                            val o = arr.optJSONObject(i) ?: continue
-                            val w = o.optString("name").ifBlank { o.optString("word") }.trim()
-                            if (w.isNotBlank()) add(w)
+                    }.getOrDefault(emptyList())
+                    ch.trySend(2 to list)
+                },
+                // 3. 优酷 / 搜库影视联想接口
+                launch {
+                    val list = runCatching {
+                        val raw = getTextFast("https://tip.soku.com/search_tip_1?query=$enc", "https://www.youku.com/")
+                            ?: return@runCatching emptyList()
+                        val arr = JSONObject(raw).optJSONArray("r") ?: return@runCatching emptyList()
+                        buildList {
+                            for (i in 0 until arr.length()) {
+                                val w = arr.optJSONObject(i)?.optString("w")?.trim().orEmpty()
+                                if (w.isNotBlank()) add(w)
+                            }
                         }
-                    }
-                }.getOrDefault(emptyList())
-            }
-            // 5. 豆瓣影视联想接口
-            val dbDef = async {
-                runCatching {
-                    val raw = getText("https://movie.douban.com/j/subject_suggest?q=$enc", "https://movie.douban.com/") ?: return@runCatching emptyList()
-                    val arr = JSONArray(raw)
-                    buildList {
-                        for (i in 0 until arr.length()) {
-                            val t = arr.optJSONObject(i)?.optString("title")?.trim().orEmpty()
-                            if (t.isNotBlank()) add(t)
+                    }.getOrDefault(emptyList())
+                    ch.trySend(3 to list)
+                },
+                // 4. 芒果 TV 联想接口
+                launch {
+                    val list = runCatching {
+                        val raw = getTextFast("https://mobileso.bz.mgtv.com/msite/autocomplete?q=$enc", "https://www.mgtv.com/")
+                            ?: return@runCatching emptyList()
+                        val data = JSONObject(raw).optJSONObject("data")
+                        val arr = data?.optJSONArray("items") ?: JSONObject(raw).optJSONArray("data") ?: return@runCatching emptyList()
+                        buildList {
+                            for (i in 0 until arr.length()) {
+                                val o = arr.optJSONObject(i) ?: continue
+                                val w = o.optString("name").ifBlank { o.optString("word") }.trim()
+                                if (w.isNotBlank()) add(w)
+                            }
                         }
-                    }
-                }.getOrDefault(emptyList())
+                    }.getOrDefault(emptyList())
+                    ch.trySend(4 to list)
+                }
+            )
+
+            val buckets = arrayOfNulls<List<String>>(jobs.size)
+            var receivedCount = 0
+            var gotNonEmpty = false
+            val hardDeadline = System.currentTimeMillis() + 1_500L
+            var softDeadline = hardDeadline
+
+            while (receivedCount < jobs.size) {
+                val remain = (softDeadline - System.currentTimeMillis()).coerceAtLeast(0L)
+                if (remain <= 0L) break
+                val item = withTimeoutOrNull(remain) { ch.receive() } ?: break
+                buckets[item.first] = item.second
+                receivedCount++
+                if (!gotNonEmpty && item.second.isNotEmpty()) {
+                    gotNonEmpty = true
+                    softDeadline = minOf(hardDeadline, System.currentTimeMillis() + 120L)
+                }
             }
-            val l1 = iqiyiDef.await()
-            val l2 = qqDef.await()
-            val l3 = dbDef.await()
-            val l4 = youkuDef.await()
-            val l5 = mgtvDef.await()
-            (l1 + l2 + l3 + l4 + l5)
-                .map { it.replace(Regex("<[^>]+>"), "").trim() }
+            jobs.forEach { it.cancel() }
+            ch.close()
+
+            buildList {
+                for (b in buckets) {
+                    if (b != null) addAll(b)
+                }
+            }
+                .map { it.replace(htmlTagRegex, "").trim() }
                 .filter { it.isNotBlank() && it.length <= 36 }
                 .distinct()
                 .take(45)
         }
         if (results.isNotEmpty()) {
-            onlineSuggestCache.put(q.lowercase(Locale.ROOT), results)
+            onlineSuggestCache.put(cacheKey, results)
         }
         results
     }

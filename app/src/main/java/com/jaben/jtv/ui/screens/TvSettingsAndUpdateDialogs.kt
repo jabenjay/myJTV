@@ -78,7 +78,9 @@ fun TvAppSettingsDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val currentVersion = remember { AppUpdateChecker.getCurrentVersionName(context) }
-    var channel by remember { mutableStateOf(AppUpdateChecker.getSelectedChannel(context)) }
+    val channel = remember { AppUpdateChecker.getSelectedChannel(context) }
+    var muteCurrentVersion by remember { mutableStateOf(AppUpdateChecker.isCurrentVersionMuted(context)) }
+    var muteAllUpdates by remember { mutableStateOf(AppUpdateChecker.isUpdatePermanentlyMuted(context)) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateStatusText by remember { mutableStateOf("") }
     var cacheBytes by remember { mutableLongStateOf(AppCacheCleaner.calculateCacheSizeBytes(context)) }
@@ -325,15 +327,15 @@ fun TvAppSettingsDialog(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TvActionButton(
-                        text = if (isCheckingUpdate) "正在检查..." else "检查版本更新",
+                        text = if (isCheckingUpdate) "检查中..." else "检查更新",
                         icon = Icons.Rounded.SystemUpdate,
                         accent = true,
                         enabled = !isCheckingUpdate,
-                        fontSize = 14.sp,
+                        fontSize = 13.5.sp,
                         focusRequester = checkBtnFocus,
                         onClick = {
                             scope.launch {
@@ -354,17 +356,31 @@ fun TvAppSettingsDialog(
                                 isCheckingUpdate = false
                             }
                         },
-                        modifier = Modifier.weight(1.3f)
+                        modifier = Modifier.weight(1f)
                     )
                     TvActionButton(
-                        text = "通道：${channel.label}",
-                        fontSize = 14.sp,
+                        text = if (muteCurrentVersion) "本版免提醒：开" else "本版免提醒：关",
+                        selected = muteCurrentVersion,
+                        fontSize = 13.5.sp,
                         onClick = {
-                            val next = if (channel == UpdateChannel.RELEASE) UpdateChannel.ALL else UpdateChannel.RELEASE
-                            channel = next
-                            AppUpdateChecker.setSelectedChannel(context, next)
+                            val next = !muteCurrentVersion
+                            muteCurrentVersion = next
+                            AppUpdateChecker.setCurrentVersionMuted(context, next)
+                            updateStatusText = if (next) "当前 v$currentVersion 不再自动提醒" else "已恢复当前版本更新提醒"
                         },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1.15f)
+                    )
+                    TvActionButton(
+                        text = if (muteAllUpdates) "永久屏蔽：开" else "永久屏蔽：关",
+                        selected = muteAllUpdates,
+                        fontSize = 13.5.sp,
+                        onClick = {
+                            val next = !muteAllUpdates
+                            muteAllUpdates = next
+                            AppUpdateChecker.setUpdatePermanentlyMuted(context, next)
+                            updateStatusText = if (next) "已永久关闭自动更新弹窗" else "已恢复自动更新检查"
+                        },
+                        modifier = Modifier.weight(1.05f)
                     )
                 }
             }
@@ -519,7 +535,7 @@ fun TvUpdatePromptDialog(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 TvActionButton(
-                    text = if (isDownloading) "下载中..." else "立即下载安装",
+                    text = if (isDownloading) "下载中..." else "立即更新",
                     accent = true,
                     enabled = !isDownloading,
                     fontSize = 14.sp,
@@ -543,24 +559,24 @@ fun TvUpdatePromptDialog(
                             }
                         }
                     },
-                    modifier = Modifier.weight(1.3f)
+                    modifier = Modifier.weight(1.15f)
                 )
                 TvActionButton(
-                    text = "忽略此版本",
+                    text = "暂不更新",
+                    enabled = !isDownloading,
+                    fontSize = 14.sp,
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(0.9f)
+                )
+                TvActionButton(
+                    text = "跳过此版本",
                     enabled = !isDownloading,
                     fontSize = 14.sp,
                     onClick = {
                         AppUpdateChecker.ignoreVersion(context, updateInfo.latestVersion)
                         onDismiss()
                     },
-                    modifier = Modifier.weight(1f)
-                )
-                TvActionButton(
-                    text = "稍后",
-                    enabled = !isDownloading,
-                    fontSize = 14.sp,
-                    onClick = onDismiss,
-                    modifier = Modifier.weight(0.8f)
+                    modifier = Modifier.weight(1.05f)
                 )
             }
         }
