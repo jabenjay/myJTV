@@ -5992,6 +5992,7 @@ private fun TvBoxPlayerSection(
         }
     }
 
+    var dpadHoldTargetMs by remember { mutableStateOf<Long?>(null) }
     val fsRootFocus = remember { FocusRequester() }
     LaunchedEffect(isFullscreen, showControls, suppressRootFocus) {
         if (isFullscreen && !showControls && !suppressRootFocus) {
@@ -6026,13 +6027,27 @@ private fun TvBoxPlayerSection(
                                     android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
                                         if (!showControls) {
                                             val dir = if (code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
-                                            val stepMs = if (ev.nativeKeyEvent.repeatCount > 0) 5_000L else 10_000L
-                                            val cur = currentPlaybackPosMs()
-                                            val maxPos = if (durationMs > 0L) durationMs else (cur + stepMs)
-                                            val target = (cur + dir * stepMs).coerceIn(0L, maxPos)
-                                            doSeekTo(target)
+                                            val repeat = ev.nativeKeyEvent.repeatCount
+                                            // 单按 10 秒；长按按持续次数阶梯加速：15s -> 30s -> 60s -> 120s
+                                            val stepMs = when {
+                                                repeat == 0 -> 10_000L
+                                                repeat <= 4 -> 15_000L
+                                                repeat <= 10 -> 30_000L
+                                                repeat <= 18 -> 60_000L
+                                                else -> 120_000L
+                                            }
+                                            val basePos = if (repeat > 0) (dpadHoldTargetMs ?: currentPlaybackPosMs()) else currentPlaybackPosMs()
+                                            val maxPos = if (durationMs > 0L) durationMs else (basePos + stepMs)
+                                            val target = (basePos + dir * stepMs).coerceIn(0L, maxPos)
+                                            if (repeat == 0) {
+                                                dpadHoldTargetMs = null
+                                                doSeekTo(target)
+                                            } else {
+                                                dpadHoldTargetMs = target
+                                            }
                                             currentPosMs = target
-                                            seekOverlayAccumSec = if (seekOverlaySide == dir) seekOverlayAccumSec + (stepMs / 1000).toInt() else (stepMs / 1000).toInt()
+                                            val stepSec = (stepMs / 1000L).toInt()
+                                            seekOverlayAccumSec = if (seekOverlaySide == dir) seekOverlayAccumSec + stepSec else stepSec
                                             seekOverlaySide = dir
                                             seekOverlayTick++
                                             return@onPreviewKeyEvent true
@@ -6054,6 +6069,15 @@ private fun TvBoxPlayerSection(
                                     }
                                 }
                             } else if (ev.type == KeyEventType.KeyUp) {
+                                if (!showControls && (code == android.view.KeyEvent.KEYCODE_DPAD_LEFT || code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT)) {
+                                    val pending = dpadHoldTargetMs
+                                    if (pending != null) {
+                                        dpadHoldTargetMs = null
+                                        doSeekTo(pending)
+                                        currentPosMs = pending
+                                        return@onPreviewKeyEvent true
+                                    }
+                                }
                                 if (!showControls && isDpadConfirmKey(code)) {
                                     if (isCurrentlyPlaying()) {
                                         onUserPausedChange(true)
@@ -6297,8 +6321,15 @@ private fun TvBoxPlayerSection(
                     .align(if (seekOverlaySide < 0) Alignment.CenterStart else Alignment.CenterEnd)
                     .padding(horizontal = if (isFullscreen) 44.dp else 16.dp)
             ) {
+                val accumLabel = if (seekOverlayAccumSec >= 60) {
+                    val m = seekOverlayAccumSec / 60
+                    val sec = seekOverlayAccumSec % 60
+                    if (sec == 0) "${m}分" else "${m}分${sec}秒"
+                } else {
+                    "${seekOverlayAccumSec}秒"
+                }
                 Text(
-                    text = if (seekOverlaySide < 0) "<< ${seekOverlayAccumSec}秒" else "${seekOverlayAccumSec}秒 >>",
+                    text = if (seekOverlaySide < 0) "<< $accumLabel" else "$accumLabel >>",
                     color = Color.White,
                     fontSize = if (isFullscreen) 14.sp else 12.sp,
                     fontWeight = FontWeight.SemiBold,
