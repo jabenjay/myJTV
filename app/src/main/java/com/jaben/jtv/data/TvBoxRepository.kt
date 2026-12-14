@@ -3122,6 +3122,27 @@ class TvBoxRepository(context: Context) {
         editor.apply()
     }
 
+    fun removeWatchHistoryItem(siteKey: String, vodId: String): List<TvBoxWatchHistory> {
+        val updated = getWatchHistory().filterNot { it.siteKey == siteKey && it.vodId == vodId }
+        val arr = JSONArray()
+        updated.forEach { r ->
+            arr.put(JSONObject().apply {
+                put("siteKey", r.siteKey)
+                put("siteName", r.siteName)
+                put("vodId", r.vodId)
+                put("vodName", r.vodName)
+                put("vodPic", r.vodPic)
+                put("episodeName", r.episodeName)
+                put("lineIndex", r.lineIndex)
+                put("episodeIndex", r.episodeIndex)
+                put("positionMs", r.positionMs)
+                put("updatedAtMs", r.updatedAtMs)
+            })
+        }
+        prefs.edit().putString(KEY_HISTORY, arr.toString()).apply()
+        return updated
+    }
+
     fun clearWatchHistory() {
         prefs.edit().remove(KEY_HISTORY).apply()
     }

@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -97,6 +98,7 @@ fun isDpadConfirmKey(nativeKeyCode: Int): Boolean {
  * - 获焦时微放大（默认 1.05x）并显示高亮边框与发光阴影
  * - 兼容遥控器 OK / Enter / 触摸点击
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TvFocusCard(
     onClick: () -> Unit,
@@ -113,10 +115,12 @@ fun TvFocusCard(
     focusedBorderWidth: Dp = 2.dp,
     focusRequester: FocusRequester? = null,
     onFocused: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable BoxScope.(isFocused: Boolean) -> Unit
 ) {
     val context = LocalContext.current
     var isFocused by remember { mutableStateOf(false) }
+    var dpadLongPressTriggered by remember { mutableStateOf(false) }
     val cardCenterXY = remember { floatArrayOf(Float.NaN, Float.NaN) }
     val liquidMode = TvIsLiquidGlass
     val targetScale = if (isFocused && enabled) focusScale else 1f
@@ -262,18 +266,61 @@ fun TvFocusCard(
                 }
             }
             .onPreviewKeyEvent { ev ->
-                if (enabled && ev.type == KeyEventType.KeyUp && isDpadConfirmKey(ev.nativeKeyEvent.keyCode)) {
-                    onClick()
-                    true
+                if (enabled && isDpadConfirmKey(ev.nativeKeyEvent.keyCode)) {
+                    if (onLongClick != null) {
+                        when (ev.type) {
+                            KeyEventType.KeyDown -> {
+                                if (ev.nativeKeyEvent.repeatCount == 0) {
+                                    dpadLongPressTriggered = false
+                                    false
+                                } else if (ev.nativeKeyEvent.isLongPress || ev.nativeKeyEvent.repeatCount >= 1) {
+                                    if (!dpadLongPressTriggered) {
+                                        dpadLongPressTriggered = true
+                                        onLongClick()
+                                    }
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            KeyEventType.KeyUp -> {
+                                if (dpadLongPressTriggered) {
+                                    dpadLongPressTriggered = false
+                                    true
+                                } else {
+                                    onClick()
+                                    true
+                                }
+                            }
+                            else -> false
+                        }
+                    } else if (ev.type == KeyEventType.KeyUp) {
+                        onClick()
+                        true
+                    } else {
+                        false
+                    }
                 } else {
                     false
                 }
             }
-            .clickable(
-                enabled = enabled,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        enabled = enabled,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onClick,
+                        onLongClick = onLongClick
+                    )
+                } else {
+                    Modifier.clickable(
+                        enabled = enabled,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onClick
+                    )
+                }
             )
     ) {
         content(isFocused)

@@ -19,6 +19,7 @@ import com.jaben.jtv.ui.components.TvIsDarkTheme
 import com.jaben.jtv.ui.components.TvFocusCard
 import com.jaben.jtv.ui.components.TvSingleLineText
 import com.jaben.jtv.ui.components.TvSurfaceDark
+import com.jaben.jtv.ui.components.TvBorderSubtle
 import com.jaben.jtv.ui.components.TvSurfaceElevated
 import com.jaben.jtv.ui.components.TvSurfaceSelected
 import com.jaben.jtv.ui.components.isDpadConfirmKey
@@ -1250,6 +1251,7 @@ fun TvBoxScreen(
         }
     }
     var watchHistory by remember { mutableStateOf(repo.getWatchHistory()) }
+    var pendingDeleteHistoryItem by remember { mutableStateOf<TvBoxWatchHistory?>(null) }
 
     fun triggerDailyWallBackgroundRefreshIfNeeded() {
         if (wallRefreshTriggeredToday) return
@@ -4309,6 +4311,7 @@ fun TvBoxScreen(
                                                                 focusedBorderWidth = 2.5.dp,
                                                                 focusRequester = hReq,
                                                                 onFocused = { lastFocusedHomeVodKeyRef[0] = histItemKey },
+                                                                onLongClick = { pendingDeleteHistoryItem = h },
                                                                 shape = RoundedCornerShape(12.dp),
                                                                 modifier = Modifier
                                                                     .width(cardW)
@@ -5248,6 +5251,83 @@ fun TvBoxScreen(
                 }
             }
         )
+    }
+
+    // ==================== 首页长按删除单条观看历史二次确认弹窗 ====================
+    pendingDeleteHistoryItem?.let { target ->
+        val deleteBtnFocusReq = remember(target.siteKey, target.vodId) { FocusRequester() }
+        val openedAtMs = remember(target.siteKey, target.vodId) { android.os.SystemClock.uptimeMillis() }
+        LaunchedEffect(target.siteKey, target.vodId) {
+            kotlinx.coroutines.delay(90L)
+            runCatching { deleteBtnFocusReq.requestFocus() }
+        }
+        val siteLabel = target.siteName.ifBlank { target.siteKey }
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { pendingDeleteHistoryItem = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = TvSurfaceDark,
+                border = BorderStroke(1.dp, TvBorderSubtle),
+                shadowElevation = 16.dp,
+                modifier = Modifier
+                    .widthIn(min = 340.dp, max = 460.dp)
+                    .padding(horizontal = 24.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = "删除观看历史",
+                        color = TvTextPrimary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = buildString {
+                            append("确定要删除「${target.vodName}」")
+                            if (siteLabel.isNotBlank()) append("（$siteLabel）")
+                            append("的观看记录吗？")
+                        },
+                        color = TvTextSecondary,
+                        fontSize = 15.sp,
+                        lineHeight = 22.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TvActionButton(
+                            text = "取消",
+                            fontSize = 16.sp,
+                            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
+                            onClick = {
+                                if (android.os.SystemClock.uptimeMillis() - openedAtMs >= 200L) {
+                                    pendingDeleteHistoryItem = null
+                                }
+                            }
+                        )
+                        TvActionButton(
+                            text = "删除",
+                            accent = true,
+                            fontSize = 16.sp,
+                            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
+                            focusRequester = deleteBtnFocusReq,
+                            onClick = {
+                                if (android.os.SystemClock.uptimeMillis() - openedAtMs >= 220L) {
+                                    watchHistory = repo.removeWatchHistoryItem(target.siteKey, target.vodId)
+                                    pendingDeleteHistoryItem = null
+                                    Toast.makeText(context, "已删除「${target.vodName}」的观看记录", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
     }
 
     // ==================== 观看历史弹窗 ====================
