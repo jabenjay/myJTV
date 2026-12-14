@@ -107,7 +107,16 @@ class TvBoxRepository(context: Context) {
     private val gson = Gson()
 
     private val searchDispatcher by lazy {
-        java.util.concurrent.Executors.newFixedThreadPool(24).asCoroutineDispatcher()
+        val tf = java.util.concurrent.ThreadFactory { r ->
+            Thread({
+                runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+                r.run()
+            }, "jtv-search-worker").apply {
+                isDaemon = true
+                priority = Thread.MIN_PRIORITY + 1
+            }
+        }
+        java.util.concurrent.Executors.newFixedThreadPool(12, tf).asCoroutineDispatcher()
     }
 
 
@@ -582,7 +591,10 @@ class TvBoxRepository(context: Context) {
         BUILTIN_DIRECT_CMS_SITES.forEach { s ->
             if (seenKeys.add(siteDedupeSignature(s))) result.add(s)
         }
-        val subs = getSubscriptions()
+        val blockAdult = getBlockAdultContent()
+        val subs = getSubscriptions().filter { sub ->
+            sub.enabled && (!blockAdult || !isAdultSubscription(sub))
+        }
         val toFetchSubs = mutableListOf<TvBoxSubscription>()
         val multiRepoTargets = mutableListOf<Pair<TvBoxSubscription, TvBoxRepoEntry>>()
 
@@ -820,7 +832,7 @@ class TvBoxRepository(context: Context) {
         val prioritized = sites
             .filter { !it.isHttpDirectSupported && !it.isXbpqOrXyq && it.isSpiderPlugin && it.searchable }
             .sortedByDescending { isCloudDrivePrioritySite(it) }
-            .take(4)
+            .take(8)
         if (prioritized.isNotEmpty()) {
             spiderManager.prewarmPlugins(prioritized, "")
         }
@@ -1441,11 +1453,12 @@ class TvBoxRepository(context: Context) {
         val pathPart = if (semiIdx >= 0) t.substring(0, semiIdx).trim() else t
         val suffixPart = if (semiIdx >= 0) t.substring(semiIdx) else ""
         if (pathPart.contains(" ") || pathPart.contains("\n")) return t
+        val normalizedBase = normalizeIdnUrl(baseUrl)
         val resolved = runCatching {
-            if (baseUrl.startsWith("http://", ignoreCase = true) || baseUrl.startsWith("https://", ignoreCase = true)) {
-                URI(baseUrl).resolve(pathPart).toString()
-            } else pathPart
-        }.getOrDefault(pathPart)
+            if (normalizedBase.startsWith("http://", ignoreCase = true) || normalizedBase.startsWith("https://", ignoreCase = true)) {
+                normalizeIdnUrl(URI(normalizedBase).resolve(pathPart).toString())
+            } else normalizeIdnUrl(pathPart)
+        }.getOrDefault(normalizeIdnUrl(pathPart))
         return resolved + suffixPart
     }
 
@@ -1780,8 +1793,8 @@ class TvBoxRepository(context: Context) {
             otherPlugins.sortedByDescending { siteLaunchPriority(it) }.take(60)
         val cloudTargetKeys = cloudPlugins.map { it.key }.toSet()
         val targets = httpTargets + pluginTargets
-        val httpThreads = threads.coerceIn(16, 28)
-        val pluginThreads = 14
+        val httpThreads = threads.coerceIn(10, 16)
+        val pluginThreads = 12
         appendSearchLog("searchStart: kw=\"$keyword\", http=${httpTargets.size}($httpThreads), plugin=${pluginTargets.size}(cloud=${cloudPlugins.size},$pluginThreads)")
         if (targets.isEmpty()) return@withContext emptyList()
         val normKw = normalizeSearchText(keyword)
@@ -1813,9 +1826,10 @@ class TvBoxRepository(context: Context) {
             )
         }
 
-        // 双通道独立信号量：HTTP 直连与插件/网盘互不阻塞
+        // 三通道独立信号量：HTTP 直连、网盘插件、普通插件完全隔离，网盘源永不被普通插件排队拖慢
         val httpSem = Semaphore(httpThreads)
-        val pluginSem = Semaphore(pluginThreads)
+        val cloudSem = Semaphore(8)
+        val otherPluginSem = Semaphore(4)
         // Triple(isHttp, isCloud, items)
         val channel = Channel<Triple<Boolean, Boolean, List<VodItem>>>(Channel.UNLIMITED)
         val errHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
@@ -1838,20 +1852,22 @@ class TvBoxRepository(context: Context) {
         }
         val pluginJobs = pluginTargets.map { site ->
             bgScope.launch {
-                if (getSiteReputation(site.key) < 0) {
+                val isCloud = site.key in cloudTargetKeys
+                if (!isCloud && getSiteReputation(site.key) < 0) {
                     kotlinx.coroutines.delay(250L)
                 }
-                val isCloud = site.key in cloudTargetKeys
+                val sem = if (isCloud) cloudSem else otherPluginSem
                 val part = runCatching {
-                    pluginSem.withPermit {
+                    sem.withPermit {
                         val toMs = when {
-                            isCloud && site.isSpiderPlugin -> 12_000L
+                            isCloud && site.isSpiderPlugin -> 16_000L
+                            isCloud -> 12_000L
                             site.isPythonSpider -> 8_000L
                             site.isSpiderPlugin -> 10_000L
                             else -> 6_000L
                         }
                         withTimeoutOrNull(toMs) {
-                            searchSite(site, keyword)
+                            searchSite(site, keyword, isCloudPriority = isCloud)
                         }.orEmpty()
                     }
                 }.getOrDefault(emptyList())
@@ -1870,7 +1886,7 @@ class TvBoxRepository(context: Context) {
         val cloudTargetsCount = cloudPlugins.size
         val httpEarlyStopThreshold = (httpTargets.size * 0.75).toInt()
         try {
-            withTimeoutOrNull(20_000L) {
+            withTimeoutOrNull(24_000L) {
                 while (receivedCount < targets.size) {
                     val (isHttp, isCloud, part) = channel.receive()
                     receivedCount++
@@ -1890,7 +1906,7 @@ class TvBoxRepository(context: Context) {
                             }
                         }
                         val now = System.currentTimeMillis()
-                        if (addedHigh && onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 220L)) {
+                        if (addedHigh && onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 500L)) {
                             lastEmitAt = now
                             onPartialResults.invoke(sortHighRel(highRelList))
                         }
@@ -1898,8 +1914,8 @@ class TvBoxRepository(context: Context) {
                     val elapsed = System.currentTimeMillis() - searchStartMs
                     val cloudDone = cloudTargetsCount == 0 ||
                         cloudReceivedCount >= cloudTargetsCount ||
-                        (cloudReceivedCount >= (cloudTargetsCount * 0.75).toInt().coerceAtLeast(1) && elapsed >= 9_000L) ||
-                        elapsed >= 12_500L
+                        (cloudReceivedCount >= (cloudTargetsCount * 0.75).toInt().coerceAtLeast(1) && elapsed >= 10_500L) ||
+                        elapsed >= 16_000L
                     if (highRelList.size >= 45 && httpReceivedCount >= httpEarlyStopThreshold && cloudDone && elapsed >= 5_000L) {
                         break
                     }
@@ -1961,7 +1977,12 @@ class TvBoxRepository(context: Context) {
         finalOrdered
     }
 
-    suspend fun searchSite(site: TvBoxSite, keyword: String, page: Int = 1): List<VodItem> {
+    suspend fun searchSite(
+        site: TvBoxSite,
+        keyword: String,
+        page: Int = 1,
+        isCloudPriority: Boolean = false
+    ): List<VodItem> {
         val blockAdult = getBlockAdultContent()
         if (blockAdult && isAdultSite(site)) return emptyList()
         if (!site.isAnySupported || !site.searchable) return emptyList()
@@ -1969,7 +1990,14 @@ class TvBoxRepository(context: Context) {
         if (!site.isHttpDirectSupported) {
             if (!site.isXbpqOrXyq && !site.isPythonSpider && !site.isJsSpider && !getEnableJarSpider()) return emptyList()
             val jarUrl = if (getEnableJarSpider()) site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() } else ""
-            val res = runCatching { spiderManager.searchContent(site, jarUrl, keyword.trim()) }
+            val res = runCatching {
+                spiderManager.searchContent(
+                    site = site,
+                    configSpiderUrl = jarUrl,
+                    keyword = keyword.trim(),
+                    isCloudPriority = isCloudPriority || isCloudDrivePrioritySite(site)
+                )
+            }
             val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
             val rawItems = res.getOrDefault(emptyList())
             val items = if (blockAdult) rawItems.filterNot { isAdultVodItem(it) } else rawItems

@@ -8,6 +8,7 @@ import com.chaquo.python.android.AndroidPlatform
 import com.dokar.quickjs.binding.function
 import com.dokar.quickjs.quickJs
 import dalvik.system.DexClassLoader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -18,6 +19,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.IDN
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -52,7 +54,7 @@ class TvBoxSpiderManager(
     private val drpyRunnerCode: String by lazy {
         appContext.assets.open("tvbox_drpy_runner.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
     }
-    private val loaderMutex = Mutex()
+    private val jarLoadMutexes = ConcurrentHashMap<String, Mutex>()
     private val classLoaders = ConcurrentHashMap<String, DexClassLoader>()
     private val failedJarCooldown = ConcurrentHashMap<String, Long>()
 
@@ -292,19 +294,25 @@ class TvBoxSpiderManager(
             prioritySites.forEach { s ->
                 if (s.jar.isNotBlank()) add(s.jar)
             }
-        }.map { cleanJarUrl(it) }.filter { it.startsWith("http", ignoreCase = true) }.distinct().take(2)
+        }.map { cleanJarUrl(it) }.filter { it.startsWith("http", ignoreCase = true) }.distinct().take(4)
 
         for (jar in jarUrls) {
             runCatching { getClassLoader(jar) }
-            kotlinx.coroutines.delay(260L)
-        }
-        for (site in prioritySites.take(4)) {
-            runCatching { getSpiderInstance(site, configSpiderUrl) }
             kotlinx.coroutines.delay(180L)
+        }
+        for (site in prioritySites.take(8)) {
+            runCatching { getSpiderInstance(site, configSpiderUrl) }
+            kotlinx.coroutines.delay(120L)
         }
     }
     private val spiderInstances = ConcurrentHashMap<String, Any>()
-    private val spiderSearchSem = Semaphore(6)
+    private val cloudSearchSem = Semaphore(8)
+    private val spiderSearchSem = Semaphore(4)
+    private val spiderInitHandler: android.os.Handler by lazy {
+        val ht = android.os.HandlerThread("JtvSpiderInit", android.os.Process.THREAD_PRIORITY_BACKGROUND)
+        ht.start()
+        android.os.Handler(ht.looper)
+    }
 
     private val sslFactory by lazy {
         runCatching {
@@ -330,16 +338,31 @@ class TvBoxSpiderManager(
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
+    private fun normalizeIdnUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        val urlObj = runCatching { URL(trimmed) }.getOrNull() ?: return trimmed
+        val host = urlObj.host ?: return trimmed
+        if (host.isEmpty() || host.all { it.code < 128 }) return trimmed
+        val asciiHost = runCatching { IDN.toASCII(host) }.getOrDefault(host)
+        if (asciiHost == host) return trimmed
+        val schemeEnd = trimmed.indexOf("://")
+        if (schemeEnd < 0) return trimmed
+        val hostStart = trimmed.indexOf(host, startIndex = schemeEnd + 3)
+        if (hostStart < 0) return trimmed
+        return trimmed.substring(0, hostStart) + asciiHost + trimmed.substring(hostStart + host.length)
+    }
+
     private fun downloadBytes(rawUrl: String, timeoutMs: Int = 10_000): ByteArray {
-        val candidates = if (GitHubMirrorHelper.isGitHubResourceUrl(rawUrl) && GitHubMirrorHelper.isEnabled(appContext)) {
-            GitHubMirrorHelper.buildCandidateUrls(appContext, rawUrl)
+        val normalizedRaw = normalizeIdnUrl(rawUrl)
+        val candidates = if (GitHubMirrorHelper.isGitHubResourceUrl(normalizedRaw) && GitHubMirrorHelper.isEnabled(appContext)) {
+            GitHubMirrorHelper.buildCandidateUrls(appContext, normalizedRaw)
         } else {
-            listOf(rawUrl)
+            listOf(normalizedRaw)
         }
         var lastErr: Throwable? = null
         for (cand in candidates) {
             val res = runCatching {
-                var cur = cand
+                var cur = normalizeIdnUrl(cand)
                 var redirects = 0
                 while (redirects < 5) {
                     val conn = (URL(cur).openConnection() as HttpURLConnection).apply {
@@ -358,7 +381,7 @@ class TvBoxSpiderManager(
                         if (code in 300..399) {
                             val loc = conn.getHeaderField("Location")?.trim()
                             if (!loc.isNullOrBlank()) {
-                                cur = URL(URL(cur), loc).toString()
+                                cur = normalizeIdnUrl(URL(URL(cur), loc).toString())
                                 redirects++
                                 continue
                             }
@@ -378,23 +401,24 @@ class TvBoxSpiderManager(
     }
 
     private suspend fun getClassLoader(jarSpec: String): DexClassLoader? = withContext(Dispatchers.IO) {
-        val url = cleanJarUrl(jarSpec)
+        val url = normalizeIdnUrl(cleanJarUrl(jarSpec))
         if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
             return@withContext null
         }
         val failAt = failedJarCooldown[url]
-        if (failAt != null && System.currentTimeMillis() - failAt < 15_000L) return@withContext null
+        if (failAt != null && System.currentTimeMillis() - failAt < 8_000L) return@withContext null
         classLoaders[url]?.let { return@withContext it }
-        loaderMutex.withLock {
+        val urlMutex = jarLoadMutexes.getOrPut(url) { Mutex() }
+        urlMutex.withLock {
             val failAtLocked = failedJarCooldown[url]
-            if (failAtLocked != null && System.currentTimeMillis() - failAtLocked < 15_000L) return@withLock null
+            if (failAtLocked != null && System.currentTimeMillis() - failAtLocked < 8_000L) return@withLock null
             classLoaders[url]?.let { return@withLock it }
             val loaded = runCatching {
                 runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
                 val hash = md5Hex(url)
                 val jarFile = File(jarCacheDir, "$hash.jar")
                 if (!jarFile.exists() || jarFile.length() < 1024L) {
-                    val bytes = downloadBytes(url, 20_000)
+                    val bytes = downloadBytes(url, 12_000)
                     if (bytes.size > 40 * 1024 * 1024) {
                         throw IllegalStateException("插件包体积过大 (${bytes.size / (1024 * 1024)}MB)")
                     }
@@ -425,24 +449,32 @@ class TvBoxSpiderManager(
             }
             if (loaded.isFailure) {
                 val err = loaded.exceptionOrNull()
+                if (err is CancellationException) throw err
                 failedJarCooldown[url] = System.currentTimeMillis()
                 onLog?.invoke("[JAR-ERR] $url -> ${err?.javaClass?.simpleName}: ${err?.message}")
                 return@withLock null
             }
             val (loader, sizeBytes) = loaded.getOrThrow()
             TvBoxCloudDriveAuthManager.syncToSpiderStorage(appContext)
-            // Init.init 仅传 appContext，不注入前台 Activity，彻底阻止第三方 spider.jar 在启动/搜索时弹出 Go 代理或下载进度条弹窗并阻塞操作
-            withContext(Dispatchers.Main) {
-                runCatching {
-                    val initCls = loader.loadClass("com.github.catvod.spider.Init")
-                    val mCtx = runCatching { initCls.getMethod("init", Context::class.java) }.getOrNull()
-                    if (mCtx != null) {
-                        runCatching { mCtx.invoke(null, appContext) }
-                    } else if (appContext is android.app.Application) {
-                        initCls.getMethod("init", android.app.Application::class.java).invoke(null, appContext)
+            // Init.init 放到独立后台 HandlerThread（带 Looper 且后台优先级）执行，既兼容内部 new Handler()，又彻底避免阻塞 Android 主线程导致搜索画面卡死
+            val initLatch = java.util.concurrent.CountDownLatch(1)
+            spiderInitHandler.post {
+                try {
+                    runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+                    runCatching {
+                        val initCls = loader.loadClass("com.github.catvod.spider.Init")
+                        val mCtx = runCatching { initCls.getMethod("init", Context::class.java) }.getOrNull()
+                        if (mCtx != null) {
+                            runCatching { mCtx.invoke(null, appContext) }
+                        } else if (appContext is android.app.Application) {
+                            initCls.getMethod("init", android.app.Application::class.java).invoke(null, appContext)
+                        }
                     }
+                } finally {
+                    initLatch.countDown()
                 }
             }
+            runCatching { initLatch.await(3_000L, java.util.concurrent.TimeUnit.MILLISECONDS) }
             onLog?.invoke("[JAR-OK] 加载成功: $url (${sizeBytes / 1024}KB)")
             classLoaders[url] = loader
             loader
@@ -543,6 +575,7 @@ class TvBoxSpiderManager(
     }
 
     private suspend fun getSpiderInstance(site: TvBoxSite, configSpiderUrl: String): Any? = withContext(Dispatchers.IO) {
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
         val jarSpec = site.jar.ifBlank { configSpiderUrl }
         val cleanJar = cleanJarUrl(jarSpec)
         if (cleanJar.isBlank()) return@withContext null
@@ -673,14 +706,21 @@ class TvBoxSpiderManager(
             null
         }
 
-    suspend fun searchContent(site: TvBoxSite, configSpiderUrl: String, keyword: String): List<VodItem> =
+    suspend fun searchContent(
+        site: TvBoxSite,
+        configSpiderUrl: String,
+        keyword: String,
+        isCloudPriority: Boolean = false
+    ): List<VodItem> =
         withContext(Dispatchers.IO) {
-            spiderSearchSem.withPermit {
+            val sem = if (isCloudPriority) cloudSearchSem else spiderSearchSem
+            sem.withPermit {
                 runCatching { searchContentInternal(site, configSpiderUrl, keyword) }.getOrDefault(emptyList())
             }
         }
 
     private suspend fun searchContentInternal(site: TvBoxSite, configSpiderUrl: String, keyword: String): List<VodItem> {
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
             if (site.isPythonSpider) {
                 val pyPath = resolvePythonScriptPath(site)
                 if (pyPath != null) {
@@ -716,24 +756,29 @@ class TvBoxSpiderManager(
                     val m2 = runCatching {
                         inst.javaClass.getMethod("searchContent", String::class.java, Boolean::class.javaPrimitiveType)
                     }.getOrNull()
+                    val m3 = runCatching {
+                        inst.javaClass.getMethod(
+                            "searchContent",
+                            String::class.java,
+                            Boolean::class.javaPrimitiveType,
+                            String::class.java
+                        )
+                    }.getOrNull()
+                    var out: String? = null
                     if (m2 != null) {
-                        m2.invoke(inst, keyword, false) as? String
-                    } else {
-                        val m3 = runCatching {
-                            inst.javaClass.getMethod(
-                                "searchContent",
-                                String::class.java,
-                                Boolean::class.javaPrimitiveType,
-                                String::class.java
-                            )
-                        }.getOrNull()
-                        if (m3 != null) {
-                            m3.invoke(inst, keyword, false, "1") as? String
-                        } else {
-                            inst.javaClass.getMethod("searchContent", String::class.java)
-                                .invoke(inst, keyword) as? String
-                        }
+                        out = runCatching { m2.invoke(inst, keyword, false) as? String }.getOrNull()
                     }
+                    if (out.isNullOrBlank() && m3 != null) {
+                        out = runCatching { m3.invoke(inst, keyword, false, "1") as? String }.getOrNull()
+                    }
+                    if (out.isNullOrBlank() && m2 != null) {
+                        out = runCatching { m2.invoke(inst, keyword, true) as? String }.getOrNull()
+                    }
+                    if (out.isNullOrBlank() && m2 == null && m3 == null) {
+                        out = inst.javaClass.getMethod("searchContent", String::class.java)
+                            .invoke(inst, keyword) as? String
+                    }
+                    out
                 }
                 if (res.isFailure) {
                     val err = res.exceptionOrNull()

@@ -4376,6 +4376,25 @@ fun TvBoxScreen(
                                                                             contentDescription = h.vodName,
                                                                             modifier = Modifier.fillMaxSize()
                                                                         )
+                                                                        val histSiteLabel = h.siteName.ifBlank { h.siteKey }
+                                                                        if (histSiteLabel.isNotBlank()) {
+                                                                            Box(
+                                                                                modifier = Modifier
+                                                                                    .align(Alignment.TopStart)
+                                                                                    .padding(6.dp)
+                                                                                    .clip(RoundedCornerShape(6.dp))
+                                                                                    .background(Color.Black.copy(alpha = 0.68f))
+                                                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                                            ) {
+                                                                                TvSingleLineText(
+                                                                                    text = histSiteLabel,
+                                                                                    color = Color(0xFF7DD3FC),
+                                                                                    fontSize = 10.5.sp,
+                                                                                    fontWeight = FontWeight.SemiBold,
+                                                                                    marquee = isFocused
+                                                                                )
+                                                                            }
+                                                                        }
                                                                         if (h.episodeName.isNotBlank()) {
                                                                             Surface(
                                                                                 color = Color(0xA6334155),

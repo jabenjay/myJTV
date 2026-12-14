@@ -804,13 +804,24 @@ fun TvSearchPane(
             } else {
                 // 搜索结果区（含聚合搜源状态、增量测速重排、站点过滤）
                 val siteBuckets = remember(searchResultItems) {
+                    val cloudHints = listOf(
+                        "玩偶", "四盘", "4盘", "网盘", "木偶", "蜡笔", "闪电", "二小", "虎斑", "雷鲸",
+                        "欧哥", "至臻", "多多", "天翼", "夸克", "阿里", "百度", "云盘", "小纸条", "米搜",
+                        "米盘", "盘他", "夸搜", "盘se", "立播", "小米", "优汐", "盘搜", "易搜", "影搜",
+                        "wogg", "fourpan", "pansou", "pansearch", "quark", "alipan"
+                    )
                     searchResultItems
                         .groupBy { it.siteKey }
                         .map { (sKey, list) ->
                             val sName = list.firstOrNull { it.siteName.isNotBlank() }?.siteName ?: sKey
                             Triple(sKey, sName, list.size)
                         }
-                        .sortedByDescending { it.third }
+                        .sortedWith(
+                            compareByDescending<Triple<String, String, Int>> { (sKey, sName, _) ->
+                                val h = "$sKey $sName".lowercase()
+                                if (!h.contains("玩偶姐姐") && cloudHints.any { h.contains(it) }) 1 else 0
+                            }.thenByDescending { it.third }
+                        )
                 }
                 val filteredResults = remember(searchResultItems, selectedSiteKey) {
                     val base = if (selectedSiteKey.isBlank()) searchResultItems
