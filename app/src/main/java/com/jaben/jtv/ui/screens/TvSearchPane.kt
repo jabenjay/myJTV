@@ -1278,6 +1278,7 @@ private fun TvSearchResultCard(
                 color = TvTextPrimary,
                 fontSize = 15.5.sp,
                 fontWeight = FontWeight.SemiBold,
+                marquee = isFocused,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
             )
         }

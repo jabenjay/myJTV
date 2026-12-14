@@ -399,22 +399,32 @@ fun TvActionButton(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TvSingleLineText(
     text: String,
     modifier: Modifier = Modifier,
     color: Color = Color.Unspecified,
     fontSize: TextUnit = TextUnit.Unspecified,
-    fontWeight: FontWeight? = null
+    fontWeight: FontWeight? = null,
+    marquee: Boolean = false
 ) {
     Text(
         text = text,
-        modifier = modifier,
+        modifier = if (marquee) {
+            modifier.basicMarquee(
+                iterations = Int.MAX_VALUE,
+                initialDelayMillis = 300,
+                velocity = 48.dp
+            )
+        } else {
+            modifier
+        },
         color = color,
         fontSize = fontSize,
         fontWeight = fontWeight,
         maxLines = 1,
         softWrap = false,
-        overflow = TextOverflow.Ellipsis
+        overflow = if (marquee) TextOverflow.Clip else TextOverflow.Ellipsis
     )
 }

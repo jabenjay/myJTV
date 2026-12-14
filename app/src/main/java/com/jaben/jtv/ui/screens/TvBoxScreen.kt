@@ -3120,6 +3120,7 @@ fun TvBoxScreen(
             pendingUpdateInfo != null -> pendingUpdateInfo = null
             showAppSettingsDialog -> showAppSettingsDialog = false
             showSkipSettingsDialog -> showSkipSettingsDialog = false
+            showFullscreenSourcePicker -> showFullscreenSourcePicker = false
             isFullscreen -> {
                 if (showFullscreenEpisodePicker) {
                     showFullscreenEpisodePicker = false
@@ -3330,15 +3331,24 @@ fun TvBoxScreen(
         Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
             sharedDetailPlayer(true)
             if (showFullscreenEpisodePicker) {
+                BackHandler(enabled = true) { showFullscreenEpisodePicker = false }
                 val fsEpisodes = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black.copy(alpha = 0.25f))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { showFullscreenEpisodePicker = false }
+                        .onPreviewKeyEvent { ev ->
+                            val code = ev.nativeKeyEvent.keyCode
+                            if (code == android.view.KeyEvent.KEYCODE_BACK || code == android.view.KeyEvent.KEYCODE_ESCAPE) {
+                                if (ev.type == KeyEventType.KeyUp) {
+                                    showFullscreenEpisodePicker = false
+                                }
+                                true
+                            } else false
+                        }
+                        .pointerInput(Unit) {
+                            detectTapGestures { showFullscreenEpisodePicker = false }
+                        }
                 ) {
                     Surface(
                         color = Color(0xC2383A40),
@@ -3348,10 +3358,9 @@ fun TvBoxScreen(
                             .padding(end = 16.dp, top = 16.dp, bottom = 16.dp)
                             .fillMaxWidth(0.50f)
                             .fillMaxHeight()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {}
+                            .pointerInput(Unit) {
+                                detectTapGestures { /* 阻止点击穿透到遮罩层，但不抢夺 TV 焦点 */ }
+                            }
                     ) {
                         Column(
                             modifier = Modifier.fillMaxSize().padding(12.dp),
@@ -3392,235 +3401,6 @@ fun TvBoxScreen(
                                         playEpisode(detail, currentLineIndex, eIdx, 0L)
                                     }
                                 )
-                            }
-                        }
-                    }
-                }
-            }
-            if (showFullscreenSourcePicker) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.25f))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { showFullscreenSourcePicker = false }
-                ) {
-                    Surface(
-                        color = Color(0xC2383A40),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 16.dp, top = 16.dp, bottom = 16.dp)
-                            .width(340.dp)
-                            .fillMaxHeight()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {}
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxSize().padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "切换片源 (${fullscreenSourceCandidates.size})",
-                                    color = Color.White,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (isLoadingFullscreenSources) {
-                                    CircularProgressIndicator(
-                                        color = Color.White,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                } else {
-                                    IconButton(
-                                        onClick = { refreshFullscreenSourcePicker(detail) },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新测速", tint = Color.White, modifier = Modifier.size(17.dp))
-                                    }
-                                }
-                                IconButton(
-                                    onClick = { showFullscreenSourcePicker = false },
-                                    modifier = Modifier.size(28.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                            if (fullscreenSourceCandidates.isEmpty()) {
-                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = if (isLoadingFullscreenSources) "正在搜索并测速可用片源..." else "暂无其他可用片源",
-                                        color = Color.White.copy(alpha = 0.78f),
-                                        fontSize = 12.sp
-                                    )
-                                }
-                            } else {
-                                val sourceListState = rememberLazyListState()
-                                val pullRefreshConn = remember(detail, isLoadingFullscreenSources) {
-                                    object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
-                                        override fun onPostScroll(
-                                            consumed: Offset,
-                                            available: Offset,
-                                            source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
-                                        ): Offset {
-                                            if (available.y > 24f &&
-                                                sourceListState.firstVisibleItemIndex == 0 &&
-                                                sourceListState.firstVisibleItemScrollOffset == 0 &&
-                                                !isLoadingFullscreenSources
-                                            ) {
-                                                refreshFullscreenSourcePicker(detail)
-                                            }
-                                            return Offset.Zero
-                                        }
-                                    }
-                                }
-                                LazyColumn(
-                                    state = sourceListState,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .nestedScroll(pullRefreshConn)
-                                ) {
-                                    val targetFocusIdx = fullscreenSourceCandidates.indexOfFirst {
-                                        it.siteKey == detail.item.siteKey && it.vodId == detail.item.vodId
-                                    }.let { if (it >= 0) it else 0 }
-                                    itemsIndexed(fullscreenSourceCandidates) { idx, cand ->
-                                        val isCurrent = cand.siteKey == detail.item.siteKey && cand.vodId == detail.item.vodId
-                                        val srcFocusReq = if (idx == targetFocusIdx) remember { FocusRequester() } else null
-                                        if (srcFocusReq != null) {
-                                            LaunchedEffect(showFullscreenSourcePicker, fullscreenSourceCandidates.size) {
-                                                kotlinx.coroutines.delay(60L)
-                                                runCatching { srcFocusReq.requestFocus() }
-                                            }
-                                        }
-                                        TvFocusCard(
-                                            onClick = {
-                                                showFullscreenSourcePicker = false
-                                                switchToSourceCandidate(cand)
-                                            },
-                                            selected = isCurrent,
-                                            focusScale = 1.03f,
-                                            focusRequester = srcFocusReq,
-                                            shape = RoundedCornerShape(8.dp),
-                                            containerColor = if (isCurrent) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f),
-                                            focusedContainerColor = Color(0xFF1E293B),
-                                            focusedBorderColor = if (TvIsDarkTheme) TvFocusBorderColor else Color(0xFF38BDF8),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) { _ ->
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.weight(1f),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                ) {
-                                                    Text(
-                                                        text = cand.siteName.ifBlank { cand.siteKey },
-                                                        color = if (isCurrent) Color(0xFF73D1FF) else Color.White,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.weight(1f, fill = false)
-                                                    )
-                                                    if (isCurrent) {
-                                                        Surface(
-                                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                                                            shape = RoundedCornerShape(4.dp)
-                                                        ) {
-                                                            Text(
-                                                                text = "当前",
-                                                                color = Color.White,
-                                                                fontSize = 9.5.sp,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                maxLines = 1,
-                                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                val epInfoText = when {
-                                                    cand.episodeCount > 0 -> "共${cand.episodeCount}集"
-                                                    cand.vodRemarks.isNotBlank() -> cand.vodRemarks
-                                                    else -> ""
-                                                }
-                                                if (epInfoText.isNotBlank()) {
-                                                    Text(
-                                                        text = epInfoText,
-                                                        color = Color.White.copy(alpha = 0.78f),
-                                                        fontSize = 10.5.sp,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.widthIn(max = 78.dp)
-                                                    )
-                                                }
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                                ) {
-                                                    if (cand.resolutionLabel.isNotBlank()) {
-                                                        Surface(
-                                                            color = Color(0xCC1E6FE6),
-                                                            shape = RoundedCornerShape(4.dp)
-                                                        ) {
-                                                            Text(
-                                                                text = cand.resolutionLabel,
-                                                                color = Color.White,
-                                                                fontSize = 9.5.sp,
-                                                                fontWeight = FontWeight.Bold,
-                                                                maxLines = 1,
-                                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                    if (cand.speedKbps > 0.0) {
-                                                        val spdStr = if (cand.speedKbps >= 1024.0) {
-                                                            String.format(java.util.Locale.US, "%.1fMB/s", cand.speedKbps / 1024.0)
-                                                        } else {
-                                                            "${cand.speedKbps.toInt()}KB/s"
-                                                        }
-                                                        val spdColor = when {
-                                                            cand.speedKbps >= 1024.0 -> Color(0xFF4CD964)
-                                                            cand.speedKbps >= 300.0 -> Color(0xFFFFA726)
-                                                            else -> Color.White.copy(alpha = 0.8f)
-                                                        }
-                                                        Text(spdStr, color = spdColor, fontSize = 10.sp, maxLines = 1)
-                                                    }
-                                                    if (cand.latencyMs > 0) {
-                                                        val latStr = if (cand.latencyMs >= 1000) {
-                                                            String.format(java.util.Locale.US, "%.1fs", cand.latencyMs / 1000f)
-                                                        } else {
-                                                            "${cand.latencyMs}ms"
-                                                        }
-                                                        val latColor = when {
-                                                            cand.latencyMs < 600 -> Color(0xFF4CD964)
-                                                            cand.latencyMs < 1500 -> Color(0xFFFFA726)
-                                                            else -> Color.White.copy(alpha = 0.78f)
-                                                        }
-                                                        Text(latStr, color = latColor, fontSize = 10.sp, maxLines = 1)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
                             }
                         }
                     }
@@ -4616,6 +4396,7 @@ fun TvBoxScreen(
                                                                         color = TvTextPrimary,
                                                                         fontSize = 16.sp,
                                                                         fontWeight = FontWeight.SemiBold,
+                                                                        marquee = isFocused,
                                                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                                                                     )
                                                                 }
@@ -4759,6 +4540,7 @@ fun TvBoxScreen(
                                                                 color = TvTextPrimary,
                                                                 fontSize = 16.sp,
                                                                 fontWeight = FontWeight.SemiBold,
+                                                                marquee = isFocused,
                                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                                                             )
                                                         }
@@ -4997,6 +4779,260 @@ fun TvBoxScreen(
                 loadSubscription(activeSub, silent = true)
             }
             Toast.makeText(context, "已关闭屏蔽成人内容，正在重新整理源站点", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    if (showFullscreenSourcePicker && selectedDetail != null) {
+        val pickerDetail = selectedDetail!!
+        Dialog(
+            onDismissRequest = { showFullscreenSourcePicker = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            val closeBtnFocusReq = remember { FocusRequester() }
+            val sourceFocusReqs = remember { mutableMapOf<Int, FocusRequester>() }
+            val sourceListState = rememberLazyListState()
+            val targetFocusIdx = remember(fullscreenSourceCandidates, pickerDetail.item.siteKey, pickerDetail.item.vodId) {
+                fullscreenSourceCandidates.indexOfFirst {
+                    it.siteKey == pickerDetail.item.siteKey && it.vodId == pickerDetail.item.vodId
+                }.let { if (it >= 0) it else 0 }
+            }
+            var hasAutoFocusedList by remember { mutableStateOf(false) }
+            LaunchedEffect(fullscreenSourceCandidates.size, targetFocusIdx) {
+                if (fullscreenSourceCandidates.isEmpty()) {
+                    kotlinx.coroutines.delay(60L)
+                    runCatching { closeBtnFocusReq.requestFocus() }
+                } else if (!hasAutoFocusedList) {
+                    if (targetFocusIdx > 0) {
+                        runCatching { sourceListState.scrollToItem(targetFocusIdx) }
+                    }
+                    kotlinx.coroutines.delay(70L)
+                    val ok = runCatching {
+                        sourceFocusReqs[targetFocusIdx]?.requestFocus()
+                        true
+                    }.getOrDefault(false)
+                    if (!ok) {
+                        kotlinx.coroutines.delay(140L)
+                        runCatching {
+                            (sourceFocusReqs[targetFocusIdx] ?: sourceFocusReqs[0])?.requestFocus()
+                        }
+                    }
+                    hasAutoFocusedList = true
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.35f))
+                    .pointerInput(Unit) {
+                        detectTapGestures { showFullscreenSourcePicker = false }
+                    }
+            ) {
+                Surface(
+                    color = Color(0xD8252830),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 16.dp, top = 16.dp, bottom = 16.dp)
+                        .width(340.dp)
+                        .fillMaxHeight()
+                        .pointerInput(Unit) {
+                            detectTapGestures { /* 阻止点击穿透到遮罩层 */ }
+                        }
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "切换片源 (${fullscreenSourceCandidates.size})",
+                                color = Color.White,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isLoadingFullscreenSources) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            } else {
+                                IconButton(
+                                    onClick = { refreshFullscreenSourcePicker(pickerDetail) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = "刷新测速", tint = Color.White, modifier = Modifier.size(17.dp))
+                                }
+                            }
+                            IconButton(
+                                onClick = { showFullscreenSourcePicker = false },
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .focusRequester(closeBtnFocusReq)
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        if (fullscreenSourceCandidates.isEmpty()) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = if (isLoadingFullscreenSources) "正在搜索并测速可用片源..." else "暂无其他可用片源",
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    fontSize = 12.sp
+                                )
+                            }
+                        } else {
+                            val pullRefreshConn = remember(pickerDetail, isLoadingFullscreenSources) {
+                                object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+                                    override fun onPostScroll(
+                                        consumed: Offset,
+                                        available: Offset,
+                                        source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
+                                    ): Offset {
+                                        if (available.y > 24f &&
+                                            sourceListState.firstVisibleItemIndex == 0 &&
+                                            sourceListState.firstVisibleItemScrollOffset == 0 &&
+                                            !isLoadingFullscreenSources
+                                        ) {
+                                            refreshFullscreenSourcePicker(pickerDetail)
+                                        }
+                                        return Offset.Zero
+                                    }
+                                }
+                            }
+                            LazyColumn(
+                                state = sourceListState,
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .nestedScroll(pullRefreshConn)
+                            ) {
+                                itemsIndexed(fullscreenSourceCandidates) { idx, cand ->
+                                    val isCurrent = cand.siteKey == pickerDetail.item.siteKey && cand.vodId == pickerDetail.item.vodId
+                                    val itemReq = remember(idx) { FocusRequester() }
+                                    DisposableEffect(idx) {
+                                        sourceFocusReqs[idx] = itemReq
+                                        onDispose { sourceFocusReqs.remove(idx) }
+                                    }
+                                    TvFocusCard(
+                                        onClick = {
+                                            showFullscreenSourcePicker = false
+                                            switchToSourceCandidate(cand)
+                                        },
+                                        selected = isCurrent,
+                                        focusScale = 1.02f,
+                                        focusRequester = itemReq,
+                                        shape = RoundedCornerShape(8.dp),
+                                        containerColor = if (isCurrent) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f),
+                                        focusedContainerColor = Color(0xFF1E293B),
+                                        focusedBorderColor = Color(0xFF38BDF8),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { _ ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.weight(1f),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = cand.siteName.ifBlank { cand.siteKey },
+                                                    color = if (isCurrent) Color(0xFF73D1FF) else Color.White,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (isCurrent) {
+                                                    Surface(
+                                                        color = Color(0xFF0284C7),
+                                                        shape = RoundedCornerShape(4.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "当前",
+                                                            color = Color.White,
+                                                            fontSize = 9.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                if (cand.episodeCount > 0) {
+                                                    Text(
+                                                        text = "${cand.episodeCount}集",
+                                                        color = Color.White.copy(alpha = 0.78f),
+                                                        fontSize = 10.sp,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                                if (cand.resolutionLabel.isNotBlank()) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(4.dp),
+                                                        color = Color(0xCC1E6FE6)
+                                                    ) {
+                                                        Text(
+                                                            text = cand.resolutionLabel,
+                                                            color = Color.White,
+                                                            fontSize = 9.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                        )
+                                                    }
+                                                }
+                                                if (cand.speedKbps > 0.0) {
+                                                    val spdStr = if (cand.speedKbps >= 1024.0) {
+                                                        String.format(java.util.Locale.US, "%.1fMB/s", cand.speedKbps / 1024.0)
+                                                    } else {
+                                                        "${cand.speedKbps.toInt()}KB/s"
+                                                    }
+                                                    val spdColor = when {
+                                                        cand.speedKbps >= 1024.0 -> Color(0xFF4CD964)
+                                                        cand.speedKbps >= 300.0 -> Color(0xFFFFA726)
+                                                        else -> Color.White.copy(alpha = 0.8f)
+                                                    }
+                                                    Text(spdStr, color = spdColor, fontSize = 10.sp, maxLines = 1)
+                                                }
+                                                if (cand.latencyMs > 0) {
+                                                    val latStr = if (cand.latencyMs >= 1000) {
+                                                        String.format(java.util.Locale.US, "%.1fs", cand.latencyMs / 1000f)
+                                                    } else {
+                                                        "${cand.latencyMs}ms"
+                                                    }
+                                                    val latColor = when {
+                                                        cand.latencyMs < 600 -> Color(0xFF4CD964)
+                                                        cand.latencyMs < 1500 -> Color(0xFFFFA726)
+                                                        else -> Color.White.copy(alpha = 0.78f)
+                                                    }
+                                                    Text(latStr, color = latColor, fontSize = 10.sp, maxLines = 1)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
