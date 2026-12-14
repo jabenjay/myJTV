@@ -147,7 +147,7 @@ class TvBoxRepository(context: Context) {
         private const val KEY_ACTIVE_REPO_URL = "tvbox_active_repo_url"
         private const val KEY_SEARCH_HISTORY = "tvbox_search_history"
         private const val KEY_BLOCK_ADULT_CONTENT = "tvbox_block_adult_content"
-        private const val KEY_ADULT_FILTER_V2 = "tvbox_adult_filter_v2"
+        private const val KEY_ADULT_FILTER_V3 = "tvbox_adult_filter_v3"
         // 站点与影片内容通用的强成人特征词（避免误杀正常电影名）
         private val ADULT_COMMON_KEYWORDS = listOf(
             "18+", "18禁", "18岁", "🔞",
@@ -171,7 +171,10 @@ class TvBoxRepository(context: Context) {
             "森林资源", "乐播资源", "玉兔资源", "奥斯卡资源", "老鸭资源", "滴滴资源", "鲨鱼资源",
             "奶香香", "香奶儿", "黄瓜资源", "色猫", "色南国", "色窝", "辣椒资源", "花魁",
             "百万资源", "大地资源", "美少女资源", "淫水机", "鸡坤", "探探资源", "酷伦理",
-            "优优资源", "白嫖资源", "小湿妹", "小鸡资源", "155资源", "jkun"
+            "优优资源", "白嫖资源", "小湿妹", "小鸡资源", "155资源", "jkun",
+            "桃花资源", "番茄资源", "百花资源", "草莓资源", "茄子资源", "菠萝资源", "樱桃资源", "花椒资源", "老王资源",
+            "hongkongdoll", "hkdoll", "nanataipei", "nana_taipei", "fansone", "jvid",
+            "tokyohot", "tokyo hot", "caribbeancom", "1pondo", "heyzo", "pacopacomama", "10musume"
         )
         // 仅用于站点名/订阅名/URL/分类名的额外特征词（防止误杀正常影视片名如《挪威的森林》）
         private val ADULT_SITE_EXTRA_KEYWORDS = listOf(
@@ -182,7 +185,9 @@ class TvBoxRepository(context: Context) {
             "dadizy", "huakui", "fanhao", "155zy", "semao", "huangcang", "xxzy", "avzy",
             "sezy", "ckzy", "bwzy", "siwazy", "xsmzy", "ttzy", "lajiaozy", "xiangjiaozy",
             "91md", "91jp", "py_91", "tangxin", "madou", "caoliu", "sehuatang", "51cg", "heiliao",
-            "fuli", "lunli", "sebo"
+            "fuli", "lunli", "sebo",
+            "大地", "桃花", "百花", "番茄采集", "快猫", "久久", "久草", "青青草", "精品资源", "91资源", "51资源", "69资源", "1024资源", "2048资源",
+            "taohua", "fanqiezy", "baihuazy", "dadiziyuan", "caomeizy", "qiezizy", "jiucao", "qingqingcao", "99re", "dadi"
         )
         private val ADULT_CATEGORY_KEYWORDS = listOf(
             "伦理", "理论", "福利", "三级", "情色", "色情", "成人", "写真", "午夜", "深夜",
@@ -729,7 +734,7 @@ class TvBoxRepository(context: Context) {
     fun hasUncommentedAdultSitesInMergedConfig(): Boolean {
         if (!getBlockAdultContent()) return false
         if (!mergedSitesFile.exists()) return false
-        if (!prefs.getBoolean(KEY_ADULT_FILTER_V2, false)) return true
+        if (!prefs.getBoolean(KEY_ADULT_FILTER_V3, false)) return true
         val raw = runCatching { mergedSitesFile.readText(Charsets.UTF_8) }.getOrNull() ?: return false
         val loaded = runCatching {
             val type = object : TypeToken<List<TvBoxSite>>() {}.type
@@ -763,7 +768,7 @@ class TvBoxRepository(context: Context) {
         val activeSites: List<TvBoxSite>
         val adultToComment: List<TvBoxSite>
         if (blockAdult) {
-            prefs.edit().putBoolean(KEY_ADULT_FILTER_V2, true).apply()
+            prefs.edit().putBoolean(KEY_ADULT_FILTER_V3, true).apply()
             val (adultFromSites, cleanSites) = sites.partition { isAdultSite(it) }
             activeSites = cleanSites
             val seenAdult = LinkedHashMap<String, TvBoxSite>()
