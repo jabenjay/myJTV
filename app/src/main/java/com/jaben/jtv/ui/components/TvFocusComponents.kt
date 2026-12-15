@@ -114,12 +114,14 @@ fun TvFocusCard(
     focusedBorderColor: Color = TvFocusBorderColor,
     focusedBorderWidth: Dp = 2.dp,
     focusRequester: FocusRequester? = null,
+    playFocusSound: Boolean = true,
     onFocused: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     content: @Composable BoxScope.(isFocused: Boolean) -> Unit
 ) {
     val context = LocalContext.current
     var isFocused by remember { mutableStateOf(false) }
+    var dpadDownAtMs by remember { mutableStateOf(0L) }
     var dpadLongPressTriggered by remember { mutableStateOf(false) }
     val cardCenterXY = remember { floatArrayOf(Float.NaN, Float.NaN) }
     val liquidMode = TvIsLiquidGlass
@@ -258,7 +260,7 @@ fun TvFocusCard(
                 val becameFocused = state.isFocused && !isFocused
                 isFocused = state.isFocused
                 if (state.isFocused) {
-                    if (becameFocused) {
+                    if (becameFocused && playFocusSound) {
                         TvSoundEffectManager.playMoveTick(context)
                     }
 
@@ -271,26 +273,32 @@ fun TvFocusCard(
                         when (ev.type) {
                             KeyEventType.KeyDown -> {
                                 if (ev.nativeKeyEvent.repeatCount == 0) {
+                                    dpadDownAtMs = android.os.SystemClock.uptimeMillis()
                                     dpadLongPressTriggered = false
-                                    false
-                                } else if (ev.nativeKeyEvent.isLongPress || ev.nativeKeyEvent.repeatCount >= 1) {
-                                    if (!dpadLongPressTriggered) {
+                                    // 消费 KeyDown，防止 combinedClickable 同时启动自己的短阈值长按计时器
+                                    true
+                                } else {
+                                    val heldMs = if (dpadDownAtMs > 0L) {
+                                        android.os.SystemClock.uptimeMillis() - dpadDownAtMs
+                                    } else 0L
+                                    if (!dpadLongPressTriggered && dpadDownAtMs > 0L &&
+                                        (ev.nativeKeyEvent.isLongPress || ev.nativeKeyEvent.repeatCount >= 2) &&
+                                        heldMs >= 550L
+                                    ) {
                                         dpadLongPressTriggered = true
                                         onLongClick()
                                     }
                                     true
-                                } else {
-                                    false
                                 }
                             }
                             KeyEventType.KeyUp -> {
-                                if (dpadLongPressTriggered) {
-                                    dpadLongPressTriggered = false
-                                    true
-                                } else {
+                                val wasTriggered = dpadLongPressTriggered
+                                dpadDownAtMs = 0L
+                                dpadLongPressTriggered = false
+                                if (!wasTriggered) {
                                     onClick()
-                                    true
                                 }
+                                true
                             }
                             else -> false
                         }
@@ -347,6 +355,7 @@ fun TvActionButton(
     focusRequester: FocusRequester? = null,
     marqueeWhenFocused: Boolean = false,
     onDarkOverlay: Boolean = false,
+    playFocusSound: Boolean = true,
     onFocused: (() -> Unit)? = null
 ) {
     val baseBg = if (onDarkOverlay) {
@@ -398,6 +407,7 @@ fun TvActionButton(
         selectedContainerColor = baseBg,
         focusedBorderColor = if (onDarkOverlay) Color(0xFF38BDF8) else TvFocusBorderColor,
         focusRequester = focusRequester,
+        playFocusSound = playFocusSound,
         onFocused = onFocused
     ) { isFocused ->
         var fittedFontSize by remember(text, fontSize, autoShrinkText) { mutableStateOf(fontSize) }

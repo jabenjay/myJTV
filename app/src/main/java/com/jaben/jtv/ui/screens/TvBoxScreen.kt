@@ -4099,12 +4099,13 @@ fun TvBoxScreen(
                             val hasHistoryRow = doubanCategoryId == "all" && watchHistory.isNotEmpty()
                             val historyFocusReqs = remember { mutableStateMapOf<Int, FocusRequester>() }
                             val wallFocusRequesters = remember { mutableStateMapOf<Pair<Int, Int>, FocusRequester>() }
-                            LaunchedEffect(pendingPostDeleteHistoryFocusIdx, watchHistory.size) {
+                            val mainWindowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+                            LaunchedEffect(pendingPostDeleteHistoryFocusIdx, watchHistory.size, mainWindowFocused, pendingDeleteHistoryItem) {
                                 val targetIdx = pendingPostDeleteHistoryFocusIdx
-                                if (targetIdx == -1) return@LaunchedEffect
+                                if (targetIdx == -1 || !mainWindowFocused || pendingDeleteHistoryItem != null) return@LaunchedEffect
                                 pendingPostDeleteHistoryFocusIdx = -1
+                                kotlinx.coroutines.delay(55L)
                                 if (targetIdx == -2 || watchHistory.isEmpty()) {
-                                    kotlinx.coroutines.delay(70L)
                                     val firstWall = wallFocusRequesters[0 to 0]
                                     if (firstWall != null) {
                                         runCatching { firstWall.requestFocus() }
@@ -4113,7 +4114,6 @@ fun TvBoxScreen(
                                     }
                                 } else {
                                     val safeIdx = targetIdx.coerceIn(0, watchHistory.lastIndex)
-                                    kotlinx.coroutines.delay(70L)
                                     val isVis = historyRowState.layoutInfo.visibleItemsInfo.any { it.index == safeIdx }
                                     if (!isVis) {
                                         runCatching { historyRowState.animateScrollToItem(safeIdx) }
@@ -5285,6 +5285,7 @@ fun TvBoxScreen(
     pendingDeleteHistoryItem?.let { target ->
         val deleteBtnFocusReq = remember(target.siteKey, target.vodId) { FocusRequester() }
         var sawFreshConfirmDown by remember(target.siteKey, target.vodId) { mutableStateOf(false) }
+        var dialogSoundReady by remember(target.siteKey, target.vodId) { mutableStateOf(false) }
         val restoreFocusOnCancel = {
             if (pendingDeleteHistoryIndex >= 0 && watchHistory.isNotEmpty()) {
                 pendingPostDeleteHistoryFocusIdx = pendingDeleteHistoryIndex.coerceIn(0, watchHistory.lastIndex)
@@ -5292,8 +5293,10 @@ fun TvBoxScreen(
             pendingDeleteHistoryItem = null
         }
         LaunchedEffect(target.siteKey, target.vodId) {
-            kotlinx.coroutines.delay(90L)
+            kotlinx.coroutines.delay(60L)
             runCatching { deleteBtnFocusReq.requestFocus() }
+            kotlinx.coroutines.delay(100L)
+            dialogSoundReady = true
         }
         val siteLabel = target.siteName.ifBlank { target.siteKey }
         androidx.compose.ui.window.Dialog(
@@ -5361,6 +5364,7 @@ fun TvBoxScreen(
                             text = "取消",
                             fontSize = 16.sp,
                             contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
+                            playFocusSound = dialogSoundReady,
                             onClick = restoreFocusOnCancel
                         )
                         TvActionButton(
@@ -5369,6 +5373,7 @@ fun TvBoxScreen(
                             fontSize = 16.sp,
                             contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
                             focusRequester = deleteBtnFocusReq,
+                            playFocusSound = dialogSoundReady,
                             onClick = {
                                 val updated = repo.removeWatchHistoryItem(target.siteKey, target.vodId)
                                 watchHistory = updated
