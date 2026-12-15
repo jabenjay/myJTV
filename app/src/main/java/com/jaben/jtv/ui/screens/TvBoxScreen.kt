@@ -1687,6 +1687,13 @@ fun TvBoxScreen(
         triedLineIndices.add(safeLine)
         triedSiteKeys.add(detail.item.siteKey)
 
+        if (!isAutoFailover && resolvedStreamUrl.isNotBlank() && (currentLineIndex != safeLine || currentEpisodeIndex != safeEp)) {
+            val prevEpObj = lines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
+            val prevPos = runCatching { activeExoPlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+            if (prevEpObj != null && prevPos > 3000L) {
+                repo.saveEpisodeProgress(detail.item.vodName, prevEpObj.name, currentEpisodeIndex, prevPos)
+            }
+        }
         val effectiveSeekMs = if (!isAutoFailover && seekMs <= 0L) {
             repo.findSavedEpisodePosition(detail.item.vodName, ep.name, safeEp)
         } else {
@@ -3225,6 +3232,7 @@ fun TvBoxScreen(
                 TvBoxPlayerSection(
                     exoPlayer = activeExoPlayer,
                     streamUrl = resolvedStreamUrl,
+                    episodeKey = "${d.item.siteKey}|${d.item.vodId}|$currentLineIndex|$currentEpisodeIndex",
                     isSniffing = sniffingWebUrl != null,
                     initialSeekMs = initialSeekMs,
                     title = "${d.item.vodName} · ${d.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()}",
@@ -5538,6 +5546,7 @@ private val tvBoxSoftwareDecoderFlags = java.util.Collections.synchronizedMap(
 private fun TvBoxPlayerSection(
     exoPlayer: ExoPlayer,
     streamUrl: String,
+    episodeKey: String = "",
     isSniffing: Boolean,
     initialSeekMs: Long,
     title: String,
@@ -6047,6 +6056,7 @@ private fun TvBoxPlayerSection(
             }
             if (currentUri != streamUrl || (forcedMimeType != null && lastPreparedMime != forcedMimeType)) {
                 lastPreparedMime = targetMime
+                currentPosMs = initialSeekMs.coerceAtLeast(0L)
                 playbackSpeed = 1.0f
                 longPressSeekMode = 0
                 exoPlayer.setPlaybackSpeed(1.0f)
@@ -6070,11 +6080,16 @@ private fun TvBoxPlayerSection(
     }
 
     val latestOnPositionUpdate by rememberUpdatedState(onPositionUpdate)
-    DisposableEffect(lifecycleOwnerPlayer, streamUrl, isLocalMedia) {
+    val latestEpisodeKey by rememberUpdatedState(episodeKey)
+    val latestStreamUrl by rememberUpdatedState(streamUrl)
+    DisposableEffect(lifecycleOwnerPlayer, episodeKey, streamUrl, isLocalMedia) {
+        val boundEpisodeKey = episodeKey
+        val boundStreamUrl = streamUrl
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                val pos = currentPlaybackPosMs()
-                if (pos > 0L) latestOnPositionUpdate(pos)
+                val uriMatches = useNativeMediaPlayer || (boundStreamUrl.isNotBlank() && exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString() == boundStreamUrl)
+                val pos = if (uriMatches) currentPlaybackPosMs() else 0L
+                if (pos > 0L && boundEpisodeKey == latestEpisodeKey) latestOnPositionUpdate(pos)
                 latestOnUserPausedChange(true)
                 runCatching {
                     if (useNativeMediaPlayer) {
@@ -6089,8 +6104,12 @@ private fun TvBoxPlayerSection(
         }
         lifecycleOwnerPlayer.lifecycle.addObserver(observer)
         onDispose {
-            val pos = currentPlaybackPosMs()
-            if (pos > 0L) latestOnPositionUpdate(pos)
+            // 仅在真正退出播放器（episodeKey 未切换）且底层播放器仍承载当前剧集时才保存进度，防止换集瞬间把上一集 40 分钟进度写入下一集
+            val uriMatches = useNativeMediaPlayer || (boundStreamUrl.isNotBlank() && exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString() == boundStreamUrl)
+            if (boundEpisodeKey == latestEpisodeKey && uriMatches) {
+                val pos = currentPlaybackPosMs()
+                if (pos > 0L) latestOnPositionUpdate(pos)
+            }
             lifecycleOwnerPlayer.lifecycle.removeObserver(observer)
         }
     }
@@ -6099,34 +6118,41 @@ private fun TvBoxPlayerSection(
         var lastSaved = 0L
         var localStallTicks = 0
         while (true) {
+            val mediaBound = if (useNativeMediaPlayer) {
+                nativeMediaPlayer != null && nativePrepared
+            } else {
+                streamUrl.isNotBlank() &&
+                    exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString() == streamUrl &&
+                    exoPlayer.playbackState != Player.STATE_IDLE
+            }
             if (useNativeMediaPlayer) {
                 val mp = nativeMediaPlayer
                 val holdActive = System.currentTimeMillis() < seekHoldUntilMs
-                if (!isBarSeeking && !isHorizontalDragging && !holdActive && mp != null && nativePrepared) {
+                if (mediaBound && !isBarSeeking && !isHorizontalDragging && !holdActive && mp != null) {
                     val pos = runCatching { mp.currentPosition.toLong().coerceAtLeast(0L) }.getOrDefault(currentPosMs)
                     val dur = runCatching { mp.duration.toLong().coerceAtLeast(0L) }.getOrDefault(durationMs)
                     currentPosMs = pos
                     if (dur > 0L) durationMs = dur
                     barSliderRatio = if (durationMs > 0L) (pos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
                 }
-                val npPlaying = mp != null && nativePrepared && runCatching { mp.isPlaying }.getOrDefault(false)
+                val npPlaying = mediaBound && mp != null && runCatching { mp.isPlaying }.getOrDefault(false)
                 isPlaying = npPlaying
                 isBuffering = !nativePrepared
             } else {
                 val holdActive = System.currentTimeMillis() < seekHoldUntilMs
-                if (!isBarSeeking && !isHorizontalDragging && !holdActive) {
+                if (mediaBound && !isBarSeeking && !isHorizontalDragging && !holdActive) {
                     val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                     val dur = exoPlayer.duration.coerceAtLeast(0L)
                     currentPosMs = pos
                     durationMs = dur
                     barSliderRatio = if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
                 }
-                if (!latestUserPaused && !exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY && streamUrl.isNotBlank() && !isSniffing && !isBarSeeking && !isHorizontalDragging) {
+                if (mediaBound && !latestUserPaused && !exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY && !isSniffing && !isBarSeeking && !isHorizontalDragging) {
                     exoPlayer.playWhenReady = true
                     exoPlayer.play()
                 }
-                isPlaying = exoPlayer.isPlaying
-                isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING && !isPlaying
+                isPlaying = mediaBound && exoPlayer.isPlaying
+                isBuffering = !mediaBound || (exoPlayer.playbackState == Player.STATE_BUFFERING && !isPlaying)
                 if (isLocalMedia && isBuffering && !latestUserPaused && !isBarSeeking && !isHorizontalDragging && streamUrl.isNotBlank()) {
                     localStallTicks++
                     if (localStallTicks >= 12) {
@@ -6139,7 +6165,7 @@ private fun TvBoxPlayerSection(
                     localStallTicks = 0
                 }
             }
-            if (isPlaying && currentPosMs - lastSaved > 8_000L) {
+            if (mediaBound && isPlaying && currentPosMs - lastSaved > 8_000L) {
                 lastSaved = currentPosMs
                 onPositionUpdate(currentPosMs)
             }

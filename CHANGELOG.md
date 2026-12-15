@@ -2,6 +2,6 @@
 
 ## 本次更新
 
-- 修复长按历史海报弹出删除确认框时连续响两声提示音（“嘟嘟”）的问题：弹窗初开并自动聚焦「删除」键期间静音，仅在后续左右切换按钮时播放单次移动提示音
-- 修复首页点开历史海报（正在搜索资源时）再次短按确认键误弹出删除确认框的问题：拦截确认键 `KeyDown` 避免底层 `combinedClickable` 抢跑计时，并要求持续按住 ≥550ms 且连续重复触发才判定为长按删除，短按始终执行打开播放
-- 修复删除（或取消删除）观看历史后光标仍跳回左上角站点按钮的问题：改为等待弹窗完全关闭且主窗口重新获焦（`LocalWindowInfo.isWindowFocused`）后再恢复焦点，确保光标稳定落在右侧下一条历史记录（或最后/唯一一条记录）上
+- 修复切集（如从第 37 集切到从未看过的第 38/39 集）时把上一集 40 多分钟进度错误继承/写入新集的问题
+- 根因与修复：`playEpisode` 切换集数时先将 `currentEpisodeIndex` 改为新集，紧接着 `DisposableEffect` 的 `onDispose` 与轮询协程在播放器尚未完成 `setMediaItem` 切换前读取到上一集的 `currentPosition` 并通过 `latestOnPositionUpdate` 写入了新集；现已在切换前先行保存旧集进度，`onDispose` 严格校验 `episodeKey` 与 `streamUrl` 一致才允许保存，轮询仅在底层播放器已绑定新 `streamUrl` 后才上报进度
+- 同步优化集数提取逻辑（`normalizeEpisodeKeyForProgress`），优先识别 `第X集` / `EPX` 并忽略 `4K`、`1080P`、`H265` 等画质数字干扰

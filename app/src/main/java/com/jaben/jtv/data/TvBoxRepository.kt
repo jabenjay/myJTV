@@ -2957,7 +2957,10 @@ class TvBoxRepository(context: Context) {
     fun normalizeEpisodeKeyForProgress(episodeName: String): String {
         val clean = episodeName.trim().lowercase(Locale.ROOT)
         if (clean.isBlank()) return ""
-        val num = Regex("""\d+""").find(clean)?.value?.toIntOrNull()
+        val withoutTech = clean.replace(Regex("""(?i)\b(?:2160p|1080p|720p|480p|4k|8k|h265|h264|x265|x264|hevc|avc)\b"""), " ")
+        val explicit = Regex("""(?:第\s*(\d{1,4})\s*[集期话]|\b(?:ep?|e)\s*(\d{1,4})\b)""").find(withoutTech)
+        val num = explicit?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }?.toIntOrNull()
+            ?: Regex("""\d+""").find(withoutTech)?.value?.toIntOrNull()
         return if (num != null) "ep_$num" else clean
     }
 
