@@ -14,7 +14,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
+import java.util.concurrent.Executors
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -58,6 +61,23 @@ class TvBoxSpiderManager(
     private val jarLoadSem = Semaphore(1)
     private val jsEvalMutex = Mutex()
     private val pyEvalMutex = Mutex()
+    // QuickJS C 运行时严格要求单线程创建/求值/销毁，传 Dispatchers.IO 多线程池会触发 native SIGSEGV 闪退
+    private val jsDispatcher by lazy {
+        Executors.newSingleThreadExecutor { r ->
+            Thread({
+                runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+                r.run()
+            }, "JtvQuickJs").apply { isDaemon = true }
+        }.asCoroutineDispatcher()
+    }
+    private val pyDispatcher by lazy {
+        Executors.newSingleThreadExecutor { r ->
+            Thread({
+                runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+                r.run()
+            }, "JtvPython").apply { isDaemon = true }
+        }.asCoroutineDispatcher()
+    }
     private val classLoaders = ConcurrentHashMap<String, DexClassLoader>()
     private val classLoaderOrder = java.util.Collections.synchronizedList(mutableListOf<String>())
     private val failedJarCooldown = ConcurrentHashMap<String, Long>()
@@ -203,21 +223,27 @@ class TvBoxSpiderManager(
 
     private suspend fun evalJsSpider(site: TvBoxSite, callExpr: String): String = jsEvalMutex.withLock {
         val scriptCode = resolveJsScriptText(site) ?: return@withLock ""
+        if (scriptCode.length > 2 * 1024 * 1024) return@withLock ""
         val rawExtText = resolveExtString(site.ext, forceDownloadJson = false)
         val extText = injectCloudDriveAuthIntoExt(site, rawExtText)
-        quickJs(Dispatchers.IO) {
-            function("__jools_req") { args ->
-                val u = args.getOrNull(0)?.toString().orEmpty()
-                val m = args.getOrNull(1)?.toString().orEmpty().ifBlank { "GET" }
-                val h = args.getOrNull(2)?.toString().orEmpty()
-                val b = args.getOrNull(3)?.toString().orEmpty()
-                val t = args.getOrNull(4)?.toString()?.toDoubleOrNull()?.toInt() ?: 8000
-                executeSyncHttpForJs(u, m, h, b, t)
-            }
-            evaluate<Any?>(drpyRunnerCode)
-            evaluate<Any?>(scriptCode)
-            evaluate<Any?>("__tvbox_init(${JSONObject.quote(extText)})")
-            evaluate<String>(callExpr)
+        // 使用 NonCancellable + 专属单线程 jsDispatcher，防止外部超时取消半路释放正在执行的 native JSRuntime 引发 SIGSEGV
+        withContext(NonCancellable + jsDispatcher) {
+            runCatching {
+                quickJs(jsDispatcher) {
+                    function("__jools_req") { args ->
+                        val u = args.getOrNull(0)?.toString().orEmpty()
+                        val m = args.getOrNull(1)?.toString().orEmpty().ifBlank { "GET" }
+                        val h = args.getOrNull(2)?.toString().orEmpty()
+                        val b = args.getOrNull(3)?.toString().orEmpty()
+                        val t = (args.getOrNull(4)?.toString()?.toDoubleOrNull()?.toInt() ?: 4500).coerceIn(1500, 4500)
+                        executeSyncHttpForJs(u, m, h, b, t)
+                    }
+                    evaluate<Any?>(drpyRunnerCode)
+                    evaluate<Any?>(scriptCode)
+                    evaluate<Any?>("__tvbox_init(${JSONObject.quote(extText)})")
+                    evaluate<String>(callExpr)
+                }
+            }.getOrDefault("")
         }
     }
 
@@ -856,10 +882,12 @@ class TvBoxSpiderManager(
                 val pyPath = resolvePythonScriptPath(site)
                 if (pyPath != null) {
                     val res = pyEvalMutex.withLock {
-                        runCatching {
-                            val extText = injectCloudDriveAuthIntoExt(site, resolveExtString(site.ext, forceDownloadJson = false))
-                            ensurePythonStarted().getModule("py_spider_runner")
-                                .callAttr("search_content", pyPath, extText, keyword, false, "1").toString()
+                        withContext(NonCancellable + pyDispatcher) {
+                            runCatching {
+                                val extText = injectCloudDriveAuthIntoExt(site, resolveExtString(site.ext, forceDownloadJson = false))
+                                ensurePythonStarted().getModule("py_spider_runner")
+                                    .callAttr("search_content", pyPath, extText, keyword, false, "1").toString()
+                            }
                         }
                     }
                     if (res.isFailure) {

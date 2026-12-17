@@ -533,7 +533,7 @@ private fun TvBoxPosterImage(
         }
     }
 
-    val imgBmp = remember(bmp) { bmp?.asImageBitmap() }
+    val imgBmp = remember(bmp) { bmp?.takeIf { !it.isRecycled }?.asImageBitmap() }
     if (imgBmp != null) {
         Image(
             bitmap = imgBmp,

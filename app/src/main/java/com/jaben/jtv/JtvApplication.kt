@@ -49,6 +49,15 @@ class JtvApplication : Application(), ImageLoaderFactory {
                     AppLogManager.log("BG-THREAD-ERR", "${thread.name}: $firstLines")
                 }
             } else {
+                runCatching {
+                    val sw = java.io.StringWriter().also { throwable.printStackTrace(java.io.PrintWriter(it)) }.toString()
+                    java.io.File(filesDir, "last_crash.txt").writeText(
+                        "Time: ${java.util.Date()}
+Thread: ${thread.name}
+$sw"
+                    )
+                    AppLogManager.log("FATAL-CRASH", "${thread.name}: ${sw.lineSequence().take(5).joinToString(" | ")}")
+                }
                 prevHandler?.uncaughtException(thread, throwable)
             }
         }

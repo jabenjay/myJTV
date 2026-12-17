@@ -1,7 +1,6 @@
 # 更新日志
 
-- 彻底修复未观看剧集继承上一集末尾进度并触发连环秒切下一集（如 39 → 40 → 41 → 42）的问题：
-  - `TvBoxScreen` 换集前立即停止并清空底层播放器媒体，且 `onPositionUpdate` 强制携带并校验 `episodeKey`，彻底杜绝切集瞬间旧集残余进度写入新集。
-  - `TvBoxRepository` 新增 `clearEpisodeProgress` 并在 `saveEpisodeProgress` 中过滤已接近片尾（距离总时长不足 20 秒）的进度，同时优化 `normalizeEpisodeKeyForProgress` 避免季号、年份或中文清晰度标签引发集号碰撞。
-  - `TvBoxPlayerSection` 切集时立即重置 `durationMs` 与进度条状态，自动连播下一集增加“当前剧集已正常播放满 5 秒”的保护期，彻底阻止刚切集就秒切下一集的死循环。
-  - 新增已污染旧断点的自动自愈机制：进入任意一集加载出真实时长后，若读取到的历史断点超过本集时长或落入片尾最后 20 秒内，自动归零从头播放并清除该条坏断点。
+- 修复搜索转圈刚出现 1~3 个结果时闪退的问题：
+  - `TvBoxSpiderManager` 为 QuickJS（`.js` 爬虫）与 Chaquopy（`.py` 爬虫）分别创建专属单线程后台调度器（`jsDispatcher` / `pyDispatcher`），并用 `NonCancellable` 保护 `quickJs` 生命周期，修复此前传入多线程 `Dispatchers.IO` 并在超时取消时半路释放 `JSRuntime` 导致的 native `SIGSEGV` 闪退。
+  - `TvBoxRepository` 在批量搜索时检测设备实时可用内存（`ActivityManager.MemoryInfo`），低内存电视盒子自动跳过非网盘普通插件（保留全部 HTTP 直连与玩偶哥哥等网盘节点），且批量搜索不再为非网盘站点冷启动 CPython 解释器，避免搜索瞬间内存飙升被系统强杀。
+  - `TvBoxScreen` 为海报位图渲染增加 `!isRecycled` 防护；`JtvApplication` 新增致命崩溃堆栈落盘（`last_crash.txt` + `AppLogManager`）以便后续排查。

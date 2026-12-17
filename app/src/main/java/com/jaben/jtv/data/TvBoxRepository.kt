@@ -1798,8 +1798,23 @@ class TvBoxRepository(context: Context) {
             ) 80 else 0
             siteLaunchPriority(s) + 200 + flagship
         }
-        val pluginTargets = cloudPlugins +
-            otherPlugins.sortedByDescending { siteLaunchPriority(it) }.take(10)
+        val isLowMemoryBox = runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            val mi = android.app.ActivityManager.MemoryInfo()
+            if (am != null) {
+                am.getMemoryInfo(mi)
+                mi.lowMemory || mi.availMem < 220L * 1024L * 1024L
+            } else false
+        }.getOrDefault(false)
+        val filteredOtherPlugins = if (isLowMemoryBox) {
+            emptyList()
+        } else {
+            otherPlugins
+                .filterNot { it.isPythonSpider && !com.chaquo.python.Python.isStarted() }
+                .sortedByDescending { siteLaunchPriority(it) }
+                .take(6)
+        }
+        val pluginTargets = cloudPlugins + filteredOtherPlugins
         val cloudTargetKeys = cloudPlugins.map { it.key }.toSet()
         val targets = httpTargets + pluginTargets
         val httpThreads = threads.coerceIn(6, 10)
