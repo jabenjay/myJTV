@@ -1810,16 +1810,24 @@ class TvBoxRepository(context: Context) {
             emptyList()
         } else {
             otherPlugins
-                .filterNot { it.isPythonSpider && !com.chaquo.python.Python.isStarted() }
+                .filterNot { it.isPythonSpider || it.isJsSpider }
                 .sortedByDescending { siteLaunchPriority(it) }
-                .take(6)
+                .take(8)
         }
         val pluginTargets = cloudPlugins + filteredOtherPlugins
         val cloudTargetKeys = cloudPlugins.map { it.key }.toSet()
         val targets = httpTargets + pluginTargets
-        val httpThreads = threads.coerceIn(6, 10)
+        val httpThreads = threads.coerceIn(10, 14)
         val pluginThreads = 6
         appendSearchLog("searchStart: kw=\"$keyword\", http=${httpTargets.size}($httpThreads), plugin=${pluginTargets.size}(cloud=${cloudPlugins.size},$pluginThreads)")
+        runCatching {
+            val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            val mi = android.app.ActivityManager.MemoryInfo()
+            val availMb = if (am != null) { am.getMemoryInfo(mi); mi.availMem / (1024 * 1024) } else -1L
+            java.io.File(appContext.filesDir, "last_search_trace.txt").writeText(
+                "Start: ${java.util.Date()} kw=$keyword availMB=$availMb http=${httpTargets.size} cloud=${cloudPlugins.size} other=${filteredOtherPlugins.size}\n"
+            )
+        }
         if (targets.isEmpty()) return@withContext emptyList()
         val normKw = normalizeSearchText(keyword)
         fun highRelevanceTier(item: VodItem): Int {
@@ -1931,7 +1939,7 @@ class TvBoxRepository(context: Context) {
                             }
                         }
                         val now = System.currentTimeMillis()
-                        if (addedHigh && onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 800L)) {
+                        if (addedHigh && onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 350L)) {
                             lastEmitAt = now
                             onPartialResults.invoke(sortHighRel(highRelList))
                         }
@@ -2015,6 +2023,17 @@ class TvBoxRepository(context: Context) {
         if (!site.isHttpDirectSupported) {
             if (!site.isXbpqOrXyq && !site.isPythonSpider && !site.isJsSpider && !getEnableJarSpider()) return emptyList()
             val jarUrl = if (getEnableJarSpider()) site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() } else ""
+            runCatching {
+                val kind = when {
+                    site.isPythonSpider -> "PY"
+                    site.isJsSpider -> "JS"
+                    site.isXbpqOrXyq -> "XBPQ"
+                    else -> "JAR"
+                }
+                java.io.File(appContext.filesDir, "last_search_trace.txt").appendText(
+                    "  -> [$kind] ${site.name} (${site.api}) jar=${jarUrl.takeLast(36)}\n"
+                )
+            }
             val res = runCatching {
                 spiderManager.searchContent(
                     site = site,

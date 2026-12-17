@@ -1,6 +1,6 @@
 # 更新日志
 
-- 修复搜索转圈刚出现 1~3 个结果时闪退的问题（并修正本次 CI 编译报错）：
-  - `TvBoxSpiderManager` 为 QuickJS（`.js` 爬虫）与 Chaquopy（`.py` 爬虫）分别创建专属单线程后台调度器（`jsDispatcher` / `pyDispatcher`），并用 `NonCancellable` 保护 `quickJs` 生命周期，修复此前传入多线程 `Dispatchers.IO` 并在超时取消时半路释放 `JSRuntime` 导致的 native `SIGSEGV` 闪退。
-  - `TvBoxRepository` 在批量搜索时通过 `appContext` 检测设备实时可用内存，低内存电视盒子自动跳过非网盘普通插件（保留全部 HTTP 直连与玩偶哥哥等网盘节点），且批量搜索不再为非网盘站点冷启动 CPython 解释器。
-  - `TvBoxScreen` 为海报位图渲染增加 `!isRecycled` 防护；`JtvApplication` 修复崩溃日志字符串换行转义并将致命崩溃堆栈落盘至 `last_crash.txt`。
+- 优化搜片出结果速度并进一步排查/拦截搜索早期闪退：
+  - `TvBoxRepository` 恢复直连搜索并发至 `10~14` 并将增量结果刷新间隔调回 `350ms`，显著加快首批结果出现速度；批量搜索默认跳过非网盘的 `.js` / `.py` 重型脚本插件（玩偶哥哥等网盘源完整保留），并在每次插件搜索前写入轻量追踪记录 `last_search_trace.txt`。
+  - `TvBoxSpiderManager` 恢复 `jarLoadSem` 为 `2` 避免慢速 JAR 阻塞网盘主源，并移除 `evalJsSpider` 中多余的 `jsDispatcher` 嵌套调度。
+  - `LanPushServer` 新增 `/api/crash_log` 接口与局域网网页「弹幕 / 设置」页的「崩溃与搜片诊断日志」卡片（支持刷新与一键复制），若电视端仍有闪退，重启后手机打开网页即可直接查看完整崩溃堆栈与触发前的搜片节点追踪。

@@ -58,7 +58,7 @@ class TvBoxSpiderManager(
         appContext.assets.open("tvbox_drpy_runner.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
     }
     private val jarLoadMutexes = ConcurrentHashMap<String, Mutex>()
-    private val jarLoadSem = Semaphore(1)
+    private val jarLoadSem = Semaphore(2)
     private val jsEvalMutex = Mutex()
     private val pyEvalMutex = Mutex()
     // QuickJS C 运行时严格要求单线程创建/求值/销毁，传 Dispatchers.IO 多线程池会触发 native SIGSEGV 闪退
@@ -227,7 +227,7 @@ class TvBoxSpiderManager(
         val rawExtText = resolveExtString(site.ext, forceDownloadJson = false)
         val extText = injectCloudDriveAuthIntoExt(site, rawExtText)
         // 使用 NonCancellable + 专属单线程 jsDispatcher，防止外部超时取消半路释放正在执行的 native JSRuntime 引发 SIGSEGV
-        withContext(NonCancellable + jsDispatcher) {
+        withContext(NonCancellable) {
             runCatching {
                 quickJs(jsDispatcher) {
                     function("__jools_req") { args ->

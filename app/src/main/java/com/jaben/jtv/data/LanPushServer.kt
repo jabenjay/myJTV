@@ -115,7 +115,11 @@ object LanPushServer {
     @Volatile
     var currentDanmakuEnabled: Boolean = true
 
+    @Volatile
+    private var appContext: Context? = null
+
     fun start(context: Context? = null) {
+        if (context != null) appContext = context.applicationContext
         if (running) {
             refreshLanAddress()
             return
@@ -413,6 +417,20 @@ object LanPushServer {
                         _events.tryEmit(LanPushEvent.ResumeWatchHistory(vodId, siteKey, siteApi, vodName, epIdx, posMs))
                         writeJsonOk(sock, "正在电视端续播：$vodName")
                     }
+                }
+                req.method == "GET" && path == "/api/crash_log" -> {
+                    val dir = appContext?.filesDir
+                    val crashTxt = runCatching {
+                        dir?.let { java.io.File(it, "last_crash.txt").takeIf { f -> f.exists() }?.readText() }.orEmpty()
+                    }.getOrDefault("")
+                    val traceTxt = runCatching {
+                        dir?.let { java.io.File(it, "last_search_trace.txt").takeIf { f -> f.exists() }?.readText() }.orEmpty()
+                    }.getOrDefault("")
+                    val json = JSONObject().apply {
+                        put("crash", crashTxt.take(12000))
+                        put("searchTrace", traceTxt.takeLast(8000))
+                    }.toString()
+                    writeResponse(sock, 200, "application/json; charset=utf-8", json)
                 }
                 else -> {
                     writeJsonError(sock, 404, "Not Found")
@@ -802,6 +820,16 @@ object LanPushServer {
         <button class="secondary" onclick="sendRemote('clear_cache')">清理电视缓存</button>
       </div>
     </div>
+
+    <div class="card">
+      <h3>崩溃与搜片诊断日志</h3>
+      <p class="hint">若电视端发生闪退，重启后点此查看最近崩溃堆栈与搜片追踪记录</p>
+      <div class="row" style="margin-bottom:8px;">
+        <button class="secondary" onclick="loadCrashLog()">刷新诊断日志</button>
+        <button onclick="copyCrashLog()">一键复制日志</button>
+      </div>
+      <pre id="crashLogBox" style="margin:0;padding:10px;border-radius:10px;background:#0b1120;border:1px solid var(--border);color:#cbd5e1;font-size:11px;line-height:1.45;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-all;">点击「刷新诊断日志」加载...</pre>
+    </div>
   </div>
 
   <div id="editSubModal" class="modalMask" onclick="if(event.target===this) closeEditSub()">
@@ -1105,6 +1133,33 @@ function pushPlay() {
   const url = document.getElementById('playUrl').value.trim();
   if (!url) return showToast('请输入视频直链 URL', false);
   postJson('/api/play', { url, title: '手机推送直链' });
+}
+
+async function loadCrashLog() {
+  const box = document.getElementById('crashLogBox');
+  if (!box) return;
+  box.textContent = '加载中...';
+  try {
+    const r = await fetch('/api/crash_log');
+    const d = await r.json();
+    const parts = [];
+    if (d.crash && d.crash.trim()) parts.push('=== LAST CRASH ===\n' + d.crash.trim());
+    if (d.searchTrace && d.searchTrace.trim()) parts.push('=== LAST SEARCH TRACE ===\n' + d.searchTrace.trim());
+    box.textContent = parts.length ? parts.join('\n\n') : '暂无崩溃或搜片追踪日志';
+  } catch (e) {
+    box.textContent = '读取失败，请确认与电视在同一局域网';
+  }
+}
+
+function copyCrashLog() {
+  const box = document.getElementById('crashLogBox');
+  const txt = box ? box.textContent : '';
+  if (!txt || txt.indexOf('加载') === 0) return showToast('请先点击刷新诊断日志', false);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(() => showToast('诊断日志已复制')).catch(() => showToast('复制失败，请长按手动选择', false));
+  } else {
+    showToast('当前浏览器不支持自动复制，请长按文本复制', false);
+  }
 }
 
 async function refreshSources() {
