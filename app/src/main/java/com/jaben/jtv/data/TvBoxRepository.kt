@@ -1790,7 +1790,14 @@ class TvBoxRepository(context: Context) {
                 )
             }
         val (rawCloudPlugins, otherPlugins) = allPluginCandidates.partition { isCloudDrivePrioritySite(it) }
-        val cloudPlugins = rawCloudPlugins.sortedByDescending { siteLaunchPriority(it) + 200 }.take(18)
+        val cloudPlugins = rawCloudPlugins.sortedByDescending { s ->
+            val h = "${s.name} ${s.key} ${s.api}".lowercase(Locale.ROOT)
+            val flagship = if (h.contains("玩偶") || h.contains("wogg") || h.contains("木偶") || h.contains("蜡笔") ||
+                h.contains("闪电") || h.contains("二小") || h.contains("虎斑") || h.contains("雷鲸") ||
+                h.contains("欧哥") || h.contains("至臻") || h.contains("多多")
+            ) 80 else 0
+            siteLaunchPriority(s) + 200 + flagship
+        }
         val pluginTargets = cloudPlugins +
             otherPlugins.sortedByDescending { siteLaunchPriority(it) }.take(10)
         val cloudTargetKeys = cloudPlugins.map { it.key }.toSet()
@@ -1830,7 +1837,7 @@ class TvBoxRepository(context: Context) {
 
         // 三通道独立信号量：HTTP 直连、网盘插件、普通插件完全隔离，网盘源永不被普通插件排队拖慢
         val httpSem = Semaphore(httpThreads)
-        val cloudSem = Semaphore(4)
+        val cloudSem = Semaphore(6)
         val otherPluginSem = Semaphore(2)
         // Triple(isHttp, isCloud, items)
         val channel = Channel<Triple<Boolean, Boolean, List<VodItem>>>(Channel.UNLIMITED)
@@ -1855,8 +1862,9 @@ class TvBoxRepository(context: Context) {
         val pluginJobs = pluginTargets.map { site ->
             bgScope.launch {
                 val isCloud = site.key in cloudTargetKeys
-                if (!isCloud && getSiteReputation(site.key) < 0) {
-                    kotlinx.coroutines.delay(250L)
+                if (!isCloud) {
+                    // 让网盘主 JAR 优先抢占加载锁，避免被慢速普通插件阻塞导致玩偶哥哥等网盘源超时
+                    kotlinx.coroutines.delay(if (getSiteReputation(site.key) < 0) 500L else 300L)
                 }
                 val sem = if (isCloud) cloudSem else otherPluginSem
                 val part = runCatching {

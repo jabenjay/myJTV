@@ -310,7 +310,7 @@ class TvBoxSpiderManager(
         }
     }
     private val spiderInstances = ConcurrentHashMap<String, Any>()
-    private val cloudSearchSem = Semaphore(4)
+    private val cloudSearchSem = Semaphore(6)
     private val spiderSearchSem = Semaphore(2)
     private val spiderInitHandler: android.os.Handler by lazy {
         val ht = android.os.HandlerThread("JtvSpiderInit", android.os.Process.THREAD_PRIORITY_BACKGROUND)
@@ -480,7 +480,7 @@ class TvBoxSpiderManager(
                 synchronized(classLoaderOrder) {
                     classLoaderOrder.remove(url)
                     classLoaderOrder.add(url)
-                    while (classLoaderOrder.size > 3) {
+                    while (classLoaderOrder.size > 5) {
                         val oldest = classLoaderOrder.removeAt(0)
                         classLoaders.remove(oldest)
                         // 同步清理绑定在该 JAR ClassLoader 上的爬虫实例，避免强引用阻止旧 DexClassLoader 回收导致 OOM
@@ -730,7 +730,7 @@ class TvBoxSpiderManager(
                 val init1 = runCatching { clazz.getMethod("init", Context::class.java) }.getOrNull()
                 init1?.invoke(instance, initCtx)
             }
-            if (spiderInstances.size >= 18) {
+            if (spiderInstances.size >= 32) {
                 spiderInstances.keys.firstOrNull()?.let { spiderInstances.remove(it) }
             }
             spiderInstances[cacheKey] = instance
