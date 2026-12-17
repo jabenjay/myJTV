@@ -2967,16 +2967,39 @@ class TvBoxRepository(context: Context) {
     fun normalizeEpisodeKeyForProgress(episodeName: String): String {
         val clean = episodeName.trim().lowercase(Locale.ROOT)
         if (clean.isBlank()) return ""
-        val withoutTech = clean.replace(Regex("""(?i)\b(?:2160p|1080p|720p|480p|4k|8k|h265|h264|x265|x264|hevc|avc)\b"""), " ")
-        val explicit = Regex("""(?:第\s*(\d{1,4})\s*[集期话]|\b(?:ep?|e)\s*(\d{1,4})\b)""").find(withoutTech)
+        val withoutTech = clean
+            .replace(Regex("""(?i)(?:2160p|1080p|720p|480p|4k|8k|h265|h264|x265|x264|hevc|avc|hdr10|dolby|60fps|120fps)"""), " ")
+            .replace(Regex("""(?i)(?:第\s*\d{1,2}\s*季|s\d{1,2}(?=\s*e|\b)|\b(?:19|20)\d{2}\b)"""), " ")
+        val explicit = Regex("""(?:第\s*(\d{1,4})\s*[集期话]|(?:^|[^a-z])(?:ep|e)\s*(\d{1,4})(?:$|[^a-z0-9]))""").find(withoutTech)
         val num = explicit?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }?.toIntOrNull()
-            ?: Regex("""\d+""").find(withoutTech)?.value?.toIntOrNull()
+            ?: Regex("""\d{1,4}""").findAll(withoutTech).lastOrNull()?.value?.toIntOrNull()
         return if (num != null) "ep_$num" else clean
     }
 
-    fun saveEpisodeProgress(vodName: String, episodeName: String, episodeIndex: Int, positionMs: Long) {
+    fun clearEpisodeProgress(vodName: String, episodeName: String, episodeIndex: Int) {
         val normTitle = normalizeVodTitleForProgress(vodName)
-        if (normTitle.isBlank() || positionMs < 3000L) return
+        if (normTitle.isBlank()) return
+        val cleanEp = episodeName.trim().lowercase(Locale.ROOT)
+        val normEpKey = normalizeEpisodeKeyForProgress(episodeName)
+        runCatching {
+            val raw = prefs.getString("tvbox_episode_progress_map", null) ?: return@runCatching
+            val obj = JSONObject(raw)
+            obj.remove("$normTitle::idx::$episodeIndex")
+            if (cleanEp.isNotBlank()) obj.remove("$normTitle::name::$cleanEp")
+            if (normEpKey.isNotBlank()) obj.remove("$normTitle::ep::$normEpKey")
+            prefs.edit().putString("tvbox_episode_progress_map", obj.toString()).apply()
+        }
+    }
+
+    fun saveEpisodeProgress(vodName: String, episodeName: String, episodeIndex: Int, positionMs: Long, durationMs: Long = 0L) {
+        val normTitle = normalizeVodTitleForProgress(vodName)
+        if (normTitle.isBlank()) return
+        // 若该集已播放到最后 20 秒内，视为已看完，清除该集断点以免下次再点开直接跳到片尾触发连环切集
+        if (durationMs > 60_000L && positionMs >= durationMs - 20_000L) {
+            clearEpisodeProgress(vodName, episodeName, episodeIndex)
+            return
+        }
+        if (positionMs < 3000L) return
         val cleanEp = episodeName.trim().lowercase(Locale.ROOT)
         val normEpKey = normalizeEpisodeKeyForProgress(episodeName)
         val now = System.currentTimeMillis()

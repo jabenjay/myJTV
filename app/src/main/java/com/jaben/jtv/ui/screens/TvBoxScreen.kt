@@ -1690,8 +1690,15 @@ fun TvBoxScreen(
         if (!isAutoFailover && resolvedStreamUrl.isNotBlank() && (currentLineIndex != safeLine || currentEpisodeIndex != safeEp)) {
             val prevEpObj = lines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
             val prevPos = runCatching { activeExoPlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+            val prevDur = runCatching { activeExoPlayer.duration.coerceAtLeast(0L) }.getOrDefault(0L)
             if (prevEpObj != null && prevPos > 3000L) {
-                repo.saveEpisodeProgress(detail.item.vodName, prevEpObj.name, currentEpisodeIndex, prevPos)
+                repo.saveEpisodeProgress(detail.item.vodName, prevEpObj.name, currentEpisodeIndex, prevPos, prevDur)
+            }
+            // 换集前立即停止旧媒体，彻底阻止旧集剩余帧在切集间隙触发进度写入或片尾连播
+            runCatching {
+                activeExoPlayer.playWhenReady = false
+                activeExoPlayer.stop()
+                activeExoPlayer.clearMediaItems()
             }
         }
         val effectiveSeekMs = if (!isAutoFailover && seekMs <= 0L) {
@@ -3328,25 +3335,36 @@ fun TvBoxScreen(
                             playEpisode(d, currentLineIndex, currentEpisodeIndex + 1, 0L)
                         }
                     },
-                    onPositionUpdate = { pos ->
-                        if (pos > 0L) initialSeekMs = pos
-                        val ep = d.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
-                        if (ep != null && pos > 3000L) {
-                            repo.saveEpisodeProgress(d.item.vodName, ep.name, currentEpisodeIndex, pos)
-                            repo.saveWatchHistory(
-                                TvBoxWatchHistory(
-                                    siteKey = d.item.siteKey,
-                                    siteName = d.item.siteName,
-                                    vodId = d.item.vodId,
-                                    vodName = d.item.vodName,
-                                    vodPic = d.item.vodPic,
-                                    episodeName = ep.name,
-                                    lineIndex = currentLineIndex,
-                                    episodeIndex = currentEpisodeIndex,
-                                    positionMs = pos,
-                                    updatedAtMs = System.currentTimeMillis()
-                                )
-                            )
+                    onPositionUpdate = { cbEpKey, pos, durMs ->
+                        val activeEpKey = "${d.item.siteKey}|${d.item.vodId}|$currentLineIndex|$currentEpisodeIndex"
+                        if (cbEpKey == activeEpKey) {
+                            val ep = d.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
+                            val isNearEnd = durMs > 60_000L && pos >= durMs - 20_000L
+                            if (pos <= 0L || isNearEnd) {
+                                initialSeekMs = 0L
+                                if (ep != null) {
+                                    repo.clearEpisodeProgress(d.item.vodName, ep.name, currentEpisodeIndex)
+                                }
+                            } else {
+                                initialSeekMs = pos
+                                if (ep != null && pos > 3000L) {
+                                    repo.saveEpisodeProgress(d.item.vodName, ep.name, currentEpisodeIndex, pos, durMs)
+                                    repo.saveWatchHistory(
+                                        TvBoxWatchHistory(
+                                            siteKey = d.item.siteKey,
+                                            siteName = d.item.siteName,
+                                            vodId = d.item.vodId,
+                                            vodName = d.item.vodName,
+                                            vodPic = d.item.vodPic,
+                                            episodeName = ep.name,
+                                            lineIndex = currentLineIndex,
+                                            episodeIndex = currentEpisodeIndex,
+                                            positionMs = pos,
+                                            updatedAtMs = System.currentTimeMillis()
+                                        )
+                                    )
+                                }
+                            }
                         }
                     },
                     modifier = Modifier.fillMaxSize()
@@ -5593,7 +5611,7 @@ private fun TvBoxPlayerSection(
     playerPrefs: TvPlayerPrefsState = TvPlayerPrefsState(),
     onUpdatePlayerPrefs: (TvPlayerPrefsState) -> Unit = {},
     onOpenSkipSettings: () -> Unit = {},
-    onPositionUpdate: (Long) -> Unit,
+    onPositionUpdate: (String, Long, Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -5677,7 +5695,7 @@ private fun TvBoxPlayerSection(
             val mp = nativeMediaPlayer
             if (mp != null && nativePrepared) runCatching { mp.currentPosition.toLong() }.getOrDefault(currentPosMs) else currentPosMs
         } else exoPlayer.currentPosition.coerceAtLeast(0L)
-        if (curPos > 0L) latestOnPosUpdateImmediate(curPos)
+        if (curPos > 0L) latestOnPosUpdateImmediate(episodeKey, curPos, durationMs)
         if (useNativeMediaPlayer) {
             val mp = nativeMediaPlayer
             if (mp != null && nativePrepared) {
@@ -5696,7 +5714,7 @@ private fun TvBoxPlayerSection(
         if (durationMs > 0L) {
             barSliderRatio = (safe.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
         }
-        if (safe > 0L) latestOnPosUpdateImmediate(safe)
+        if (safe > 0L) latestOnPosUpdateImmediate(episodeKey, safe, durationMs)
         if (useNativeMediaPlayer) {
             val mp = nativeMediaPlayer
             if (mp != null && nativePrepared) {
@@ -6049,7 +6067,7 @@ private fun TvBoxPlayerSection(
             }
             onDispose {
                 val cur = if (nativePrepared) runCatching { mp.currentPosition.toLong() }.getOrDefault(currentPosMs) else currentPosMs
-                if (cur > 0L) latestOnPosUpdateImmediate(cur)
+                if (cur > 0L) latestOnPosUpdateImmediate(episodeKey, cur, durationMs)
                 nativePrepared = false
                 nativeMediaPlayer = null
                 runCatching { mp.stop() }
@@ -6073,6 +6091,8 @@ private fun TvBoxPlayerSection(
             }
             if (currentUri != streamUrl || (forcedMimeType != null && lastPreparedMime != forcedMimeType)) {
                 lastPreparedMime = targetMime
+                durationMs = 0L
+                barSliderRatio = 0f
                 currentPosMs = initialSeekMs.coerceAtLeast(0L)
                 playbackSpeed = 1.0f
                 longPressSeekMode = 0
@@ -6112,7 +6132,7 @@ private fun TvBoxPlayerSection(
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 val uriMatches = useNativeMediaPlayer || (boundStreamUrl.isNotBlank() && runCatching { exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString() }.getOrNull() == boundStreamUrl)
                 val pos = if (uriMatches) currentPlaybackPosMs() else 0L
-                if (pos > 0L && boundEpisodeKey == latestEpisodeKey) latestOnPositionUpdate(pos)
+                if (pos > 0L && boundEpisodeKey == latestEpisodeKey) latestOnPositionUpdate(boundEpisodeKey, pos, durationMs)
                 latestOnUserPausedChange(true)
                 runCatching {
                     if (useNativeMediaPlayer) {
@@ -6131,15 +6151,23 @@ private fun TvBoxPlayerSection(
             val uriMatches = useNativeMediaPlayer || (boundStreamUrl.isNotBlank() && runCatching { exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString() }.getOrNull() == boundStreamUrl)
             if (boundEpisodeKey == latestEpisodeKey && uriMatches) {
                 val pos = currentPlaybackPosMs()
-                if (pos > 0L) latestOnPositionUpdate(pos)
+                if (pos > 0L) latestOnPositionUpdate(boundEpisodeKey, pos, durationMs)
             }
             lifecycleOwnerPlayer.lifecycle.removeObserver(observer)
         }
     }
 
-    LaunchedEffect(exoPlayer, streamUrl, isLocalMedia, useNativeMediaPlayer) {
+    var mediaStartedPlayingAtMs by remember(episodeKey, streamUrl) { mutableLongStateOf(0L) }
+    var isCurrentMediaBound by remember(episodeKey, streamUrl) { mutableStateOf(false) }
+    LaunchedEffect(exoPlayer, episodeKey, streamUrl, isLocalMedia, useNativeMediaPlayer) {
+        val boundEpisodeKey = episodeKey
         var lastSaved = 0L
         var localStallTicks = 0
+        var initialSeekSanitized = false
+        durationMs = 0L
+        barSliderRatio = 0f
+        isCurrentMediaBound = false
+        mediaStartedPlayingAtMs = 0L
         while (true) {
             val mediaBound = if (useNativeMediaPlayer) {
                 nativeMediaPlayer != null && nativePrepared
@@ -6192,9 +6220,34 @@ private fun TvBoxPlayerSection(
                     localStallTicks = 0
                 }
             }
-            if (mediaBound && isPlaying && currentPosMs - lastSaved > 8_000L) {
+            isCurrentMediaBound = mediaBound
+            // 自愈机制：若历史断点超出本集时长或已落入片尾最后 20 秒内（含旧版本跨集污染残留），自动归零从头播放并清除坏断点
+            if (mediaBound && !initialSeekSanitized && durationMs > 30_000L) {
+                initialSeekSanitized = true
+                if (latestInitialSeekMs > 0L && (latestInitialSeekMs >= durationMs - 20_000L || currentPosMs >= durationMs - 20_000L)) {
+                    runCatching {
+                        if (useNativeMediaPlayer) {
+                            nativeMediaPlayer?.seekTo(0)
+                        } else {
+                            exoPlayer.seekTo(0L)
+                            exoPlayer.playWhenReady = !latestUserPaused
+                            if (!latestUserPaused) exoPlayer.play()
+                        }
+                    }
+                    currentPosMs = 0L
+                    barSliderRatio = 0f
+                    lastSaved = 0L
+                    if (boundEpisodeKey == latestEpisodeKey) {
+                        latestOnPositionUpdate(boundEpisodeKey, 0L, durationMs)
+                    }
+                }
+            }
+            if (mediaBound && isPlaying && durationMs > 30_000L && mediaStartedPlayingAtMs == 0L) {
+                mediaStartedPlayingAtMs = System.currentTimeMillis()
+            }
+            if (mediaBound && isPlaying && boundEpisodeKey == latestEpisodeKey && currentPosMs - lastSaved > 8_000L) {
                 lastSaved = currentPosMs
-                onPositionUpdate(currentPosMs)
+                latestOnPositionUpdate(boundEpisodeKey, currentPosMs, durationMs)
             }
             delay(if (showControls || (danmakuSettings.enabled && danmakuComments.isNotEmpty())) 250L else 500L)
         }
@@ -6207,12 +6260,13 @@ private fun TvBoxPlayerSection(
         }
     }
 
-    var introSkippedForUrl by remember(streamUrl) { mutableStateOf(false) }
-    var outroTriggeredForUrl by remember(streamUrl) { mutableStateOf(false) }
-    LaunchedEffect(streamUrl, durationMs, playerPrefs.skipIntroSec, playerPrefs.skipOutroSec, playerPrefs.autoPlayNext, isPlaying) {
+    var introSkippedForUrl by remember(episodeKey, streamUrl) { mutableStateOf(false) }
+    var outroTriggeredForUrl by remember(episodeKey, streamUrl) { mutableStateOf(false) }
+    LaunchedEffect(episodeKey, streamUrl, durationMs, playerPrefs.skipIntroSec, playerPrefs.skipOutroSec, playerPrefs.autoPlayNext, isPlaying) {
         if (streamUrl.isBlank()) return@LaunchedEffect
+        val boundEpKey = episodeKey
         while (true) {
-            if (!introSkippedForUrl && playerPrefs.skipIntroSec > 0 && initialSeekMs == 0L && durationMs > (playerPrefs.skipIntroSec * 1000L + 15_000L)) {
+            if (!introSkippedForUrl && isCurrentMediaBound && playerPrefs.skipIntroSec > 0 && initialSeekMs == 0L && durationMs > (playerPrefs.skipIntroSec * 1000L + 15_000L)) {
                 introSkippedForUrl = true
                 val target = playerPrefs.skipIntroSec * 1000L
                 if (currentPosMs < target) {
@@ -6221,11 +6275,15 @@ private fun TvBoxPlayerSection(
                     centerToastTick++
                 }
             }
-            if (!outroTriggeredForUrl && playerPrefs.autoPlayNext && durationMs > 30_000L) {
+            val playedForMs = if (mediaStartedPlayingAtMs > 0L) (System.currentTimeMillis() - mediaStartedPlayingAtMs) else 0L
+            if (!outroTriggeredForUrl && isCurrentMediaBound && isPlaying && playerPrefs.autoPlayNext && durationMs > 30_000L && playedForMs >= 5_000L) {
                 val remaining = durationMs - currentPosMs
                 val outroThreshold = if (playerPrefs.skipOutroSec > 0) playerPrefs.skipOutroSec * 1000L else 1_200L
                 if (currentPosMs > 15_000L && remaining in 0L..outroThreshold) {
                     outroTriggeredForUrl = true
+                    if (boundEpKey == latestEpisodeKey) {
+                        latestOnPositionUpdate(boundEpKey, 0L, durationMs)
+                    }
                     centerToastText = "即将自动播放下一集"
                     centerToastTick++
                     onNextEpisode()
