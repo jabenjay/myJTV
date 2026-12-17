@@ -74,6 +74,18 @@ class JtvApplication : Application(), ImageLoaderFactory {
             .build()
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            runCatching { coil.Coil.imageLoader(this).memoryCache?.clear() }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        runCatching { coil.Coil.imageLoader(this).memoryCache?.clear() }
+    }
+
     companion object {
         @Volatile
         private var currentActivityRef: WeakReference<Activity>? = null

@@ -284,9 +284,9 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalConfiguration
 
-private val tvBoxImageCache = object : android.util.LruCache<String, Bitmap>(72) {}
-private val tvBoxTitlePosterCache = object : android.util.LruCache<String, Bitmap>(48) {}
-private val tvBoxPosterFetchSem = kotlinx.coroutines.sync.Semaphore(4)
+private val tvBoxImageCache = object : android.util.LruCache<String, Bitmap>(36) {}
+private val tvBoxTitlePosterCache = object : android.util.LruCache<String, Bitmap>(24) {}
+private val tvBoxPosterFetchSem = kotlinx.coroutines.sync.Semaphore(3)
 private val tvBoxPosterOkClient by lazy {
     val trustAll = arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
         override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>?, authType: String?) {}
@@ -2284,10 +2284,16 @@ fun TvBoxScreen(
         activeSearchKeyword = q
         selectedDetail = null
         homeTab = 0
+        searchSelectedSiteKey = ""
         isShowingSearchResults = true
         lastFocusedSearchVodKeyRef[0] = null
         searchResultItems = emptyList()
         activeSearchJob?.cancel()
+        runCatching {
+            tvBoxImageCache.trimToSize(10)
+            tvBoxTitlePosterCache.trimToSize(8)
+            coil.Coil.imageLoader(context).memoryCache?.clear()
+        }
         activeSearchJob = scope.launch {
             try {
                 isSearching = true

@@ -635,6 +635,36 @@ object LanPushServer {
     opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 199;
   }
   #toast.show { opacity: 1; }
+  .kw-hist-pop {
+    position: fixed; display: none; z-index: 150;
+    background: #0f172a; border: 1px solid rgba(56,189,248,0.55);
+    border-radius: 12px; box-shadow: 0 10px 28px rgba(0,0,0,0.68);
+    overflow: hidden;
+  }
+  .kw-hist-pop.show { display: block; }
+  .kw-hist-head {
+    display: flex; align-items: center; justify-content: space-between;
+    height: 32px; padding: 0 12px; font-size: 11.5px; color: var(--muted);
+    background: rgba(15,23,42,0.96); border-bottom: 1px solid rgba(51,65,85,0.75);
+  }
+  .kw-hist-list {
+    max-height: 200px; overflow-y: auto; -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+  .kw-hist-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    height: 40px; padding: 0 12px; font-size: 13.5px; color: #f1f5f9;
+    border-bottom: 1px solid rgba(30,41,59,0.9); cursor: pointer;
+    -webkit-user-select: none; user-select: none;
+  }
+  .kw-hist-row:last-child { border-bottom: none; }
+  .kw-hist-row:active { background: rgba(56,189,248,0.16); }
+  .kw-hist-text {
+    flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .kw-hist-fill {
+    font-size: 11.5px; color: var(--primary); font-weight: 600; flex-shrink: 0;
+  }
 </style>
 </head>
 <body>
@@ -653,17 +683,10 @@ object LanPushServer {
   <div id="pane-search" class="pane active">
     <div class="card">
       <h3>推送搜片关键词</h3>
-      <input id="kw" type="text" placeholder="输入片名 / 演员 / 动漫，如：名侦探柯南" />
+      <input id="kw" type="text" autocomplete="off" placeholder="输入片名 / 演员 / 动漫，如：名侦探柯南" />
       <div class="row">
         <button onclick="pushSearch(true)">推送并立即搜片</button>
         <button class="secondary" onclick="pushSearch(false)">仅填入搜索框</button>
-      </div>
-      <div class="chips">
-        <span class="chip" onclick="quickSearch('庆余年')">庆余年</span>
-        <span class="chip" onclick="quickSearch('名侦探柯南')">名侦探柯南</span>
-        <span class="chip" onclick="quickSearch('凡人修仙传')">凡人修仙传</span>
-        <span class="chip" onclick="quickSearch('三体')">三体</span>
-        <span class="chip" onclick="quickSearch('繁花')">繁花</span>
       </div>
     </div>
 
@@ -797,16 +820,30 @@ object LanPushServer {
     </div>
   </div>
 
+  <div id="kwHistoryPop" class="kw-hist-pop" role="listbox" aria-label="搜索历史">
+    <div class="kw-hist-head">
+      <span>历史搜索</span>
+      <span id="kwHistHint"></span>
+    </div>
+    <div id="kwHistoryList" class="kw-hist-list"></div>
+  </div>
+
   <div id="toast">已发送到电视</div>
 
 <script>
 let cachedSites = [];
+let cachedSearchHistory = [];
+let kwHistoryLoaded = false;
+let kwPopOpen = false;
+let kwPopTouchMoved = false;
+let kwPopTouchStartY = 0;
 
 function switchTab(name, el) {
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
   document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
   el.classList.add('active');
   document.getElementById('pane-' + name).classList.add('active');
+  hideKwHistoryPop();
   if (name === 'sources') refreshSources();
   if (name === 'history') refreshHistory();
 }
@@ -835,15 +872,117 @@ async function postJson(path, body) {
   }
 }
 
+function hideKwHistoryPop() {
+  kwPopOpen = false;
+  const pop = document.getElementById('kwHistoryPop');
+  if (pop) pop.classList.remove('show');
+}
+
+function positionKwHistoryPop() {
+  if (!kwPopOpen) return;
+  const input = document.getElementById('kw');
+  const pop = document.getElementById('kwHistoryPop');
+  const listEl = document.getElementById('kwHistoryList');
+  if (!input || !pop || !listEl) return;
+  const rect = input.getBoundingClientRect();
+  if (rect.width <= 0) { hideKwHistoryPop(); return; }
+  const vv = window.visualViewport;
+  const vpTop = vv ? vv.offsetTop : 0;
+  const vpHeight = vv ? vv.height : window.innerHeight;
+  const vpBottom = vpTop + vpHeight;
+  const spaceAbove = Math.max(0, rect.top - vpTop);
+  const spaceBelow = Math.max(0, vpBottom - rect.bottom);
+  const rowCount = listEl.children.length;
+  const fiveRowsMax = 200; // 5 * 40px
+  const headerH = 32;
+  const gap = 6;
+
+  pop.style.left = rect.left + 'px';
+  pop.style.width = rect.width + 'px';
+
+  const showBelow = spaceBelow >= spaceAbove;
+  const availSpace = Math.max(76, (showBelow ? spaceBelow : spaceAbove) - gap - 6);
+  const maxListH = Math.min(fiveRowsMax, Math.max(40, availSpace - headerH));
+  listEl.style.maxHeight = maxListH + 'px';
+
+  if (showBelow) {
+    pop.style.top = (rect.bottom + gap) + 'px';
+  } else {
+    const estH = Math.min(rowCount * 40, maxListH) + headerH + 2;
+    const actualH = pop.offsetHeight || estH;
+    pop.style.top = Math.max(vpTop + 6, rect.top - actualH - gap) + 'px';
+  }
+}
+
+function renderKwHistoryPop() {
+  const input = document.getElementById('kw');
+  const pop = document.getElementById('kwHistoryPop');
+  const listEl = document.getElementById('kwHistoryList');
+  const hintEl = document.getElementById('kwHistHint');
+  if (!input || !pop || !listEl) return;
+  const q = (input.value || '').trim().toLowerCase();
+  const items = q
+    ? cachedSearchHistory.filter(k => (k || '').toLowerCase().includes(q))
+    : cachedSearchHistory;
+  if (!items || items.length === 0) {
+    hideKwHistoryPop();
+    return;
+  }
+  listEl.innerHTML = '';
+  items.forEach(kw => {
+    const row = document.createElement('div');
+    row.className = 'kw-hist-row';
+    const txt = document.createElement('span');
+    txt.className = 'kw-hist-text';
+    txt.textContent = kw;
+    const tag = document.createElement('span');
+    tag.className = 'kw-hist-fill';
+    tag.textContent = '搜片';
+    row.appendChild(txt);
+    row.appendChild(tag);
+    row.addEventListener('mousedown', (e) => { e.preventDefault(); });
+    row.addEventListener('click', (e) => {
+      if (kwPopTouchMoved) { kwPopTouchMoved = false; return; }
+      e.stopPropagation();
+      quickSearch(kw);
+    });
+    listEl.appendChild(row);
+  });
+  if (hintEl) {
+    hintEl.textContent = items.length > 5 ? ('共 ' + items.length + ' 条 · 下滑更多') : ('最近 ' + items.length + ' 条');
+  }
+  kwPopOpen = true;
+  pop.classList.add('show');
+  positionKwHistoryPop();
+  requestAnimationFrame(positionKwHistoryPop);
+}
+
+async function openKwHistoryPop() {
+  if (!kwHistoryLoaded) {
+    await refreshHistory();
+  }
+  renderKwHistoryPop();
+  setTimeout(positionKwHistoryPop, 120);
+  setTimeout(positionKwHistoryPop, 320);
+}
+
 function quickSearch(word) {
   document.getElementById('kw').value = word;
+  hideKwHistoryPop();
   pushSearch(true);
 }
 
 function pushSearch(autoTrigger) {
-  const keyword = document.getElementById('kw').value.trim();
+  const kwEl = document.getElementById('kw');
+  const keyword = kwEl.value.trim();
   if (!keyword) return showToast('请输入搜片关键词', false);
-  postJson('/api/search', { keyword, autoTrigger });
+  hideKwHistoryPop();
+  kwEl.blur();
+  cachedSearchHistory = [keyword].concat(cachedSearchHistory.filter(k => k !== keyword)).slice(0, 20);
+  kwHistoryLoaded = true;
+  postJson('/api/search', { keyword, autoTrigger }).then(() => {
+    setTimeout(refreshHistory, 500);
+  });
 }
 
 function sendRemote(action) {
@@ -1023,9 +1162,12 @@ async function refreshHistory() {
         wEl.appendChild(div);
       });
     }
+    cachedSearchHistory = Array.isArray(d.search) ? d.search.filter(Boolean) : [];
+    kwHistoryLoaded = true;
+    if (kwPopOpen) renderKwHistoryPop();
     const sEl = document.getElementById('searchHistoryChips');
     sEl.innerHTML = '';
-    if (!d.search || d.search.length === 0) {
+    if (cachedSearchHistory.length === 0) {
       sEl.innerHTML = '<span class="hint">暂无搜索记录</span>';
     } else {
       d.search.forEach(kw => {
@@ -1054,7 +1196,48 @@ async function refreshStatus() {
     document.getElementById('tvStatus').textContent = '局域网连接中';
   }
 }
+(function initKwHistoryPopover() {
+  const kwEl = document.getElementById('kw');
+  const popEl = document.getElementById('kwHistoryPop');
+  if (!kwEl || !popEl) return;
+  kwEl.addEventListener('focus', () => openKwHistoryPop());
+  kwEl.addEventListener('click', () => openKwHistoryPop());
+  kwEl.addEventListener('input', () => {
+    if (document.activeElement === kwEl) renderKwHistoryPop();
+  });
+  kwEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      pushSearch(true);
+    } else if (e.key === 'Escape') {
+      hideKwHistoryPop();
+    }
+  });
+  popEl.addEventListener('touchstart', (e) => {
+    kwPopTouchMoved = false;
+    kwPopTouchStartY = e.touches && e.touches[0] ? e.touches[0].clientY : 0;
+  }, { passive: true });
+  popEl.addEventListener('touchmove', (e) => {
+    const y = e.touches && e.touches[0] ? e.touches[0].clientY : 0;
+    if (Math.abs(y - kwPopTouchStartY) > 8) kwPopTouchMoved = true;
+  }, { passive: true });
+  const onDocOutside = (e) => {
+    if (!kwPopOpen) return;
+    if (e.target === kwEl || popEl.contains(e.target)) return;
+    hideKwHistoryPop();
+  };
+  document.addEventListener('pointerdown', onDocOutside);
+  document.addEventListener('touchstart', onDocOutside, { passive: true });
+  window.addEventListener('resize', positionKwHistoryPop);
+  window.addEventListener('scroll', positionKwHistoryPop, { passive: true });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', positionKwHistoryPop);
+    window.visualViewport.addEventListener('scroll', positionKwHistoryPop);
+  }
+})();
+
 refreshStatus();
+refreshHistory();
 setInterval(refreshStatus, 4000);
 </script>
 </body>

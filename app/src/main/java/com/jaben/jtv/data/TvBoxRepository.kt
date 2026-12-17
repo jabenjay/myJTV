@@ -1779,6 +1779,7 @@ class TvBoxRepository(context: Context) {
         val httpTargets = dedupedSites
             .filter { it.searchable && it.isHttpDirectSupported }
             .sortedByDescending { siteLaunchPriority(it) }
+            .take(40)
         val allPluginCandidates = dedupedSites
             .filter { s ->
                 s.searchable && !s.isHttpDirectSupported && (
@@ -1788,13 +1789,14 @@ class TvBoxRepository(context: Context) {
                     (allowJar && s.isSpiderPlugin)
                 )
             }
-        val (cloudPlugins, otherPlugins) = allPluginCandidates.partition { isCloudDrivePrioritySite(it) }
-        val pluginTargets = cloudPlugins.sortedByDescending { siteLaunchPriority(it) + 200 } +
-            otherPlugins.sortedByDescending { siteLaunchPriority(it) }.take(15)
+        val (rawCloudPlugins, otherPlugins) = allPluginCandidates.partition { isCloudDrivePrioritySite(it) }
+        val cloudPlugins = rawCloudPlugins.sortedByDescending { siteLaunchPriority(it) + 200 }.take(18)
+        val pluginTargets = cloudPlugins +
+            otherPlugins.sortedByDescending { siteLaunchPriority(it) }.take(10)
         val cloudTargetKeys = cloudPlugins.map { it.key }.toSet()
         val targets = httpTargets + pluginTargets
-        val httpThreads = threads.coerceIn(10, 16)
-        val pluginThreads = 12
+        val httpThreads = threads.coerceIn(6, 10)
+        val pluginThreads = 6
         appendSearchLog("searchStart: kw=\"$keyword\", http=${httpTargets.size}($httpThreads), plugin=${pluginTargets.size}(cloud=${cloudPlugins.size},$pluginThreads)")
         if (targets.isEmpty()) return@withContext emptyList()
         val normKw = normalizeSearchText(keyword)
@@ -1828,8 +1830,8 @@ class TvBoxRepository(context: Context) {
 
         // 三通道独立信号量：HTTP 直连、网盘插件、普通插件完全隔离，网盘源永不被普通插件排队拖慢
         val httpSem = Semaphore(httpThreads)
-        val cloudSem = Semaphore(8)
-        val otherPluginSem = Semaphore(4)
+        val cloudSem = Semaphore(4)
+        val otherPluginSem = Semaphore(2)
         // Triple(isHttp, isCloud, items)
         val channel = Channel<Triple<Boolean, Boolean, List<VodItem>>>(Channel.UNLIMITED)
         val errHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
@@ -1906,7 +1908,7 @@ class TvBoxRepository(context: Context) {
                             }
                         }
                         val now = System.currentTimeMillis()
-                        if (addedHigh && onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 500L)) {
+                        if (addedHigh && onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 800L)) {
                             lastEmitAt = now
                             onPartialResults.invoke(sortHighRel(highRelList))
                         }

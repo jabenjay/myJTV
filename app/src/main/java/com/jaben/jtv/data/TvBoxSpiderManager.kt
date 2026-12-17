@@ -55,7 +55,7 @@ class TvBoxSpiderManager(
         appContext.assets.open("tvbox_drpy_runner.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
     }
     private val jarLoadMutexes = ConcurrentHashMap<String, Mutex>()
-    private val jarLoadSem = Semaphore(2)
+    private val jarLoadSem = Semaphore(1)
     private val jsEvalMutex = Mutex()
     private val pyEvalMutex = Mutex()
     private val classLoaders = ConcurrentHashMap<String, DexClassLoader>()
@@ -310,8 +310,8 @@ class TvBoxSpiderManager(
         }
     }
     private val spiderInstances = ConcurrentHashMap<String, Any>()
-    private val cloudSearchSem = Semaphore(8)
-    private val spiderSearchSem = Semaphore(4)
+    private val cloudSearchSem = Semaphore(4)
+    private val spiderSearchSem = Semaphore(2)
     private val spiderInitHandler: android.os.Handler by lazy {
         val ht = android.os.HandlerThread("JtvSpiderInit", android.os.Process.THREAD_PRIORITY_BACKGROUND)
         ht.start()
@@ -480,9 +480,11 @@ class TvBoxSpiderManager(
                 synchronized(classLoaderOrder) {
                     classLoaderOrder.remove(url)
                     classLoaderOrder.add(url)
-                    while (classLoaderOrder.size > 6) {
+                    while (classLoaderOrder.size > 3) {
                         val oldest = classLoaderOrder.removeAt(0)
                         classLoaders.remove(oldest)
+                        // 同步清理绑定在该 JAR ClassLoader 上的爬虫实例，避免强引用阻止旧 DexClassLoader 回收导致 OOM
+                        spiderInstances.keys.removeAll { it.endsWith("_$oldest") }
                     }
                 }
                 loader
@@ -727,6 +729,9 @@ class TvBoxSpiderManager(
             } else {
                 val init1 = runCatching { clazz.getMethod("init", Context::class.java) }.getOrNull()
                 init1?.invoke(instance, initCtx)
+            }
+            if (spiderInstances.size >= 18) {
+                spiderInstances.keys.firstOrNull()?.let { spiderInstances.remove(it) }
             }
             spiderInstances[cacheKey] = instance
             instance

@@ -655,7 +655,7 @@ fun TvSearchPane(
                         .verticalScroll(rightScrollState),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (searchHistory.isNotEmpty()) {
+                    if (searchQuery.isBlank() && searchHistory.isNotEmpty()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
