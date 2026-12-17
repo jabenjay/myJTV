@@ -1799,7 +1799,7 @@ class TvBoxRepository(context: Context) {
             siteLaunchPriority(s) + 200 + flagship
         }
         val isLowMemoryBox = runCatching {
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
             val mi = android.app.ActivityManager.MemoryInfo()
             if (am != null) {
                 am.getMemoryInfo(mi)

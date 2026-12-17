@@ -52,9 +52,7 @@ class JtvApplication : Application(), ImageLoaderFactory {
                 runCatching {
                     val sw = java.io.StringWriter().also { throwable.printStackTrace(java.io.PrintWriter(it)) }.toString()
                     java.io.File(filesDir, "last_crash.txt").writeText(
-                        "Time: ${java.util.Date()}
-Thread: ${thread.name}
-$sw"
+                        "Time: ${java.util.Date()}\nThread: ${thread.name}\n$sw"
                     )
                     AppLogManager.log("FATAL-CRASH", "${thread.name}: ${sw.lineSequence().take(5).joinToString(" | ")}")
                 }
