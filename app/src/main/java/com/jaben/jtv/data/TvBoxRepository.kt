@@ -1665,8 +1665,98 @@ class TvBoxRepository(context: Context) {
         prefs.edit().putBoolean("tvbox_enable_jar_spider", enabled).apply()
     }
 
+    private fun chineseNumberToArabic(raw: String): String {
+        val digits = mapOf(
+            '零' to 0, '一' to 1, '二' to 2, '两' to 2, '三' to 3, '四' to 4,
+            '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9
+        )
+        val s = raw.trim()
+        if (s.isEmpty()) return s
+        if (s.all { it.isDigit() }) return s.trimStart('0').ifEmpty { "0" }
+        var total = 0
+        var current = 0
+        for (ch in s) {
+            when (ch) {
+                '十' -> {
+                    total += (if (current == 0) 1 else current) * 10
+                    current = 0
+                }
+                '百' -> {
+                    total += (if (current == 0) 1 else current) * 100
+                    current = 0
+                }
+                else -> {
+                    val d = digits[ch] ?: return s
+                    current = d
+                }
+            }
+        }
+        val num = total + current
+        return if (num > 0) num.toString() else s
+    }
+
+    private fun chineseSeasonDigitsToArabic(text: String): String {
+        // 统一“第X季/部/辑/集/期/话/回/篇/章/幕/弹/卷/节/场”、S01/Season 1、EP01 等写法，避免中文/数字差异互相误杀
+        var s = text
+        s = Regex("第([一二两三四五六七八九十百零\\d]{1,4})[季部辑集期话回篇章幕弹卷节场]").replace(s) { m ->
+            chineseNumberToArabic(m.groupValues[1])
+        }
+        s = Regex("(?:season\\s*|(?<![a-z0-9])s)0*(\\d{1,2})(?![a-z0-9])").replace(s) { m ->
+            m.groupValues[1]
+        }
+        s = Regex("(?<![a-z0-9])ep?0*(\\d{1,3})(?![a-z0-9])").replace(s) { m ->
+            m.groupValues[1]
+        }
+        return s
+    }
+
+    private fun extractBaseSearchKeyword(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return ""
+        var cur = t
+        val trailingPatterns = listOf(
+            Regex("[\\s\\u3000]*第[一二两三四五六七八九十百零0-9]+[季部辑集期话回篇章幕弹卷节场].*$"),
+            Regex("[\\s\\u3000]+(?:season|s)\\s*0*\\d{1,2}(?:[\\s\\u3000].*)?$", RegexOption.IGNORE_CASE),
+            Regex("[\\s\\u3000]+(?:ep?|vol\\.?|part)\\s*0*\\d{1,3}(?:[\\s\\u3000].*)?$", RegexOption.IGNORE_CASE),
+            Regex("[\\s\\u3000]*(?:全\\d+[集期话]?|更新至\\d+[集期话]?|完结|先导片?|加更版?|花絮|纯享版?|纯净版?|未删减版?|抢先版?|彩蛋版?|番外篇?).*$"),
+            Regex("[\\s\\u3000]+(?:19|20)\\d{2}$")
+        )
+        repeat(3) {
+            var changed = false
+            for (re in trailingPatterns) {
+                val next = cur.replace(re, "").trim()
+                if (next.length >= 2 && next != cur) {
+                    cur = next
+                    changed = true
+                }
+            }
+            if (!changed) return@repeat
+        }
+        return if (cur.length >= 2 && cur != t) cur else ""
+    }
+
+    private fun buildSearchFallbackKeywords(raw: String): List<String> {
+        val primary = raw.trim()
+        if (primary.isEmpty()) return emptyList()
+        val out = LinkedHashSet<String>()
+        // 若同时包含“第X季”和“第Y集/期”等后缀，先尝试仅去掉集/期/加更后缀，保留季数再搜一次
+        val withoutEp = primary
+            .replace(Regex("[\\s\\u3000]*第[一二两三四五六七八九十百零0-9]+[集期话回节场].*$"), "")
+            .replace(Regex("[\\s\\u3000]+ep?\\s*0*\\d{1,3}(?:[\\s\\u3000].*)?$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("[\\s\\u3000]*(?:先导片?|加更版?|花絮|纯享版?|纯净版?|未删减版?|抢先版?|彩蛋版?|番外篇?).*$"), "")
+            .trim()
+        if (withoutEp.length >= 2 && withoutEp != primary) out.add(withoutEp)
+        val base = extractBaseSearchKeyword(primary)
+        if (base.isNotBlank() && base != primary) out.add(base)
+        if (out.isEmpty()) {
+            val compact = primary.replace(Regex("[\\s\\u3000]+"), "")
+            if (compact.length >= 2 && compact != primary) out.add(compact)
+        }
+        return out.toList().take(2)
+    }
+
     private fun normalizeSearchText(text: String): String {
-        return text.lowercase(Locale.ROOT)
+        return chineseSeasonDigitsToArabic(text.lowercase(Locale.ROOT))
             .replace(Regex("[\\s\\p{P}\\p{S}]"), "")
     }
 
@@ -1851,6 +1941,8 @@ class TvBoxRepository(context: Context) {
         }
         if (targets.isEmpty()) return@withContext emptyList()
         val normKw = normalizeSearchText(keyword)
+        val baseKw = extractBaseSearchKeyword(keyword)
+        val normBaseKw = if (baseKw.isNotBlank()) normalizeSearchText(baseKw) else ""
         fun highRelevanceTier(item: VodItem): Int {
             if (normKw.isEmpty()) return 3
             val normTitle = normalizeSearchText(item.vodName)
@@ -1867,6 +1959,9 @@ class TvBoxRepository(context: Context) {
                     else -> normKw.length + 14
                 }
                 return if (normTitle.length <= maxAllowedLen) 1 else 0
+            }
+            if (normBaseKw.length >= 2 && (normTitle == normBaseKw || normTitle.startsWith(normBaseKw) || normTitle.contains(normBaseKw))) {
+                return if (normTitle.length <= normBaseKw.length + 16) 1 else 0
             }
             return 0
         }
@@ -1985,37 +2080,40 @@ class TvBoxRepository(context: Context) {
             if (normKw.length <= 1) return false
             val normTitle = normalizeSearchText(item.vodName)
             if (normTitle.isEmpty()) return false
-            // 统计顺序命中字符数与最长连续重合子串长度
-            var ki = 0
-            for (ch in normTitle) {
-                if (ki < normKw.length && ch == normKw[ki]) ki++
-            }
-            var maxRun = 0
-            for (i in normKw.indices) {
-                for (j in normTitle.indices) {
-                    var run = 0
-                    while (i + run < normKw.length && j + run < normTitle.length && normKw[i + run] == normTitle[j + run]) {
-                        run++
+            fun matchTarget(target: String): Boolean {
+                if (target.length <= 1) return false
+                var ki = 0
+                for (ch in normTitle) {
+                    if (ki < target.length && ch == target[ki]) ki++
+                }
+                var maxRun = 0
+                for (i in target.indices) {
+                    for (j in normTitle.indices) {
+                        var run = 0
+                        while (i + run < target.length && j + run < normTitle.length && target[i + run] == normTitle[j + run]) {
+                            run++
+                        }
+                        if (run > maxRun) maxRun = run
                     }
-                    if (run > maxRun) maxRun = run
+                }
+                return when {
+                    highCount >= 8 -> {
+                        val minOrdered = kotlin.math.ceil(target.length * 0.85).toInt().coerceAtLeast(2)
+                        val minRun = minOf(target.length, 3)
+                        ki >= minOrdered && maxRun >= minRun && normTitle.length <= target.length + 8
+                    }
+                    highCount > 0 -> {
+                        val minOrdered = kotlin.math.ceil(target.length * 0.75).toInt().coerceAtLeast(2)
+                        val minRun = minOf(target.length, 3)
+                        ki >= minOrdered && maxRun >= minRun && normTitle.length <= target.length + 10
+                    }
+                    else -> {
+                        val minOrdered = kotlin.math.ceil(target.length * 0.65).toInt().coerceAtLeast(2)
+                        ki >= minOrdered && maxRun >= 2
+                    }
                 }
             }
-            return when {
-                highCount >= 8 -> {
-                    val minOrdered = kotlin.math.ceil(normKw.length * 0.85).toInt().coerceAtLeast(2)
-                    val minRun = minOf(normKw.length, 3)
-                    ki >= minOrdered && maxRun >= minRun && normTitle.length <= normKw.length + 8
-                }
-                highCount > 0 -> {
-                    val minOrdered = kotlin.math.ceil(normKw.length * 0.75).toInt().coerceAtLeast(2)
-                    val minRun = minOf(normKw.length, 3)
-                    ki >= minOrdered && maxRun >= minRun && normTitle.length <= normKw.length + 10
-                }
-                else -> {
-                    val minOrdered = kotlin.math.ceil(normKw.length * 0.65).toInt().coerceAtLeast(2)
-                    ki >= minOrdered && maxRun >= 2
-                }
-            }
+            return matchTarget(normKw) || (normBaseKw.length >= 2 && matchTarget(normBaseKw))
         }
         val lowCap = when {
             highRelList.size >= 8 -> 10
@@ -2055,20 +2153,35 @@ class TvBoxRepository(context: Context) {
                     "  -> [$kind] ${site.name} (${site.api}) jar=${jarUrl.takeLast(36)}\n"
                 )
             }
+            val primaryKw = keyword.trim()
+            val fallbackKws = buildSearchFallbackKeywords(primaryKw)
             val res = runCatching {
-                spiderManager.searchContent(
+                var found = spiderManager.searchContent(
                     site = site,
                     configSpiderUrl = jarUrl,
-                    keyword = keyword.trim(),
+                    keyword = primaryKw,
                     isCloudPriority = isCloudPriority || isCloudDrivePrioritySite(site)
                 )
+                if (found.isEmpty()) {
+                    for (fbKw in fallbackKws) {
+                        found = spiderManager.searchContent(
+                            site = site,
+                            configSpiderUrl = jarUrl,
+                            keyword = fbKw,
+                            isCloudPriority = isCloudPriority || isCloudDrivePrioritySite(site)
+                        )
+                        if (found.isNotEmpty()) break
+                    }
+                }
+                found
             }
             val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
             val rawItems = res.getOrDefault(emptyList())
             val items = if (blockAdult) rawItems.filterNot { isAdultVodItem(it) } else rawItems
             runCatching {
+                val errMsg = res.exceptionOrNull()?.let { " err=${it.javaClass.simpleName}:${it.message}" }.orEmpty()
                 java.io.File(appContext.filesDir, "last_search_trace.txt").appendText(
-                    "  <- [DONE] ${site.name} items=${items.size} (${ms}ms)\n"
+                    "  <- [DONE] ${site.name} items=${items.size} (${ms}ms)$errMsg\n"
                 )
             }
             if (items.isNotEmpty()) {
@@ -2088,9 +2201,23 @@ class TvBoxRepository(context: Context) {
                 return emptyList()
             }
             val rawParsed = parseVodList(res.getOrNull().orEmpty(), site)
-            val parsed = (if (blockAdult) rawParsed.filterNot { isAdultVodItem(it) } else rawParsed).map { it.copy(latencyMs = ms) }
-            appendSearchLog("[${if (parsed.isEmpty()) "0" else "OK"}] ${site.name} (AppYsV2) -> ${parsed.size}条 (${ms}ms)")
-            return parsed
+            var parsed = (if (blockAdult) rawParsed.filterNot { isAdultVodItem(it) } else rawParsed)
+            if (parsed.isEmpty()) {
+                for (fbKw in buildSearchFallbackKeywords(keyword.trim())) {
+                    val fbWd = URLEncoder.encode(fbKw, "UTF-8")
+                    val fbRaw = runCatching {
+                        httpGetText("${base}search?text=$fbWd&pg=$page", 1_800, 2_200, allowSchemeFallback = false)
+                    }.getOrNull().orEmpty()
+                    val fbList = parseVodList(fbRaw, site).let { l -> if (blockAdult) l.filterNot { isAdultVodItem(it) } else l }
+                    if (fbList.isNotEmpty()) {
+                        parsed = fbList
+                        break
+                    }
+                }
+            }
+            val finalMs = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
+            appendSearchLog("[${if (parsed.isEmpty()) "0" else "OK"}] ${site.name} (AppYsV2) -> ${parsed.size}条 (${finalMs}ms)")
+            return parsed.map { it.copy(latencyMs = finalMs) }
         }
         // 先请求轻量的 ac=list（体积小、速度快且兼容性最高），存活但无结果时再回退 ac=videolist
         val firstUrl = appendQuery(site.effectiveApi, "ac=list&wd=$wd&pg=$page")
@@ -2111,25 +2238,38 @@ class TvBoxRepository(context: Context) {
             return items.map { it.copy(latencyMs = ms) }
         }
         val trimmedRaw = raw.trim()
-        if (trimmedRaw.startsWith("{") || trimmedRaw.startsWith("<")) {
-            val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
-            appendSearchLog("[EMPTY] ${site.name} (${ms}ms) listLen=${raw.length}")
-            return emptyList()
-        }
-        val vlRes = runCatching {
-            httpGetText(appendQuery(site.effectiveApi, "ac=videolist&wd=$wd&pg=$page"), 1_800, 2_400, allowSchemeFallback = false)
-        }
-        val vlRaw = vlRes.getOrNull().orEmpty()
-        val rawVlItems = parseVodList(vlRaw, site)
-        val vlItems = if (blockAdult) rawVlItems.filterNot { isAdultVodItem(it) } else rawVlItems
-        val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
-        if (vlItems.isNotEmpty()) {
-            appendSearchLog("[OK-VL] ${site.name} -> ${vlItems.size}条 (${ms}ms)")
+        val isStructuredEmpty = trimmedRaw.startsWith("{") || trimmedRaw.startsWith("<")
+        val vlItems = if (isStructuredEmpty) {
+            emptyList()
         } else {
-            val preview = raw.replace("\n", " ").take(80)
-            appendSearchLog("[EMPTY] ${site.name} (${ms}ms) listLen=${raw.length} vlLen=${vlRaw.length} preview=$preview")
+            val vlRes = runCatching {
+                httpGetText(appendQuery(site.effectiveApi, "ac=videolist&wd=$wd&pg=$page"), 1_800, 2_400, allowSchemeFallback = false)
+            }
+            val vlRaw = vlRes.getOrNull().orEmpty()
+            val rawVlItems = parseVodList(vlRaw, site)
+            if (blockAdult) rawVlItems.filterNot { isAdultVodItem(it) } else rawVlItems
         }
-        return vlItems.map { it.copy(latencyMs = ms) }
+        if (vlItems.isNotEmpty()) {
+            val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
+            appendSearchLog("[OK-VL] ${site.name} -> ${vlItems.size}条 (${ms}ms)")
+            return vlItems.map { it.copy(latencyMs = ms) }
+        }
+        // 原词返回 0 条（即使接口返回了合法空 JSON/XML）也自动用去集/去季/去空格后的主剧名重试
+        for (fbKw in buildSearchFallbackKeywords(keyword.trim())) {
+            val fbWd = URLEncoder.encode(fbKw, "UTF-8")
+            val fbUrl = appendQuery(site.effectiveApi, "ac=list&wd=$fbWd&pg=$page")
+            val fbRaw = runCatching { httpGetText(fbUrl, 1_800, 2_200, allowSchemeFallback = false) }.getOrNull().orEmpty()
+            val fbParsed = parseVodList(fbRaw, site).let { l -> if (blockAdult) l.filterNot { isAdultVodItem(it) } else l }
+            if (fbParsed.isNotEmpty()) {
+                val fbMs = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
+                appendSearchLog("[OK-FB] ${site.name} ($fbKw) -> ${fbParsed.size}条 (${fbMs}ms)")
+                return fbParsed.map { it.copy(latencyMs = fbMs) }
+            }
+        }
+        val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
+        val preview = raw.replace("\n", " ").take(80)
+        appendSearchLog("[EMPTY] ${site.name} (${ms}ms) listLen=${raw.length} preview=$preview")
+        return emptyList()
     }
 
 
