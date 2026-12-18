@@ -78,6 +78,16 @@ class TvBoxRepository(context: Context) {
             }
             searchLogBuffer.add("[$ts] $msg")
         }
+        if (msg.startsWith("[JAR-") || msg.startsWith("[SPIDER-") ||
+            msg.startsWith("[ERR-JAR]") || msg.startsWith("[EMPTY-JAR]") || msg.startsWith("[SKIP-JAR]")
+        ) {
+            runCatching {
+                val f = java.io.File(appContext.filesDir, "last_search_trace.txt")
+                if (f.length() < 32 * 1024L) {
+                    f.appendText("  * $msg\n")
+                }
+            }
+        }
     }
 
     fun getSearchLogsText(): String = synchronized(searchLogBuffer) {
@@ -1860,7 +1870,7 @@ class TvBoxRepository(context: Context) {
         val apiLower = api.lowercase(Locale.ROOT)
         val nameLower = site.name.trim().lowercase(Locale.ROOT)
         // 1. 屏蔽带 Guard/Wex 反寄生加固壳的第三方 JAR 爬虫（在非原版壳内会触发强杀进程或 native 闪退，且同源已有无壳版）
-        if (apiLower.endsWith("guard") || apiLower.contains("csp_wex")) return true
+        if (apiLower.endsWith("guard") || apiLower.contains("csp_wex") || apiLower == "csp_ygp") return true
         // 2. 屏蔽配置/登录/Token 工具类站点（非影视搜索站，且会加载额外工具 JAR）
         if (apiLower.contains("kungfu404") ||
             apiLower.contains("config") ||

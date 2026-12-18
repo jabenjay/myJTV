@@ -949,7 +949,8 @@ class TvBoxSpiderManager(
                     val raw = res.getOrNull().orEmpty()
                     val items = parseSpiderVodList(raw, site)
                     if (items.isNotEmpty()) return items
-                    onLog?.invoke("[EMPTY-JAR] ${site.name} len=${raw.length}")
+                    val preview = raw.replace("\n", " ").replace("\r", " ").take(80)
+                    onLog?.invoke("[EMPTY-JAR] ${site.name} len=${raw.length} raw=$preview")
                 }
             } else if (!site.isXbpqOrXyq) {
                 val jarSpec = site.jar.ifBlank { configSpiderUrl }
