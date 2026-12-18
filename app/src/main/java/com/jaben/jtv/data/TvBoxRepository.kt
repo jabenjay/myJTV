@@ -1765,6 +1765,29 @@ class TvBoxRepository(context: Context) {
         return isCloudDriveHint("${site.name} ${site.api} ${site.key}")
     }
 
+    private fun isUnsafeOrConfigSearchSite(site: TvBoxSite): Boolean {
+        val api = site.api.trim()
+        val apiLower = api.lowercase(Locale.ROOT)
+        val nameLower = site.name.trim().lowercase(Locale.ROOT)
+        // 1. 屏蔽带 Guard/Wex 反寄生加固壳的第三方 JAR 爬虫（在非原版壳内会触发强杀进程或 native 闪退，且同源已有无壳版）
+        if (apiLower.endsWith("guard") || apiLower.contains("csp_wex")) return true
+        // 2. 屏蔽配置/登录/Token 工具类站点（非影视搜索站，且会加载额外工具 JAR）
+        if (apiLower.contains("kungfu404") ||
+            apiLower.contains("config") ||
+            apiLower.contains("mydrive") ||
+            apiLower.contains("push") ||
+            apiLower.contains("local")
+        ) return true
+        if (nameLower.contains("设置token") ||
+            nameLower.contains("配置") ||
+            nameLower.contains("我的云盘") ||
+            nameLower.contains("扫码") ||
+            nameLower.contains("登入") ||
+            nameLower.contains("登录")
+        ) return true
+        return false
+    }
+
     suspend fun searchSitesConcurrently(
         sites: List<TvBoxSite>,
         keyword: String,
@@ -1782,11 +1805,9 @@ class TvBoxRepository(context: Context) {
             .take(40)
         val allPluginCandidates = dedupedSites
             .filter { s ->
-                s.searchable && !s.isHttpDirectSupported && (
+                s.searchable && !s.isHttpDirectSupported && !isUnsafeOrConfigSearchSite(s) && (
                     s.isXbpqOrXyq ||
-                    s.isPythonSpider ||
-                    s.isJsSpider ||
-                    (allowJar && s.isSpiderPlugin)
+                    (allowJar && s.isSpiderPlugin && !s.isPythonSpider && !s.isJsSpider)
                 )
             }
         val (rawCloudPlugins, otherPlugins) = allPluginCandidates.partition { isCloudDrivePrioritySite(it) }
@@ -2045,6 +2066,11 @@ class TvBoxRepository(context: Context) {
             val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
             val rawItems = res.getOrDefault(emptyList())
             val items = if (blockAdult) rawItems.filterNot { isAdultVodItem(it) } else rawItems
+            runCatching {
+                java.io.File(appContext.filesDir, "last_search_trace.txt").appendText(
+                    "  <- [DONE] ${site.name} items=${items.size} (${ms}ms)\n"
+                )
+            }
             if (items.isNotEmpty()) {
                 appendSearchLog("[OK-JAR] ${site.name} -> ${items.size}条 (${ms}ms)")
             }
