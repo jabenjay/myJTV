@@ -369,7 +369,7 @@ class TvBoxSpiderManager(
         val normalized = normalizeIdnUrl(fixed)
         val out = LinkedHashSet<String>()
         // 解包已带 ghfast/gh-proxy 前缀的嵌套 GitHub 链接，优先走实测可用的 gh-proxy.com
-        val nestedMatch = Regex("^https?://(?:ghfast\.top|gh-proxy\.com|gh-proxy\.org|mirror\.ghproxy\.com|ghproxy\.net|ghp\.ci)/(https?://.+)$", RegexOption.IGNORE_CASE)
+        val nestedMatch = Regex("^https?://(?:ghfast\\.top|gh-proxy\\.com|gh-proxy\\.org|mirror\\.ghproxy\\.com|ghproxy\\.net|ghp\\.ci)/(https?://.+)$", RegexOption.IGNORE_CASE)
             .find(normalized)
         val innerGitHub = nestedMatch?.groupValues?.getOrNull(1)
         val githubTarget = when {
