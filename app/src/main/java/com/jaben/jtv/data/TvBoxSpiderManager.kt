@@ -360,7 +360,35 @@ class TvBoxSpiderManager(
         val t = raw.trim()
         val semi = t.indexOf(";md5;")
         val clean = if (semi > 0) t.substring(0, semi).trim() else t.substringBefore(";").trim()
-        return clean
+        // 修复代理嵌套 URL 中被折叠成单斜杠的协议头（如 https://ghfast.top/https:/raw.githubusercontent.com/...）
+        return clean.replace(Regex("(?<=.)(https?):/(?!/)", RegexOption.IGNORE_CASE), "$1://")
+    }
+
+    private fun buildMirrorCandidates(rawUrl: String): List<String> {
+        val fixed = rawUrl.trim().replace(Regex("(?<=.)(https?):/(?!/)", RegexOption.IGNORE_CASE), "$1://")
+        val normalized = normalizeIdnUrl(fixed)
+        val out = LinkedHashSet<String>()
+        // 解包已带 ghfast/gh-proxy 前缀的嵌套 GitHub 链接，优先走实测可用的 gh-proxy.com
+        val nestedMatch = Regex("^https?://(?:ghfast\.top|gh-proxy\.com|gh-proxy\.org|mirror\.ghproxy\.com|ghproxy\.net|ghp\.ci)/(https?://.+)$", RegexOption.IGNORE_CASE)
+            .find(normalized)
+        val innerGitHub = nestedMatch?.groupValues?.getOrNull(1)
+        val githubTarget = when {
+            innerGitHub != null && (innerGitHub.contains("github.com", true) || innerGitHub.contains("githubusercontent.com", true)) -> innerGitHub
+            GitHubMirrorHelper.isGitHubResourceUrl(normalized) -> normalized
+            else -> null
+        }
+        if (githubTarget != null) {
+            out.add("https://gh-proxy.com/$githubTarget")
+            out.add("https://gh-proxy.org/$githubTarget")
+            if (GitHubMirrorHelper.isEnabled(appContext)) {
+                out.addAll(GitHubMirrorHelper.buildCandidateUrls(appContext, githubTarget))
+            }
+            out.add("https://ghfast.top/$githubTarget")
+            out.add(githubTarget)
+        } else {
+            out.add(normalized)
+        }
+        return out.toList()
     }
 
     private fun md5Hex(s: String): String {
@@ -383,12 +411,7 @@ class TvBoxSpiderManager(
     }
 
     private fun downloadBytes(rawUrl: String, timeoutMs: Int = 10_000): ByteArray {
-        val normalizedRaw = normalizeIdnUrl(rawUrl)
-        val candidates = if (GitHubMirrorHelper.isGitHubResourceUrl(normalizedRaw) && GitHubMirrorHelper.isEnabled(appContext)) {
-            GitHubMirrorHelper.buildCandidateUrls(appContext, normalizedRaw)
-        } else {
-            listOf(normalizedRaw)
-        }
+        val candidates = buildMirrorCandidates(rawUrl)
         var lastErr: Throwable? = null
         for (cand in candidates) {
             val res = runCatching {
@@ -531,12 +554,7 @@ class TvBoxSpiderManager(
     }
 
     private fun downloadJarStreaming(rawUrl: String, destFile: File, timeoutMs: Int = 12_000, maxBytes: Long = 25 * 1024 * 1024L) {
-        val normalizedRaw = normalizeIdnUrl(rawUrl)
-        val candidates = if (GitHubMirrorHelper.isGitHubResourceUrl(normalizedRaw) && GitHubMirrorHelper.isEnabled(appContext)) {
-            GitHubMirrorHelper.buildCandidateUrls(appContext, normalizedRaw)
-        } else {
-            listOf(normalizedRaw)
-        }
+        val candidates = buildMirrorCandidates(rawUrl)
         var lastErr: Throwable? = null
         val tmpRaw = File(jarCacheDir, "${destFile.name}.tmp")
         for (cand in candidates) {

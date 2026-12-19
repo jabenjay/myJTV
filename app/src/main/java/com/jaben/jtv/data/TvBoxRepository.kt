@@ -1729,7 +1729,8 @@ class TvBoxRepository(context: Context) {
             Regex("[\\s\\u3000]+(?:season|s)\\s*0*\\d{1,2}(?:[\\s\\u3000].*)?$", RegexOption.IGNORE_CASE),
             Regex("[\\s\\u3000]+(?:ep?|vol\\.?|part)\\s*0*\\d{1,3}(?:[\\s\\u3000].*)?$", RegexOption.IGNORE_CASE),
             Regex("[\\s\\u3000]*(?:全\\d+[集期话]?|更新至\\d+[集期话]?|完结|先导片?|加更版?|花絮|纯享版?|纯净版?|未删减版?|抢先版?|彩蛋版?|番外篇?).*$"),
-            Regex("[\\s\\u3000]+(?:19|20)\\d{2}$")
+            Regex("[\\s\\u3000]+(?:19|20)\\d{2}$"),
+            Regex("(?<![\\d])(?:\\s+|(?<=[\\u4e00-\\u9fa5]))0*([1-9]\\d?)$")
         )
         repeat(3) {
             var changed = false
