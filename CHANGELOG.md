@@ -1,7 +1,8 @@
 # JTV 更新日志
 
-## 2026-12-19
+## 2026-12-20
 
-- **修复主网盘 JAR 全部初始化失败（补全 `Spider.safeDns()` 兼容方法）**：
-  - 根据实机诊断日志，`闪电 • 4K`、`蜡笔 • 4K`、`木偶 • 4K`、`虎斑 • 4K`、`多多 • 4K`、`玩偶 • 4K`、`立播 • 4K` 在 `aa4bef14...` 主网盘 JAR 加载成功后，均因宿主基类缺少静态方法报错：`NoSuchMethodError: No static method safeDns()Lokhttp3/Dns; in class Lcom/github/catvod/crawler/Spider;`。
-  - 在 `com.github.catvod.crawler.Spider` 中补齐 `safeDns()`（返回 `Dns.SYSTEM`）、`client()`（复用带 `safeDns()` 与 15s 超时的 `OkHttpClient`）、`action(String)` 及 `proxy(Map<String, String>)`，彻底打通主网盘插件初始化与搜片链路。
+- **修复观看历史续播进度跳回旧时间的问题**：
+  - 在 `onPositionUpdate` 调用 `repo.saveWatchHistory(...)` 后同步刷新内存中的 `watchHistory` 状态，解决从播放页返回主页再点击历史记录时仍读取到刚进入时旧进度（如 18 分钟跳回 2 分钟）的问题。
+  - 将 ExoPlayer 起播定位改为 `setMediaItem(mediaItem, startPosMs)` + `prepare()`，让 HLS/MP4 在拉取分片前即定位到准确断点时间。
+  - 将定时保存间隔从单向 `> 8s` 改为双向 `abs(pos - lastSaved) >= 5s`（回拖进度条也会立即刷新），并在 `ON_PAUSE` / `ON_STOP` / `onDispose` 增加状态与合理性保护，避免播放器尚未就绪时用临时低位置覆盖已保存的真实进度。

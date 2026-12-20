@@ -3363,6 +3363,7 @@ fun TvBoxScreen(
                                             updatedAtMs = System.currentTimeMillis()
                                         )
                                     )
+                                    watchHistory = repo.getWatchHistory()
                                 }
                             }
                         }
@@ -6103,11 +6104,9 @@ private fun TvBoxPlayerSection(
                     if (targetMime != null) {
                         mediaItemBuilder.setMimeType(targetMime)
                     }
-                    exoPlayer.setMediaItem(mediaItemBuilder.build())
+                    val startPosMs = initialSeekMs.coerceAtLeast(0L)
+                    exoPlayer.setMediaItem(mediaItemBuilder.build(), startPosMs)
                     exoPlayer.prepare()
-                    if (initialSeekMs > 0L) {
-                        exoPlayer.seekTo(initialSeekMs)
-                    }
                     exoPlayer.playWhenReady = !userPaused
                     if (!userPaused) exoPlayer.play()
                 }.onFailure { err ->
@@ -6122,6 +6121,7 @@ private fun TvBoxPlayerSection(
         }
     }
 
+    var mediaStartedPlayingAtMs by remember(episodeKey, streamUrl) { mutableLongStateOf(0L) }
     val latestOnPositionUpdate by rememberUpdatedState(onPositionUpdate)
     val latestEpisodeKey by rememberUpdatedState(episodeKey)
     val latestStreamUrl by rememberUpdatedState(streamUrl)
@@ -6131,8 +6131,10 @@ private fun TvBoxPlayerSection(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 val uriMatches = useNativeMediaPlayer || (boundStreamUrl.isNotBlank() && runCatching { exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString() }.getOrNull() == boundStreamUrl)
-                val pos = if (uriMatches) currentPlaybackPosMs() else 0L
-                if (pos > 0L && boundEpisodeKey == latestEpisodeKey) latestOnPositionUpdate(boundEpisodeKey, pos, durationMs)
+                val stateOk = useNativeMediaPlayer || runCatching { exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_BUFFERING }.getOrDefault(false)
+                val pos = if (uriMatches && stateOk) currentPlaybackPosMs() else 0L
+                val sanePos = pos > 3_000L && (latestInitialSeekMs <= 0L || kotlin.math.abs(pos - latestInitialSeekMs) <= 15_000L || pos > latestInitialSeekMs || mediaStartedPlayingAtMs > 0L)
+                if (sanePos && boundEpisodeKey == latestEpisodeKey) latestOnPositionUpdate(boundEpisodeKey, pos, durationMs)
                 latestOnUserPausedChange(true)
                 runCatching {
                     if (useNativeMediaPlayer) {
@@ -6149,15 +6151,17 @@ private fun TvBoxPlayerSection(
         onDispose {
             // 仅在真正退出播放器（episodeKey 未切换）且底层播放器仍承载当前剧集时才保存进度，防止换集瞬间把上一集 40 分钟进度写入下一集
             val uriMatches = useNativeMediaPlayer || (boundStreamUrl.isNotBlank() && runCatching { exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString() }.getOrNull() == boundStreamUrl)
-            if (boundEpisodeKey == latestEpisodeKey && uriMatches) {
+            val stateOk = useNativeMediaPlayer || runCatching { exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_BUFFERING }.getOrDefault(false)
+            if (boundEpisodeKey == latestEpisodeKey && uriMatches && stateOk) {
                 val pos = currentPlaybackPosMs()
-                if (pos > 0L) latestOnPositionUpdate(boundEpisodeKey, pos, durationMs)
+                val sanePos = pos > 3_000L && (latestInitialSeekMs <= 0L || kotlin.math.abs(pos - latestInitialSeekMs) <= 15_000L || pos > latestInitialSeekMs || mediaStartedPlayingAtMs > 0L)
+                if (sanePos) latestOnPositionUpdate(boundEpisodeKey, pos, durationMs)
             }
             lifecycleOwnerPlayer.lifecycle.removeObserver(observer)
         }
     }
 
-    var mediaStartedPlayingAtMs by remember(episodeKey, streamUrl) { mutableLongStateOf(0L) }
+
     var isCurrentMediaBound by remember(episodeKey, streamUrl) { mutableStateOf(false) }
     LaunchedEffect(exoPlayer, episodeKey, streamUrl, isLocalMedia, useNativeMediaPlayer) {
         val boundEpisodeKey = episodeKey
@@ -6245,7 +6249,7 @@ private fun TvBoxPlayerSection(
             if (mediaBound && isPlaying && durationMs > 30_000L && mediaStartedPlayingAtMs == 0L) {
                 mediaStartedPlayingAtMs = System.currentTimeMillis()
             }
-            if (mediaBound && isPlaying && boundEpisodeKey == latestEpisodeKey && currentPosMs - lastSaved > 8_000L) {
+            if (mediaBound && isPlaying && boundEpisodeKey == latestEpisodeKey && kotlin.math.abs(currentPosMs - lastSaved) >= 5_000L) {
                 lastSaved = currentPosMs
                 latestOnPositionUpdate(boundEpisodeKey, currentPosMs, durationMs)
             }
