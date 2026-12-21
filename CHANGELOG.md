@@ -1,8 +1,8 @@
 # JTV 更新日志
 
-## 2026-12-20
+## 2026-12-21
 
-- **修复观看历史续播进度跳回旧时间的问题**：
-  - 在 `onPositionUpdate` 调用 `repo.saveWatchHistory(...)` 后同步刷新内存中的 `watchHistory` 状态，解决从播放页返回主页再点击历史记录时仍读取到刚进入时旧进度（如 18 分钟跳回 2 分钟）的问题。
-  - 将 ExoPlayer 起播定位改为 `setMediaItem(mediaItem, startPosMs)` + `prepare()`，让 HLS/MP4 在拉取分片前即定位到准确断点时间。
-  - 将定时保存间隔从单向 `> 8s` 改为双向 `abs(pos - lastSaved) >= 5s`（回拖进度条也会立即刷新），并在 `ON_PAUSE` / `ON_STOP` / `onDispose` 增加状态与合理性保护，避免播放器尚未就绪时用临时低位置覆盖已保存的真实进度。
+- **详情页选集焦点直达当前集数**：
+  - 在详情页预览小窗按遥控器「下」键时，直接将焦点跳转到当前正在播放的集数按钮（如第 13 集），并通过 `FocusRequester` 联动滚入可视区域。
+- **修复首页「最近观看」横向翻页时封面未跟随滚动的问题**：
+  - 将左右键的可见性判断从 `visibleItemsInfo.any`（露出 1 像素即视为可见）改为完整可视范围校验（含左右 `contentPadding`）；当目标卡片被裁剪或不在屏内时，按差值平滑调用 `scrollBy` / `scrollToItem` 将封面完整滚动到位后再聚焦。

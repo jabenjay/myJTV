@@ -3931,6 +3931,7 @@ fun TvBoxScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         // 上半区：左侧小窗播放画面（紧凑高度，把下半区大面积留给线路与选集）
+                        val currentEpFocusReq = remember { FocusRequester() }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -3953,6 +3954,8 @@ fun TvBoxScreen(
                                         if (ev.type == KeyEventType.KeyUp && isDpadConfirmKey(ev.nativeKeyEvent.keyCode)) {
                                             isFullscreen = true
                                             true
+                                        } else if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
+                                            runCatching { currentEpFocusReq.requestFocus() }.isSuccess
                                         } else false
                                     }
                                     .focusable()
@@ -4060,6 +4063,7 @@ fun TvBoxScreen(
                             detail = detail,
                             currentLineIndex = currentLineIndex,
                             currentEpisodeIndex = currentEpisodeIndex,
+                            currentEpisodeFocusRequester = currentEpFocusReq,
                             onSelectLine = { lIdx ->
                                 currentLineIndex = lIdx
                                 playEpisode(detail, lIdx, 0, 0L)
@@ -4393,13 +4397,22 @@ fun TvBoxScreen(
                                                                                 android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
                                                                                     if (hIdx + 1 < watchHistory.size) {
                                                                                         val nextIdx = hIdx + 1
-                                                                                        val isVis = historyRowState.layoutInfo.visibleItemsInfo.any { it.index == nextIdx }
-                                                                                        if (isVis) {
+                                                                                        val info = historyRowState.layoutInfo
+                                                                                        val targetInfo = info.visibleItemsInfo.firstOrNull { it.index == nextIdx }
+                                                                                        val fullyVis = targetInfo != null &&
+                                                                                            targetInfo.offset >= info.viewportStartOffset &&
+                                                                                            (targetInfo.offset + targetInfo.size) <= (info.viewportEndOffset - info.afterContentPadding)
+                                                                                        if (fullyVis) {
                                                                                             runCatching { historyFocusReqs[nextIdx]?.requestFocus() }
                                                                                         } else {
                                                                                             scope.launch {
-                                                                                                historyRowState.animateScrollToItem(nextIdx)
-                                                                                                kotlinx.coroutines.delay(25L)
+                                                                                                if (targetInfo != null) {
+                                                                                                    val delta = (targetInfo.offset + targetInfo.size) - (info.viewportEndOffset - info.afterContentPadding) + 28
+                                                                                                    if (delta > 0) historyRowState.scrollBy(delta.toFloat())
+                                                                                                } else {
+                                                                                                    historyRowState.scrollToItem(nextIdx)
+                                                                                                }
+                                                                                                kotlinx.coroutines.delay(20L)
                                                                                                 runCatching { historyFocusReqs[nextIdx]?.requestFocus() }
                                                                                             }
                                                                                         }
@@ -4409,13 +4422,22 @@ fun TvBoxScreen(
                                                                                 android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
                                                                                     if (hIdx > 0) {
                                                                                         val prevIdx = hIdx - 1
-                                                                                        val isVis = historyRowState.layoutInfo.visibleItemsInfo.any { it.index == prevIdx }
-                                                                                        if (isVis) {
+                                                                                        val info = historyRowState.layoutInfo
+                                                                                        val targetInfo = info.visibleItemsInfo.firstOrNull { it.index == prevIdx }
+                                                                                        val fullyVis = targetInfo != null &&
+                                                                                            targetInfo.offset >= (info.viewportStartOffset + info.beforeContentPadding) &&
+                                                                                            (targetInfo.offset + targetInfo.size) <= info.viewportEndOffset
+                                                                                        if (fullyVis) {
                                                                                             runCatching { historyFocusReqs[prevIdx]?.requestFocus() }
                                                                                         } else {
                                                                                             scope.launch {
-                                                                                                historyRowState.animateScrollToItem(prevIdx)
-                                                                                                kotlinx.coroutines.delay(25L)
+                                                                                                if (targetInfo != null) {
+                                                                                                    val delta = targetInfo.offset - (info.viewportStartOffset + info.beforeContentPadding) - 28
+                                                                                                    if (delta < 0) historyRowState.scrollBy(delta.toFloat())
+                                                                                                } else {
+                                                                                                    historyRowState.scrollToItem(prevIdx)
+                                                                                                }
+                                                                                                kotlinx.coroutines.delay(20L)
                                                                                                 runCatching { historyFocusReqs[prevIdx]?.requestFocus() }
                                                                                             }
                                                                                         }
@@ -7794,6 +7816,7 @@ private fun TvBoxEpisodeSelectorPane(
     detail: VodDetail,
     currentLineIndex: Int,
     currentEpisodeIndex: Int,
+    currentEpisodeFocusRequester: FocusRequester? = null,
     onSelectLine: (Int) -> Unit,
     onSelectEpisode: (Int) -> Unit,
     modifier: Modifier = Modifier
@@ -7843,6 +7866,7 @@ private fun TvBoxEpisodeSelectorPane(
                     episodes = episodes,
                     currentEpisodeIndex = currentEpisodeIndex,
                     darkOverlay = false,
+                    currentEpisodeFocusRequester = currentEpisodeFocusRequester,
                     onSelectEpisode = onSelectEpisode
                 )
             }
@@ -7856,6 +7880,7 @@ private fun TvBoxCollapsibleEpisodeGrid(
     currentEpisodeIndex: Int,
     darkOverlay: Boolean,
     autoFocusCurrent: Boolean = false,
+    currentEpisodeFocusRequester: FocusRequester? = null,
     onSelectEpisode: (Int) -> Unit
 ) {
     val groupSize = 50
@@ -7870,6 +7895,7 @@ private fun TvBoxCollapsibleEpisodeGrid(
             currentEpisodeIndex = currentEpisodeIndex,
             darkOverlay = darkOverlay,
             autoFocusCurrent = autoFocusCurrent,
+            currentEpisodeFocusRequester = currentEpisodeFocusRequester,
             onSelectEpisode = onSelectEpisode
         )
         return
@@ -7919,6 +7945,7 @@ private fun TvBoxCollapsibleEpisodeGrid(
                     currentEpisodeIndex = currentEpisodeIndex,
                     darkOverlay = darkOverlay,
                     autoFocusCurrent = autoFocusCurrent,
+                    currentEpisodeFocusRequester = currentEpisodeFocusRequester,
                     onSelectEpisode = onSelectEpisode
                 )
             }
@@ -7932,6 +7959,7 @@ private fun TvBoxEpisodeRows(
     currentEpisodeIndex: Int,
     darkOverlay: Boolean,
     autoFocusCurrent: Boolean = false,
+    currentEpisodeFocusRequester: FocusRequester? = null,
     onSelectEpisode: (Int) -> Unit
 ) {
     Column(
@@ -7947,8 +7975,10 @@ private fun TvBoxEpisodeRows(
             ) {
                 rowEps.forEach { (eIdx, ep) ->
                     val selected = eIdx == currentEpisodeIndex
-                    val epFocusReq = if (autoFocusCurrent && selected) remember { FocusRequester() } else null
-                    if (epFocusReq != null) {
+                    val epFocusReq = if (selected) {
+                        currentEpisodeFocusRequester ?: if (autoFocusCurrent) remember { FocusRequester() } else null
+                    } else null
+                    if (autoFocusCurrent && selected && epFocusReq != null) {
                         LaunchedEffect(Unit) {
                             kotlinx.coroutines.delay(60L)
                             runCatching { epFocusReq.requestFocus() }
