@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
@@ -51,12 +52,26 @@ import com.jaben.jtv.ui.components.TvSurfaceDark
 import com.jaben.jtv.ui.components.TvTextPrimary
 import com.jaben.jtv.ui.components.TvTextSecondary
 import com.jaben.jtv.ui.components.isDpadConfirmKey
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import androidx.compose.foundation.basicMarquee
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
 import kotlinx.coroutines.launch
 
 @Composable
 fun OpenListPane(
     credentials: OpenListCredentials,
     autoLoginTrigger: Int,
+    initialPageMode: String = "hub",
+    initialAccountId: String = "",
+    initialPath: String = "/",
+    onNavStateChange: (pageMode: String, accountId: String, path: String) -> Unit = { _, _, _ -> },
     onCredentialsChange: (OpenListCredentials) -> Unit,
     onPlayVideo: (folderPath: String, folderItems: List<OpenListItem>, target: OpenListItem) -> Unit,
     onExit: () -> Unit,
@@ -66,9 +81,15 @@ fun OpenListPane(
     val scope = rememberCoroutineScope()
 
     var accounts by remember { mutableStateOf(OpenListClient.loadAccounts(context)) }
-    // 默认进入大图标列表（hub）；点某项进入 browser；点 + 或编辑进入 form
-    var pageMode by remember { mutableStateOf("hub") } // "hub" | "form" | "browser"
-    var activeAccount by remember { mutableStateOf(credentials) }
+    // 恢复上次所在页面与深层子目录（从播放器返回时回到原文件夹）
+    var pageMode by remember { mutableStateOf(initialPageMode.ifBlank { "hub" }) } // "hub" | "form" | "browser"
+    var activeAccount by remember {
+        mutableStateOf(
+            if (initialAccountId.isNotBlank()) {
+                accounts.firstOrNull { it.id == initialAccountId } ?: credentials
+            } else credentials
+        )
+    }
 
     var editingId by remember { mutableStateOf("") }
     var aliasInput by remember { mutableStateOf("") }
@@ -79,12 +100,27 @@ fun OpenListPane(
     var isLoading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    var currentPath by remember { mutableStateOf("/") }
+    var currentPath by remember { mutableStateOf(initialPath.ifBlank { "/" }) }
+
+    LaunchedEffect(pageMode, activeAccount.id, currentPath) {
+        onNavStateChange(pageMode, activeAccount.id, currentPath)
+    }
     var items by remember { mutableStateOf<List<OpenListItem>>(emptyList()) }
     var viewMode by remember { mutableStateOf(OpenListClient.loadViewMode(context)) } // "list" | "grid"
 
     var viewingImageIndex by remember { mutableStateOf<Int?>(null) }
     val imageItems = remember(items) { items.filter { it.isImage } }
+
+    val firstItemFocus = remember { FocusRequester() }
+    var pendingFocusFirst by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pendingFocusFirst, isLoading, currentPath, items.size, viewMode, pageMode) {
+        if (pendingFocusFirst && pageMode == "browser" && !isLoading && items.isNotEmpty()) {
+            kotlinx.coroutines.delay(80)
+            runCatching { firstItemFocus.requestFocus() }
+            pendingFocusFirst = false
+        }
+    }
 
     fun refreshAccounts() {
         accounts = OpenListClient.loadAccounts(context)
@@ -111,6 +147,7 @@ fun OpenListPane(
     }
 
     fun loadDirectory(creds: OpenListCredentials, path: String, refresh: Boolean = false) {
+        pendingFocusFirst = true
         scope.launch {
             isLoading = true
             errorMsg = null
@@ -124,6 +161,7 @@ fun OpenListPane(
                 currentPath = path.ifBlank { "/" }
                 items = list
                 pageMode = "browser"
+                pendingFocusFirst = true
             }.onFailure { err ->
                 errorMsg = err.message ?: "读取目录失败"
                 if (pageMode != "browser") {
@@ -195,6 +233,13 @@ fun OpenListPane(
                 errorMsg = err.message ?: "登录失败，请检查服务地址和账号密码"
                 pageMode = "form"
             }
+        }
+    }
+
+    // 从播放器返回时自动重新加载原所在目录
+    LaunchedEffect(Unit) {
+        if (initialPageMode == "browser" && activeAccount.serverUrl.isNotBlank()) {
+            loadDirectory(activeAccount, initialPath.ifBlank { "/" }, refresh = false)
         }
     }
 
@@ -451,12 +496,13 @@ fun OpenListPane(
                     LazyColumn(
                         modifier = Modifier.fillMaxWidth().weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 20.dp)
+                        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 24.dp)
                     ) {
-                        lazyColumnItemsIndexed(items = items, key = { _, it -> it.path }) { _, item ->
+                        lazyColumnItemsIndexed(items = items, key = { _, it -> it.path }) { idx, item ->
                             OpenListListRow(
                                 item = item,
                                 credentials = activeAccount,
+                                modifier = if (idx == 0) Modifier.focusRequester(firstItemFocus) else Modifier,
                                 onClick = {
                                     when {
                                         item.isDir -> loadDirectory(activeAccount, item.path, refresh = false)
@@ -475,14 +521,15 @@ fun OpenListPane(
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(5),
                         modifier = Modifier.fillMaxWidth().weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = PaddingValues(bottom = 20.dp)
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 24.dp)
                     ) {
-                        itemsIndexed(items = items, key = { _, it -> it.path }) { _, item ->
+                        itemsIndexed(items = items, key = { _, it -> it.path }) { idx, item ->
                             OpenListGridCard(
                                 item = item,
                                 credentials = activeAccount,
+                                modifier = if (idx == 0) Modifier.focusRequester(firstItemFocus) else Modifier,
                                 onClick = {
                                     when {
                                         item.isDir -> loadDirectory(activeAccount, item.path, refresh = false)
@@ -522,15 +569,15 @@ private fun OpenListHubGrid(
 ) {
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 188.dp),
-        modifier = modifier.padding(top = 12.dp),
+        modifier = modifier.padding(top = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(18.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
-        contentPadding = PaddingValues(bottom = 24.dp)
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 24.dp)
     ) {
         itemsIndexed(items = accounts, key = { _, a -> a.id }) { _, acc ->
             TvFocusCard(
                 onClick = { onOpenAccount(acc) },
-                focusScale = 1.05f,
+                focusScale = 1.035f,
                 shape = RoundedCornerShape(18.dp),
                 containerColor = TvSurfaceDark.copy(alpha = 0.94f),
                 focusedBorderColor = TvFocusBorderColor,
@@ -592,7 +639,7 @@ private fun OpenListHubGrid(
         item(key = "__add_openlist__") {
             TvFocusCard(
                 onClick = onAddClick,
-                focusScale = 1.05f,
+                focusScale = 1.035f,
                 shape = RoundedCornerShape(18.dp),
                 containerColor = TvSurfaceDark.copy(alpha = 0.65f),
                 focusedBorderColor = TvFocusBorderColor,
@@ -906,6 +953,67 @@ private fun OpenListLoginForm(
     }
 }
 
+private val openListThumbSemaphore = Semaphore(2)
+
+private fun openListThumbCacheFile(context: android.content.Context, serverUrl: String, item: OpenListItem): File {
+    val dir = File(context.cacheDir, "openlist_thumbs")
+    if (!dir.exists()) dir.mkdirs()
+    val rawKey = "${serverUrl}|${item.path}|${item.size}|${item.modified}"
+    val digest = MessageDigest.getInstance("SHA-256").digest(rawKey.toByteArray(Charsets.UTF_8))
+    val hex = buildString(digest.size * 2) {
+        for (b in digest) append(String.format("%02x", b))
+    }.take(24)
+    return File(dir, "$hex.jpg")
+}
+
+private suspend fun extractVideoThumbToCache(
+    rawUrl: String,
+    headers: Map<String, String>,
+    outFile: File
+): Boolean = withContext(Dispatchers.IO) {
+    if (outFile.exists() && outFile.length() > 128L) return@withContext true
+    openListThumbSemaphore.withPermit {
+        if (outFile.exists() && outFile.length() > 128L) return@withPermit true
+        var mmr: MediaMetadataRetriever? = null
+        try {
+            mmr = MediaMetadataRetriever()
+            val reqHeaders = HashMap<String, String>()
+            reqHeaders["User-Agent"] = "JTV-OpenList/1.0"
+            headers.forEach { (k, v) -> if (v.isNotBlank()) reqHeaders[k] = v }
+            mmr.setDataSource(rawUrl, reqHeaders)
+            val bmp = mmr.getFrameAtTime(2_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: mmr.frameAtTime
+                ?: return@withPermit false
+            val maxW = 480
+            val scaled = if (bmp.width > maxW && bmp.width > 0) {
+                val h = (bmp.height * maxW / bmp.width).coerceAtLeast(1)
+                Bitmap.createScaledBitmap(bmp, maxW, h, true).also {
+                    if (it !== bmp) bmp.recycle()
+                }
+            } else {
+                bmp
+            }
+            val tmp = File(outFile.parentFile, "${outFile.name}.tmp")
+            FileOutputStream(tmp).use { fos ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 80, fos)
+            }
+            scaled.recycle()
+            if (tmp.exists() && tmp.length() > 128L) {
+                if (outFile.exists()) outFile.delete()
+                tmp.renameTo(outFile)
+            } else {
+                tmp.delete()
+                false
+            }
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { mmr?.release() }
+        }
+    }
+}
+
 @Composable
 private fun OpenListThumb(
     item: OpenListItem,
@@ -914,15 +1022,38 @@ private fun OpenListThumb(
     iconSize: Int = 34
 ) {
     val context = LocalContext.current
-    var fallbackRawUrl by remember(item.path, item.thumb) { mutableStateOf("") }
-    LaunchedEffect(item.path, item.thumb, item.isImage) {
-        if (item.thumb.isBlank() && item.isImage) {
-            OpenListClient.getFile(context, credentials, item.path).onSuccess { detail ->
-                fallbackRawUrl = detail.rawUrl
+    var resolvedModel by remember(item.path, item.thumb, credentials.serverUrl) {
+        mutableStateOf<Any?>(item.thumb.takeIf { it.isNotBlank() })
+    }
+    var resolvedHeaders by remember(item.path) { mutableStateOf<Map<String, String>>(emptyMap()) }
+
+    LaunchedEffect(item.path, item.thumb, item.isVideo, item.isImage, credentials.serverUrl) {
+        if (!item.isVideo && !item.isImage) return@LaunchedEffect
+        if (item.thumb.isNotBlank()) {
+            resolvedModel = item.thumb
+            return@LaunchedEffect
+        }
+        val cacheFile = if (item.isVideo) {
+            openListThumbCacheFile(context, credentials.serverUrl, item)
+        } else null
+        if (cacheFile != null && cacheFile.exists() && cacheFile.length() > 128L) {
+            resolvedModel = cacheFile
+            return@LaunchedEffect
+        }
+        OpenListClient.getFile(context, credentials, item.path).onSuccess { detail ->
+            resolvedHeaders = detail.headers
+            when {
+                detail.thumb.isNotBlank() -> resolvedModel = detail.thumb
+                item.isImage && detail.rawUrl.isNotBlank() -> resolvedModel = detail.rawUrl
+                item.isVideo && detail.rawUrl.isNotBlank() && cacheFile != null -> {
+                    if (extractVideoThumbToCache(detail.rawUrl, detail.headers, cacheFile)) {
+                        resolvedModel = cacheFile
+                    }
+                }
             }
         }
     }
-    val modelUrl = item.thumb.ifBlank { fallbackRawUrl }
+
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
@@ -949,12 +1080,25 @@ private fun OpenListThumb(
             tint = iconTint,
             modifier = Modifier.size(iconSize.dp)
         )
-        if ((item.isVideo || item.isImage) && modelUrl.isNotBlank()) {
+        val model = resolvedModel
+        if ((item.isVideo || item.isImage) && model != null) {
+            val reqBuilder = ImageRequest.Builder(context)
+                .data(model)
+                .crossfade(true)
+            if (model is String) {
+                reqBuilder.addHeader("User-Agent", "JTV-OpenList/1.0")
+                if (credentials.token.isNotBlank() &&
+                    credentials.serverUrl.isNotBlank() &&
+                    model.startsWith(credentials.serverUrl, ignoreCase = true)
+                ) {
+                    reqBuilder.addHeader("Authorization", credentials.token)
+                }
+                resolvedHeaders.forEach { (k, v) ->
+                    if (v.isNotBlank()) reqBuilder.addHeader(k, v)
+                }
+            }
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(modelUrl)
-                    .crossfade(true)
-                    .build(),
+                model = reqBuilder.build(),
                 contentDescription = item.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -967,6 +1111,7 @@ private fun OpenListThumb(
 private fun OpenListListRow(
     item: OpenListItem,
     credentials: OpenListCredentials,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     TvFocusCard(
@@ -975,8 +1120,8 @@ private fun OpenListListRow(
         containerColor = TvSurfaceDark,
         focusedBorderColor = TvFocusBorderColor.copy(alpha = 0.85f),
         focusedBorderWidth = 2.dp,
-        modifier = Modifier.fillMaxWidth()
-    ) { _ ->
+        modifier = modifier.fillMaxWidth()
+    ) { focused ->
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -998,7 +1143,12 @@ private fun OpenListListRow(
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     softWrap = false,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = if (focused) TextOverflow.Clip else TextOverflow.Ellipsis,
+                    modifier = if (focused) {
+                        Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 350)
+                    } else {
+                        Modifier
+                    }
                 )
                 val meta = buildString {
                     append(
@@ -1037,17 +1187,18 @@ private fun OpenListListRow(
 private fun OpenListGridCard(
     item: OpenListItem,
     credentials: OpenListCredentials,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     TvFocusCard(
         onClick = onClick,
-        focusScale = 1.045f,
+        focusScale = 1.035f,
         shape = RoundedCornerShape(12.dp),
         containerColor = TvSurfaceDark,
         focusedBorderColor = TvFocusBorderColor.copy(alpha = 0.85f),
         focusedBorderWidth = 2.5.dp,
-        modifier = Modifier.fillMaxWidth()
-    ) { _ ->
+        modifier = modifier.fillMaxWidth()
+    ) { focused ->
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 10f)) {
                 OpenListThumb(
@@ -1075,12 +1226,20 @@ private fun OpenListGridCard(
                     }
                 }
             }
-            TvSingleLineText(
+            Text(
                 text = item.name,
                 color = TvTextPrimary,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 7.dp)
+                maxLines = 1,
+                softWrap = false,
+                overflow = if (focused) TextOverflow.Clip else TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 7.dp)
+                    .let { m ->
+                        if (focused) m.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 350) else m
+                    }
             )
         }
     }

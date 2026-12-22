@@ -1206,6 +1206,9 @@ fun TvBoxScreen(
     var isOpenListPage by remember { mutableStateOf(false) }
     var openListCreds by remember { mutableStateOf(com.jaben.jtv.data.OpenListClient.loadCredentials(context)) }
     var openListAutoLoginTrigger by remember { mutableIntStateOf(0) }
+    var openListPageMode by remember { mutableStateOf("hub") }
+    var openListCurrentPath by remember { mutableStateOf("/") }
+    var openListLastAccountId by remember { mutableStateOf("") }
     val doubanCategories = remember {
         listOf(
             VodCategory("all", "综合"),
@@ -3195,14 +3198,16 @@ fun TvBoxScreen(
                     Toast.makeText(context, "弹幕偏移已调至 ${if (nextOffset > 0f) "+" else ""}${nextOffset.toInt()}s", Toast.LENGTH_SHORT).show()
                 }
                 is LanPushEvent.OpenListConfig -> {
+                    val normUrl = com.jaben.jtv.data.OpenListClient.normalizeServerUrl(ev.serverUrl)
+                    val cleanUser = ev.username.trim()
                     val existing = com.jaben.jtv.data.OpenListClient.loadAccounts(context).firstOrNull {
-                        it.serverUrl.equals(com.jaben.jtv.data.OpenListClient.normalizeServerUrl(ev.serverUrl), ignoreCase = true) &&
-                            it.username.equals(ev.username.trim(), ignoreCase = true)
-                    } ?: com.jaben.jtv.data.OpenListClient.loadCredentials(context)
-                    val finalPass = ev.password.ifBlank { existing.password }
+                        it.serverUrl.equals(normUrl, ignoreCase = true) &&
+                            it.username.equals(cleanUser, ignoreCase = true)
+                    }
+                    val finalPass = ev.password.ifBlank { existing?.password.orEmpty() }
                     val updated = com.jaben.jtv.data.OpenListCredentials(
-                        id = existing.id,
-                        alias = ev.alias.trim().ifBlank { existing.alias },
+                        id = existing?.id.orEmpty(),
+                        alias = ev.alias.trim().ifBlank { existing?.alias.orEmpty() },
                         serverUrl = com.jaben.jtv.data.OpenListClient.normalizeServerUrl(ev.serverUrl),
                         username = ev.username.trim(),
                         password = finalPass,
@@ -3643,7 +3648,7 @@ fun TvBoxScreen(
                             modifier = Modifier.onPreviewKeyEvent { ev ->
                                 if (ev.type == KeyEventType.KeyDown &&
                                     ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&
-                                    selectedDetail == null && !isSearchPage
+                                    selectedDetail == null && !isSearchPage && !isOpenListPage
                                 ) {
                                     focusCategoryButton(doubanCategoryId)
                                     true
@@ -3762,6 +3767,9 @@ fun TvBoxScreen(
                             fontSize = 17.5.sp,
                             focusRequester = openListBtnFocus,
                             onClick = {
+                                openListPageMode = "hub"
+                                openListCurrentPath = "/"
+                                openListLastAccountId = ""
                                 homeTab = 0
                                 isSearchPage = false
                                 isOpenListPage = true
@@ -4187,7 +4195,11 @@ fun TvBoxScreen(
                                 playEpisode(detail, lIdx, 0, 0L)
                             },
                             onSelectEpisode = { eIdx ->
-                                playEpisode(detail, currentLineIndex, eIdx, 0L)
+                                if (eIdx == currentEpisodeIndex) {
+                                    isFullscreen = true
+                                } else {
+                                    playEpisode(detail, currentLineIndex, eIdx, 0L)
+                                }
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -4201,6 +4213,14 @@ fun TvBoxScreen(
                             OpenListPane(
                                 credentials = openListCreds,
                                 autoLoginTrigger = openListAutoLoginTrigger,
+                                initialPageMode = openListPageMode,
+                                initialAccountId = openListLastAccountId,
+                                initialPath = openListCurrentPath,
+                                onNavStateChange = { mode, accId, path ->
+                                    openListPageMode = mode
+                                    if (accId.isNotBlank()) openListLastAccountId = accId
+                                    openListCurrentPath = path.ifBlank { "/" }
+                                },
                                 onCredentialsChange = { openListCreds = it },
                                 onPlayVideo = { folderPath, folderItems, target ->
                                     val videoList = folderItems.filter { it.isVideo }.ifEmpty { listOf(target) }
@@ -8137,9 +8157,11 @@ private fun TvBoxEpisodeRows(
                         selected = selected,
                         accent = selected,
                         fontSize = if (darkOverlay) 14.sp else 15.sp,
+                        minFontSize = if (darkOverlay) 11.5.sp else 12.sp,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         focusRequester = epFocusReq,
                         marqueeWhenFocused = true,
+                        marqueeWhenSelected = true,
                         onDarkOverlay = darkOverlay,
                         onClick = { onSelectEpisode(eIdx) },
                         modifier = Modifier.weight(1f)

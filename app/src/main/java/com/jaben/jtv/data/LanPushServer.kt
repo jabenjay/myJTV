@@ -856,8 +856,11 @@ object LanPushServer {
       <p class="hint">填写后推送到电视端自动填入并登录 OpenList</p>
       <input id="olAlias" type="text" placeholder="别名（如 飞牛NAS、家里OpenList）" />
       <input id="olServer" type="url" placeholder="服务地址，如 http://192.168.100.10:5244" />
-      <input id="olUser" type="text" placeholder="登录用户名" />
-      <input id="olPass" type="password" placeholder="登录密码（留空则沿用已保存密码）" />
+      <input id="olUser" type="text" placeholder="登录用户名" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+      <div class="row" style="gap:8px;align-items:center;">
+        <input id="olPass" type="password" placeholder="登录密码（留空则沿用已保存密码）" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" style="flex:1;margin:0;" />
+        <button type="button" class="secondary" id="olPassToggle" onclick="toggleOlPass()" style="width:auto;min-width:64px;padding:10px 12px;margin:0;">显示</button>
+      </div>
       <button onclick="pushOpenList()">保存并登录 OpenList</button>
     </div>
 
@@ -1177,6 +1180,19 @@ async function loadOpenListForm() {
     if (d.serverUrl) document.getElementById('olServer').value = d.serverUrl;
     if (d.username) document.getElementById('olUser').value = d.username;
   } catch (e) {}
+}
+
+function toggleOlPass() {
+  const inp = document.getElementById('olPass');
+  const btn = document.getElementById('olPassToggle');
+  if (!inp || !btn) return;
+  if (inp.type === 'password') {
+    inp.type = 'text';
+    btn.textContent = '隐藏';
+  } else {
+    inp.type = 'password';
+    btn.textContent = '显示';
+  }
 }
 
 function pushOpenList() {

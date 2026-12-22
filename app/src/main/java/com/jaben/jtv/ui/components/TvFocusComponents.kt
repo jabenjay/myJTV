@@ -349,11 +349,12 @@ fun TvActionButton(
     enabled: Boolean = true,
     accent: Boolean = false,
     fontSize: TextUnit = 16.sp,
-    minFontSize: TextUnit = 8.5.sp,
+    minFontSize: TextUnit = 11.5.sp,
     autoShrinkText: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
     focusRequester: FocusRequester? = null,
     marqueeWhenFocused: Boolean = false,
+    marqueeWhenSelected: Boolean = false,
     onDarkOverlay: Boolean = false,
     playFocusSound: Boolean = true,
     onFocused: (() -> Unit)? = null
@@ -411,7 +412,7 @@ fun TvActionButton(
         onFocused = onFocused
     ) { isFocused ->
         var fittedFontSize by remember(text, fontSize, autoShrinkText) { mutableStateOf(fontSize) }
-        val useMarquee = marqueeWhenFocused && isFocused
+        val useMarquee = (marqueeWhenFocused && isFocused) || (marqueeWhenSelected && selected)
         val activeFontSize = if (autoShrinkText && !useMarquee) fittedFontSize else fontSize
         val compactIcon = activeFontSize.value < 12.5f
         Row(
@@ -435,7 +436,7 @@ fun TvActionButton(
                 fontWeight = if (isFocused || selected || accent) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false,
-                overflow = if (useMarquee || autoShrinkText) TextOverflow.Clip else TextOverflow.Ellipsis,
+                overflow = if (useMarquee) TextOverflow.Clip else TextOverflow.Ellipsis,
                 onTextLayout = { layoutResult ->
                     if (autoShrinkText && !useMarquee &&
                         (layoutResult.didOverflowWidth || layoutResult.hasVisualOverflow) &&
