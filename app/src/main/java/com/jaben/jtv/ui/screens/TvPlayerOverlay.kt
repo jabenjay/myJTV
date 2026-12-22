@@ -198,15 +198,19 @@ fun TvFullscreenControlBar(
                 .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 上排（按上键落在此排）：搜弹幕 / 弹幕开关 / 弹幕样式 / 倍速 / 画面比例 / 片头片尾 / 显示时间 / 显示小进度
+            val btnPadding = PaddingValues(horizontal = 13.dp, vertical = 7.dp)
+            val btnFontSize = 14.5.sp
+            // 上排（6 个，分类均衡无需翻页）：弹幕（搜弹幕 / 开关 / 样式）+ 播放偏好（倍速 / 画面比例 / 片头片尾）
             Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 3.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 3.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TvActionButton(
                     text = "搜弹幕",
                     icon = Icons.Rounded.Search,
+                    fontSize = btnFontSize,
+                    contentPadding = btnPadding,
                     onDarkOverlay = true,
                     focusRequester = focusMap["dm_search"],
                     onFocused = { onControlFocusedKey("dm_search"); onAnyControlFocused() },
@@ -216,6 +220,8 @@ fun TvFullscreenControlBar(
                     text = if (danmakuEnabled) "弹幕开" else "弹幕关",
                     icon = Icons.Rounded.Subtitles,
                     selected = danmakuEnabled,
+                    fontSize = btnFontSize,
+                    contentPadding = btnPadding,
                     onDarkOverlay = true,
                     focusRequester = focusMap["dm_toggle"],
                     onFocused = { onControlFocusedKey("dm_toggle"); onAnyControlFocused() },
@@ -224,6 +230,8 @@ fun TvFullscreenControlBar(
                 TvActionButton(
                     text = "弹幕样式",
                     icon = Icons.Rounded.Settings,
+                    fontSize = btnFontSize,
+                    contentPadding = btnPadding,
                     onDarkOverlay = true,
                     focusRequester = focusMap["dm_style"],
                     onFocused = { onControlFocusedKey("dm_style"); onAnyControlFocused() },
@@ -232,6 +240,8 @@ fun TvFullscreenControlBar(
                 TvActionButton(
                     text = "${playbackSpeed}x",
                     icon = Icons.Rounded.Speed,
+                    fontSize = btnFontSize,
+                    contentPadding = btnPadding,
                     onDarkOverlay = true,
                     focusRequester = focusMap["speed"],
                     onFocused = { onControlFocusedKey("speed"); onAnyControlFocused() },
@@ -240,6 +250,8 @@ fun TvFullscreenControlBar(
                 TvActionButton(
                     text = aspectLabel,
                     icon = Icons.Rounded.AspectRatio,
+                    fontSize = btnFontSize,
+                    contentPadding = btnPadding,
                     onDarkOverlay = true,
                     focusRequester = focusMap["aspect"],
                     onFocused = { onControlFocusedKey("aspect"); onAnyControlFocused() },
@@ -254,15 +266,77 @@ fun TvFullscreenControlBar(
                     text = skipSummary,
                     icon = Icons.Rounded.FastForward,
                     selected = playerPrefs.skipIntroSec > 0 || playerPrefs.skipOutroSec > 0,
+                    fontSize = btnFontSize,
+                    contentPadding = btnPadding,
                     onDarkOverlay = true,
                     focusRequester = focusMap["skip"],
                     onFocused = { onControlFocusedKey("skip"); onAnyControlFocused() },
                     onClick = onOpenSkipSettings
                 )
+            }
+
+            TvIsolatedProgressBar(
+                progressProvider = progressProvider,
+                formatTime = formatTime
+            )
+
+            // 主排（6–7 个，默认焦点暂停/播放）：播控（暂停 / 下一集 / 选集 / 换源）+ 屏显（时间 / 小进度）+ 退出全屏
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TvActionButton(
+                    text = if (isPlaying) "暂停" else "播放",
+                    icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    accent = true,
+                    fontSize = btnFontSize,
+                    contentPadding = btnPadding,
+                    onDarkOverlay = true,
+                    focusRequester = focusMap["play_pause"],
+                    onFocused = { onControlFocusedKey("play_pause"); onAnyControlFocused() },
+                    onClick = onTogglePlayPause
+                )
+                TvActionButton(
+                    text = "下一集",
+                    icon = Icons.Rounded.SkipNext,
+                    fontSize = btnFontSize,
+                    contentPadding = btnPadding,
+                    onDarkOverlay = true,
+                    focusRequester = focusMap["next_ep"],
+                    onFocused = { onControlFocusedKey("next_ep"); onAnyControlFocused() },
+                    onClick = onNextEpisode
+                )
+                if (hasEpisodePicker) {
+                    TvActionButton(
+                        text = "选集",
+                        icon = Icons.Rounded.List,
+                        fontSize = btnFontSize,
+                        contentPadding = btnPadding,
+                        onDarkOverlay = true,
+                        focusRequester = focusMap["episode"],
+                        onFocused = { onControlFocusedKey("episode"); onAnyControlFocused() },
+                        onClick = onOpenEpisodePicker
+                    )
+                }
+                if (!isLocalMedia) {
+                    TvActionButton(
+                        text = "换源",
+                        icon = Icons.Rounded.SwapHoriz,
+                        fontSize = btnFontSize,
+                        contentPadding = btnPadding,
+                        onDarkOverlay = true,
+                        focusRequester = focusMap["source"],
+                        onFocused = { onControlFocusedKey("source"); onAnyControlFocused() },
+                        onClick = onOpenSourcePicker
+                    )
+                }
                 TvActionButton(
                     text = "显示时间",
                     icon = Icons.Rounded.Schedule,
                     selected = playerPrefs.showClockOverlay,
+                    fontSize = btnFontSize,
+                    contentPadding = btnPadding,
                     onDarkOverlay = true,
                     focusRequester = focusMap["clock"],
                     onFocused = { onControlFocusedKey("clock"); onAnyControlFocused() },
@@ -272,64 +346,18 @@ fun TvFullscreenControlBar(
                     text = "显示小进度",
                     icon = Icons.Rounded.Timer,
                     selected = playerPrefs.showMiniProgressOverlay,
+                    fontSize = btnFontSize,
+                    contentPadding = btnPadding,
                     onDarkOverlay = true,
                     focusRequester = focusMap["mini_progress"],
                     onFocused = { onControlFocusedKey("mini_progress"); onAnyControlFocused() },
                     onClick = { onAnyControlFocused(); onToggleShowMiniProgress() }
                 )
-            }
-
-            TvIsolatedProgressBar(
-                progressProvider = progressProvider,
-                formatTime = formatTime
-            )
-
-            // 主排（默认焦点落在暂停/播放，向右依次为：下一集 -> 下载 -> 换源 -> 选集 -> 退出全屏）
-            Row(
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TvActionButton(
-                    text = if (isPlaying) "暂停" else "播放",
-                    icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    accent = true,
-                    onDarkOverlay = true,
-                    focusRequester = focusMap["play_pause"],
-                    onFocused = { onControlFocusedKey("play_pause"); onAnyControlFocused() },
-                    onClick = onTogglePlayPause
-                )
-                TvActionButton(
-                    text = "下一集",
-                    icon = Icons.Rounded.SkipNext,
-                    onDarkOverlay = true,
-                    focusRequester = focusMap["next_ep"],
-                    onFocused = { onControlFocusedKey("next_ep"); onAnyControlFocused() },
-                    onClick = onNextEpisode
-                )
-                if (!isLocalMedia) {
-                    TvActionButton(
-                        text = "换源",
-                        icon = Icons.Rounded.SwapHoriz,
-                        onDarkOverlay = true,
-                        focusRequester = focusMap["source"],
-                        onFocused = { onControlFocusedKey("source"); onAnyControlFocused() },
-                        onClick = onOpenSourcePicker
-                    )
-                }
-                if (hasEpisodePicker) {
-                    TvActionButton(
-                        text = "选集",
-                        icon = Icons.Rounded.List,
-                        onDarkOverlay = true,
-                        focusRequester = focusMap["episode"],
-                        onFocused = { onControlFocusedKey("episode"); onAnyControlFocused() },
-                        onClick = onOpenEpisodePicker
-                    )
-                }
                 TvActionButton(
                     text = "退出全屏",
                     icon = Icons.Rounded.FullscreenExit,
+                    fontSize = btnFontSize,
+                    contentPadding = btnPadding,
                     onDarkOverlay = true,
                     focusRequester = focusMap["exit_fs"],
                     onFocused = { onControlFocusedKey("exit_fs"); onAnyControlFocused() },
