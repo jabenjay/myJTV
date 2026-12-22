@@ -47,6 +47,12 @@ sealed interface LanPushEvent {
         val episodeIndex: Int,
         val positionMs: Long
     ) : LanPushEvent
+    data class OpenListConfig(
+        val serverUrl: String,
+        val username: String,
+        val password: String,
+        val autoLogin: Boolean = true
+    ) : LanPushEvent
 }
 
 /**
@@ -416,6 +422,27 @@ object LanPushServer {
                     } else {
                         _events.tryEmit(LanPushEvent.ResumeWatchHistory(vodId, siteKey, siteApi, vodName, epIdx, posMs))
                         writeJsonOk(sock, "正在电视端续播：$vodName")
+                    }
+                }
+                req.method == "GET" && path == "/api/openlist" -> {
+                    val creds = appContext?.let { OpenListClient.loadCredentials(it) } ?: OpenListCredentials()
+                    val json = JSONObject().apply {
+                        put("serverUrl", creds.serverUrl)
+                        put("username", creds.username)
+                        put("hasPassword", creds.password.isNotBlank())
+                    }.toString()
+                    writeResponse(sock, 200, "application/json; charset=utf-8", json)
+                }
+                req.method == "POST" && path == "/api/openlist" -> {
+                    val json = runCatching { JSONObject(req.body) }.getOrNull()
+                    val serverUrl = json?.optString("serverUrl").orEmpty().trim()
+                    val username = json?.optString("username").orEmpty().trim()
+                    val password = json?.optString("password").orEmpty()
+                    if (serverUrl.isBlank() || username.isBlank()) {
+                        writeJsonError(sock, 400, "请填写服务地址和用户名")
+                    } else {
+                        _events.tryEmit(LanPushEvent.OpenListConfig(serverUrl, username, password, autoLogin = true))
+                        writeJsonOk(sock, "已推送 OpenList 登录配置到电视")
                     }
                 }
                 req.method == "GET" && path == "/api/crash_log" -> {
@@ -821,6 +848,15 @@ object LanPushServer {
       </div>
     </div>
 
+    <div class="card" id="openlistCard">
+      <h3>OpenList 网盘登录</h3>
+      <p class="hint">填写后推送到电视端自动填入并登录 OpenList</p>
+      <input id="olServer" type="url" placeholder="服务地址，如 http://192.168.100.10:5244" />
+      <input id="olUser" type="text" placeholder="登录用户名" />
+      <input id="olPass" type="password" placeholder="登录密码（留空则沿用已保存密码）" />
+      <button onclick="pushOpenList()">保存并登录 OpenList</button>
+    </div>
+
     <div class="card">
       <h3>崩溃与搜片诊断日志</h3>
       <p class="hint">若电视端发生闪退，重启后点此查看最近崩溃堆栈与搜片追踪记录</p>
@@ -1129,6 +1165,23 @@ function pushDanmaku() {
   postJson('/api/danmaku', { keyword });
 }
 
+async function loadOpenListForm() {
+  try {
+    const r = await fetch('/api/openlist');
+    const d = await r.json();
+    if (d.serverUrl) document.getElementById('olServer').value = d.serverUrl;
+    if (d.username) document.getElementById('olUser').value = d.username;
+  } catch (e) {}
+}
+
+function pushOpenList() {
+  const serverUrl = document.getElementById('olServer').value.trim();
+  const username = document.getElementById('olUser').value.trim();
+  const password = document.getElementById('olPass').value;
+  if (!serverUrl || !username) return showToast('请填写服务地址和用户名', false);
+  postJson('/api/openlist', { serverUrl, username, password });
+}
+
 function pushPlay() {
   const url = document.getElementById('playUrl').value.trim();
   if (!url) return showToast('请输入视频直链 URL', false);
@@ -1294,6 +1347,20 @@ async function refreshStatus() {
 refreshStatus();
 refreshHistory();
 setInterval(refreshStatus, 4000);
+loadOpenListForm();
+try {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('tab') === 'openlist') {
+    const tabs = document.querySelectorAll('.tab');
+    if (tabs.length >= 4) switchTab('settings', tabs[3]);
+    setTimeout(() => {
+      const card = document.getElementById('openlistCard');
+      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const inp = document.getElementById('olServer');
+      if (inp) inp.focus();
+    }, 120);
+  }
+} catch (e) {}
 </script>
 </body>
 </html>

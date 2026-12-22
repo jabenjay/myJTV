@@ -1159,6 +1159,10 @@ fun TvBoxScreen(
     val appSettingsBtnFocus = remember { FocusRequester() }
     val organizeBtnFocus = remember { FocusRequester() }
     val topQrCardFocus = remember { FocusRequester() }
+    val openListBtnFocus = remember { FocusRequester() }
+    var isOpenListPage by remember { mutableStateOf(false) }
+    var openListCreds by remember { mutableStateOf(com.jaben.jtv.data.OpenListClient.loadCredentials(context)) }
+    var openListAutoLoginTrigger by remember { mutableIntStateOf(0) }
     val doubanCategories = remember {
         listOf(
             VodCategory("all", "综合"),
@@ -1729,7 +1733,32 @@ fun TvBoxScreen(
             ?: activeSite
         tvBoxActivePlayHeaders.set(emptyMap())
         var isResolvingSpiderPlay = false
-        if (detail.item.siteKey == "__local__" || isDirectMediaUrl(rawUrl)) {
+        if (detail.item.siteKey == "__openlist__") {
+            isResolvingSpiderPlay = true
+            sharedExoPlayer.stop()
+            sharedExoPlayer.clearMediaItems()
+            resolvedStreamUrl = ""
+            sniffingWebUrl = null
+            scope.launch {
+                val olRes = try {
+                    com.jaben.jtv.data.OpenListClient.getFile(context, openListCreds, rawUrl)
+                } finally {
+                    isResolvingSpiderPlay = false
+                }
+                if (activePlaybackToken == token) {
+                    olRes.onSuccess { fileDetail ->
+                        if (fileDetail.rawUrl.isNotBlank()) {
+                            tvBoxActivePlayHeaders.set(fileDetail.headers)
+                            resolvedStreamUrl = fileDetail.rawUrl
+                        } else {
+                            Toast.makeText(context, "OpenList 未返回有效播放地址", Toast.LENGTH_SHORT).show()
+                        }
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "获取 OpenList 播放地址失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        } else if (detail.item.siteKey == "__local__" || isDirectMediaUrl(rawUrl)) {
             sniffingWebUrl = null
             resolvedStreamUrl = if (rawUrl.startsWith("/")) android.net.Uri.fromFile(java.io.File(rawUrl)).toString() else rawUrl
         } else if (curPlaySite != null && (curPlaySite.isSpiderPlugin || curPlaySite.isPythonSpider || curPlaySite.isJsSpider) && !curPlaySite.isHttpDirectSupported) {
@@ -2907,6 +2936,7 @@ fun TvBoxScreen(
                     selectedDetail = null
                     isFullscreen = false
                     homeTab = 0
+                    isOpenListPage = false
                     isSearchPage = true
                     searchQuery = ev.keyword
                     if (ev.autoTrigger) {
@@ -3120,6 +3150,25 @@ fun TvBoxScreen(
                         danmakuMgr.saveSeriesOffsetSec(curTitle, nextOffset)
                     }
                     Toast.makeText(context, "弹幕偏移已调至 ${if (nextOffset > 0f) "+" else ""}${nextOffset.toInt()}s", Toast.LENGTH_SHORT).show()
+                }
+                is LanPushEvent.OpenListConfig -> {
+                    val current = com.jaben.jtv.data.OpenListClient.loadCredentials(context)
+                    val finalPass = ev.password.ifBlank { current.password }
+                    val updated = com.jaben.jtv.data.OpenListCredentials(
+                        serverUrl = com.jaben.jtv.data.OpenListClient.normalizeServerUrl(ev.serverUrl),
+                        username = ev.username.trim(),
+                        password = finalPass,
+                        token = ""
+                    )
+                    com.jaben.jtv.data.OpenListClient.saveCredentials(context, updated)
+                    openListCreds = updated
+                    selectedDetail = null
+                    isFullscreen = false
+                    isSearchPage = false
+                    homeTab = 0
+                    isOpenListPage = true
+                    openListAutoLoginTrigger++
+                    Toast.makeText(context, "已收到 OpenList 登录信息，正在连接…", Toast.LENGTH_SHORT).show()
                 }
                 is LanPushEvent.ResumeWatchHistory -> {
                     isSearchPage = false
@@ -3458,11 +3507,12 @@ fun TvBoxScreen(
     } else {
         var topQrBmp by remember(lanUrl) { mutableStateOf<Bitmap?>(null) }
         var showTopQrDialog by remember { mutableStateOf(false) }
-        LaunchedEffect(lanUrl) {
-            if (lanUrl.isNotBlank()) {
+        val activeQrUrl = if (isOpenListPage && lanUrl.isNotBlank()) "$lanUrl/?tab=openlist" else lanUrl
+        LaunchedEffect(activeQrUrl) {
+            if (activeQrUrl.isNotBlank()) {
                 topQrBmp = withContext(Dispatchers.Default) {
                     QrCodeHelper.generateStyledQrBitmap(
-                        content = lanUrl,
+                        content = activeQrUrl,
                         sizePx = 420,
                         fgColor = android.graphics.Color.BLACK,
                         bgColor = android.graphics.Color.WHITE,
@@ -3644,20 +3694,40 @@ fun TvBoxScreen(
                             focusRequester = searchTabBtnFocus,
                             onClick = {
                                 homeTab = 0
+                                isOpenListPage = false
                                 isSearchPage = true
                             },
                             modifier = Modifier.onPreviewKeyEvent { ev ->
                                 if (ev.type == KeyEventType.KeyDown &&
                                     ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&
-                                    selectedDetail == null && !isSearchPage
+                                    selectedDetail == null && !isSearchPage && !isOpenListPage
                                 ) {
                                     focusCategoryButton(doubanCategoryId)
                                     true
                                 } else false
                             }
                         )
-
-
+                        TvActionButton(
+                            text = "网盘资源",
+                            icon = Icons.Rounded.Cloud,
+                            selected = isOpenListPage,
+                            fontSize = 17.5.sp,
+                            focusRequester = openListBtnFocus,
+                            onClick = {
+                                homeTab = 0
+                                isSearchPage = false
+                                isOpenListPage = true
+                            },
+                            modifier = Modifier.onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown &&
+                                    ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&
+                                    selectedDetail == null && !isSearchPage && !isOpenListPage
+                                ) {
+                                    focusCategoryButton(doubanCategoryId)
+                                    true
+                                } else false
+                            }
+                        )
                     }
 
 
@@ -4014,7 +4084,7 @@ fun TvBoxScreen(
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                         onClick = { isFullscreen = true }
                                     )
-                                    if (detail.item.siteKey != "__local__") {
+                                    if (detail.item.siteKey != "__local__" && detail.item.siteKey != "__openlist__") {
                                         TvActionButton(
                                             text = "换源",
                                             icon = Icons.Rounded.SwapHoriz,
@@ -4079,7 +4149,37 @@ fun TvBoxScreen(
                 } else {
                     // TV 浏览主界面：左侧站点栏 + 右侧上方横向分类条 + 5列海报网格
                     Column(modifier = Modifier.fillMaxSize()) {
-                        if (isSearchPage) {
+                        if (isOpenListPage) {
+                            OpenListPane(
+                                credentials = openListCreds,
+                                autoLoginTrigger = openListAutoLoginTrigger,
+                                onCredentialsChange = { openListCreds = it },
+                                onPlayVideo = { folderPath, folderItems, target ->
+                                    val videoList = folderItems.filter { it.isVideo }.ifEmpty { listOf(target) }
+                                    val startIdx = videoList.indexOfFirst { it.path == target.path }.coerceAtLeast(0)
+                                    val episodes = videoList.map { v ->
+                                        VodEpisode(name = v.name, url = v.path)
+                                    }
+                                    val syntheticDetail = VodDetail(
+                                        item = VodItem(
+                                            vodId = target.path,
+                                            vodName = target.name.substringBeforeLast('.').ifBlank { target.name },
+                                            vodPic = target.thumb,
+                                            vodRemarks = "OpenList",
+                                            siteKey = "__openlist__",
+                                            siteName = "OpenList",
+                                            siteApi = openListCreds.serverUrl
+                                        ),
+                                        playLines = listOf(VodPlayLine(flag = "OpenList", episodes = episodes))
+                                    )
+                                    selectedDetail = syntheticDetail
+                                    isFullscreen = false
+                                    playEpisode(syntheticDetail, 0, startIdx, 0L)
+                                },
+                                onExit = { isOpenListPage = false },
+                                modifier = Modifier.fillMaxWidth().weight(1f)
+                            )
+                        } else if (isSearchPage) {
                             val extraHints = remember(vodItems, watchHistory, isSearchPage) {
                                 (repo.getAllCachedDoubanTitles() + vodItems.map { it.vodName } + watchHistory.map { it.vodName }).distinct()
                             }
@@ -5557,7 +5657,7 @@ fun TvBoxScreen(
                 danmakuLabel = label
                 danmakuComments = comments
                 val curDetail = selectedDetail
-                if (curDetail?.item?.siteKey == "__local__" && comments.isNotEmpty()) {
+                if ((curDetail?.item?.siteKey == "__local__" || curDetail?.item?.siteKey == "__openlist__") && comments.isNotEmpty()) {
                     val ep = curDetail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
                     if (ep != null) {
                         val cleanVod = curDetail.item.vodName.replace(Regex("[\\/:*?\"<>|]"), "_").trim()
@@ -7828,7 +7928,7 @@ private fun TvBoxEpisodeSelectorPane(
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             val episodes = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
-            if (detail.item.siteKey != "__local__") {
+            if (detail.item.siteKey != "__local__" && detail.item.siteKey != "__openlist__") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
