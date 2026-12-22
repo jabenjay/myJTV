@@ -1262,6 +1262,12 @@ fun TvBoxScreen(
     // 弹幕状态
     var danmakuSources by remember { mutableStateOf(danmakuMgr.getSources()) }
     var activeDanmakuSourceId by remember { mutableStateOf(danmakuMgr.getActiveSourceId()) }
+    val subtitleMgr = remember { com.jaben.jtv.data.TvBoxSubtitleManager(context) }
+    var subtitleSettings by remember { mutableStateOf(subtitleMgr.getSettings()) }
+    var subtitleCues by remember { mutableStateOf<List<com.jaben.jtv.data.SubtitleCue>>(emptyList()) }
+    var currentSubtitleName by remember { mutableStateOf("") }
+    var showSubtitleSearchDialog by remember { mutableStateOf(false) }
+    var showSubtitleSettingsDialog by remember { mutableStateOf(false) }
     var danmakuSettings by remember { mutableStateOf(danmakuMgr.getSettings()) }
     var danmakuComments by remember { mutableStateOf<List<DanmakuComment>>(emptyList()) }
     var danmakuCacheVersion by remember { mutableIntStateOf(0) }
@@ -1284,7 +1290,7 @@ fun TvBoxScreen(
     var showDanmakuStyleDialog by remember { mutableStateOf(false) }
     var wasPlayingBeforeDanmakuModal by remember { mutableStateOf(false) }
 
-    val anyDanmakuModalOpen = showDanmakuSearchDialog || showDanmakuStyleDialog || showSkipSettingsDialog || showDownloadsDialog || showEpisodeDownloadDialog
+    val anyDanmakuModalOpen = showDanmakuSearchDialog || showDanmakuStyleDialog || showSubtitleSearchDialog || showSubtitleSettingsDialog || showSkipSettingsDialog || showDownloadsDialog || showEpisodeDownloadDialog
     LaunchedEffect(anyDanmakuModalOpen) {
         if (anyDanmakuModalOpen) {
             if (selectedDetail != null && !wasPlayingBeforeDanmakuModal) {
@@ -1767,6 +1773,12 @@ fun TvBoxScreen(
         if (danmakuSettings.offsetSec != seriesOffset) {
             danmakuSettings = danmakuSettings.copy(offsetSec = seriesOffset)
         }
+        val subOffset = subtitleMgr.getSeriesOffsetSec(detail.item.vodName)
+        if (subtitleSettings.offsetSec != subOffset) {
+            subtitleSettings = subtitleSettings.copy(offsetSec = subOffset)
+        }
+        subtitleCues = emptyList()
+        currentSubtitleName = ""
         val rawUrl = ep.url.trim()
         val curPlaySite = (if (detail.item.siteApi.isNotEmpty()) {
             parsedConfig?.sites?.firstOrNull { it.effectiveApi == detail.item.siteApi }
@@ -3378,6 +3390,10 @@ fun TvBoxScreen(
                         danmakuSettings = updated
                         danmakuMgr.saveSettings(updated)
                     },
+                    subtitleCues = subtitleCues,
+                    subtitleSettings = subtitleSettings,
+                    onOpenSubtitleSearch = { showSubtitleSearchDialog = true },
+                    onOpenSubtitleSettings = { showSubtitleSettingsDialog = true },
                     onOpenDanmakuSearch = { showDanmakuSearchDialog = true },
                     onOpenDanmakuStyle = { showDanmakuStyleDialog = true },
                     onOpenSourcePicker = {
@@ -4179,6 +4195,26 @@ fun TvBoxScreen(
                                         fontSize = 15.sp,
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                         onClick = { showSkipSettingsDialog = true }
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    TvActionButton(
+                                        text = if (currentSubtitleName.isNotBlank()) "字幕·已载" else "搜字幕",
+                                        icon = Icons.Rounded.Subtitles,
+                                        selected = currentSubtitleName.isNotBlank(),
+                                        fontSize = 15.sp,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        onClick = { showSubtitleSearchDialog = true }
+                                    )
+                                    TvActionButton(
+                                        text = "字幕设置",
+                                        icon = Icons.Rounded.Settings,
+                                        fontSize = 15.sp,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        onClick = { showSubtitleSettingsDialog = true }
                                     )
                                 }
                             }
@@ -5700,6 +5736,70 @@ fun TvBoxScreen(
     }
 
     // ==================== 手动搜索弹幕弹窗 ====================
+    if (showSubtitleSearchDialog) {
+        val curDetail = selectedDetail
+        val curEpName = curDetail?.playLines?.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()
+        val initSubQuery = if (curDetail?.item?.siteKey == "__openlist__" && curEpName.isNotBlank()) {
+            curEpName
+        } else {
+            val base = curDetail?.item?.vodName.orEmpty()
+            if (curEpName.isNotBlank() && !base.contains(curEpName, ignoreCase = true)) "$base $curEpName" else base
+        }
+        com.jaben.jtv.ui.components.TvSubtitleSearchDialog(
+            initialQuery = com.jaben.jtv.data.TvBoxSubtitleManager.cleanSearchKeyword(initSubQuery),
+            preferredLang = subtitleSettings.preferredLang,
+            currentSubtitleName = currentSubtitleName,
+            hasAssrtToken = subtitleSettings.assrtToken.isNotBlank(),
+            onSearch = { q, l -> subtitleMgr.searchSubtitles(q, l) },
+            onSelect = { item ->
+                showSubtitleSearchDialog = false
+                Toast.makeText(context, "正在加载字幕…", Toast.LENGTH_SHORT).show()
+                scope.launch {
+                    subtitleMgr.loadSubtitleCues(item)
+                        .onSuccess { cues ->
+                            subtitleCues = cues
+                            currentSubtitleName = "${item.langLabel} · ${item.title}"
+                            if (!subtitleSettings.enabled) {
+                                val next = subtitleSettings.copy(enabled = true)
+                                subtitleSettings = next
+                                subtitleMgr.saveSettings(next)
+                            }
+                            Toast.makeText(context, "字幕已加载（${cues.size} 条）", Toast.LENGTH_SHORT).show()
+                        }
+                        .onFailure { err ->
+                            Toast.makeText(context, err.message ?: "字幕加载失败", Toast.LENGTH_SHORT).show()
+                        }
+                }
+            },
+            onClearSubtitle = {
+                subtitleCues = emptyList()
+                currentSubtitleName = ""
+                Toast.makeText(context, "已清除当前字幕", Toast.LENGTH_SHORT).show()
+            },
+            onOpenSettings = {
+                showSubtitleSearchDialog = false
+                showSubtitleSettingsDialog = true
+            },
+            onDismiss = { showSubtitleSearchDialog = false }
+        )
+    }
+
+    if (showSubtitleSettingsDialog) {
+        com.jaben.jtv.ui.components.TvSubtitleSettingsDialog(
+            settings = subtitleSettings,
+            onChange = { updated ->
+                val oldOff = subtitleSettings.offsetSec
+                subtitleSettings = updated
+                subtitleMgr.saveSettings(updated)
+                val curTitle = selectedDetail?.item?.vodName.orEmpty()
+                if (curTitle.isNotBlank() && updated.offsetSec != oldOff) {
+                    subtitleMgr.saveSeriesOffsetSec(curTitle, updated.offsetSec)
+                }
+            },
+            onDismiss = { showSubtitleSettingsDialog = false }
+        )
+    }
+
     if (showDanmakuSearchDialog) {
         TvBoxDanmakuSearchDialog(
             initialKeyword = selectedDetail?.item?.vodName.orEmpty(),
@@ -5784,6 +5884,10 @@ private fun TvBoxPlayerSection(
     onNativePlayerActivated: () -> Unit = {},
     danmakuComments: List<DanmakuComment>,
     danmakuSettings: DanmakuSettings,
+    subtitleCues: List<com.jaben.jtv.data.SubtitleCue> = emptyList(),
+    subtitleSettings: com.jaben.jtv.data.SubtitleSettings = com.jaben.jtv.data.SubtitleSettings(),
+    onOpenSubtitleSearch: () -> Unit = {},
+    onOpenSubtitleSettings: () -> Unit = {},
     danmakuLabel: String,
     isLoadingDanmaku: Boolean,
     onToggleFullscreen: () -> Unit,
@@ -6708,6 +6812,23 @@ private fun TvBoxPlayerSection(
             )
         }
 
+        if (subtitleSettings.enabled && subtitleCues.isNotEmpty()) {
+            val activeSubPos = if (!useNativeMediaPlayer) {
+                runCatching { exoPlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(currentPosMs)
+            } else currentPosMs
+            val activeSubText = com.jaben.jtv.data.TvBoxSubtitleManager.activeCueText(
+                cues = subtitleCues,
+                positionMs = activeSubPos,
+                offsetSec = subtitleSettings.offsetSec
+            )
+            com.jaben.jtv.ui.components.TvSubtitleOverlay(
+                text = activeSubText,
+                settings = subtitleSettings,
+                isFullscreen = isFullscreen,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
         if (isFullscreen && playerPrefs.showClockOverlay) {
             var clockText by remember {
                 mutableStateOf(java.text.SimpleDateFormat("HH:mm", Locale.getDefault()).format(java.util.Date()))
@@ -7051,6 +7172,8 @@ private fun TvBoxPlayerSection(
                 onToggleDanmaku = { controlTick++; onToggleDanmaku() },
                 onOpenDanmakuSearch = { showControls = false; onOpenDanmakuSearch() },
                 onOpenDanmakuStyle = { showControls = false; onOpenDanmakuStyle() },
+                onOpenSubtitleSearch = { showControls = false; onOpenSubtitleSearch() },
+                onOpenSubtitleSettings = { showControls = false; onOpenSubtitleSettings() },
                 onCycleSpeed = {
                     controlTick++
                     val idx = speeds.indexOfFirst { kotlin.math.abs(it - playbackSpeed) < 0.05f }.let { if (it < 0) 2 else it }

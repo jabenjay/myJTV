@@ -88,6 +88,8 @@ fun TvFullscreenControlBar(
     onToggleDanmaku: () -> Unit,
     onOpenDanmakuSearch: () -> Unit,
     onOpenDanmakuStyle: () -> Unit,
+    onOpenSubtitleSearch: () -> Unit = {},
+    onOpenSubtitleSettings: () -> Unit = {},
     onCycleSpeed: () -> Unit,
     onCycleAspect: () -> Unit,
     onOpenSkipSettings: () -> Unit,
@@ -105,6 +107,8 @@ fun TvFullscreenControlBar(
             "dm_search" to FocusRequester(),
             "dm_toggle" to FocusRequester(),
             "dm_style" to FocusRequester(),
+            "sub_search" to FocusRequester(),
+            "sub_style" to FocusRequester(),
             "speed" to FocusRequester(),
             "aspect" to FocusRequester(),
             "skip" to FocusRequester(),
@@ -199,8 +203,8 @@ fun TvFullscreenControlBar(
                 .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            val btnPadding = PaddingValues(horizontal = 13.dp, vertical = 7.dp)
-            val btnFontSize = 14.5.sp
+            val btnPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            val btnFontSize = 13.sp
             // 上排（6 个，分类均衡无需翻页）：弹幕（搜弹幕 / 开关 / 样式）+ 播放偏好（倍速 / 画面比例 / 片头片尾）
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 3.dp),
@@ -237,6 +241,26 @@ fun TvFullscreenControlBar(
                     focusRequester = focusMap["dm_style"],
                     onFocused = { onControlFocusedKey("dm_style"); onAnyControlFocused() },
                     onClick = onOpenDanmakuStyle
+                )
+                TvActionButton(
+                    text = "搜字幕",
+                    icon = Icons.Rounded.Subtitles,
+                    fontSize = btnFontSize,
+                    contentPadding = btnPadding,
+                    onDarkOverlay = true,
+                    focusRequester = focusMap["sub_search"],
+                    onFocused = { onControlFocusedKey("sub_search"); onAnyControlFocused() },
+                    onClick = onOpenSubtitleSearch
+                )
+                TvActionButton(
+                    text = "字幕设置",
+                    icon = Icons.Rounded.Settings,
+                    fontSize = btnFontSize,
+                    contentPadding = btnPadding,
+                    onDarkOverlay = true,
+                    focusRequester = focusMap["sub_style"],
+                    onFocused = { onControlFocusedKey("sub_style"); onAnyControlFocused() },
+                    onClick = onOpenSubtitleSettings
                 )
                 TvActionButton(
                     text = "${playbackSpeed}x",
