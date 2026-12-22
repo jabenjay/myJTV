@@ -48,6 +48,7 @@ sealed interface LanPushEvent {
         val positionMs: Long
     ) : LanPushEvent
     data class OpenListConfig(
+        val alias: String = "",
         val serverUrl: String,
         val username: String,
         val password: String,
@@ -427,6 +428,7 @@ object LanPushServer {
                 req.method == "GET" && path == "/api/openlist" -> {
                     val creds = appContext?.let { OpenListClient.loadCredentials(it) } ?: OpenListCredentials()
                     val json = JSONObject().apply {
+                        put("alias", creds.alias)
                         put("serverUrl", creds.serverUrl)
                         put("username", creds.username)
                         put("hasPassword", creds.password.isNotBlank())
@@ -435,13 +437,14 @@ object LanPushServer {
                 }
                 req.method == "POST" && path == "/api/openlist" -> {
                     val json = runCatching { JSONObject(req.body) }.getOrNull()
+                    val alias = json?.optString("alias").orEmpty().trim()
                     val serverUrl = json?.optString("serverUrl").orEmpty().trim()
                     val username = json?.optString("username").orEmpty().trim()
                     val password = json?.optString("password").orEmpty()
                     if (serverUrl.isBlank() || username.isBlank()) {
                         writeJsonError(sock, 400, "请填写服务地址和用户名")
                     } else {
-                        _events.tryEmit(LanPushEvent.OpenListConfig(serverUrl, username, password, autoLogin = true))
+                        _events.tryEmit(LanPushEvent.OpenListConfig(alias, serverUrl, username, password, autoLogin = true))
                         writeJsonOk(sock, "已推送 OpenList 登录配置到电视")
                     }
                 }
@@ -851,6 +854,7 @@ object LanPushServer {
     <div class="card" id="openlistCard">
       <h3>OpenList 网盘登录</h3>
       <p class="hint">填写后推送到电视端自动填入并登录 OpenList</p>
+      <input id="olAlias" type="text" placeholder="别名（如 飞牛NAS、家里OpenList）" />
       <input id="olServer" type="url" placeholder="服务地址，如 http://192.168.100.10:5244" />
       <input id="olUser" type="text" placeholder="登录用户名" />
       <input id="olPass" type="password" placeholder="登录密码（留空则沿用已保存密码）" />
@@ -1169,17 +1173,19 @@ async function loadOpenListForm() {
   try {
     const r = await fetch('/api/openlist');
     const d = await r.json();
+    if (d.alias) document.getElementById('olAlias').value = d.alias;
     if (d.serverUrl) document.getElementById('olServer').value = d.serverUrl;
     if (d.username) document.getElementById('olUser').value = d.username;
   } catch (e) {}
 }
 
 function pushOpenList() {
+  const alias = document.getElementById('olAlias').value.trim();
   const serverUrl = document.getElementById('olServer').value.trim();
   const username = document.getElementById('olUser').value.trim();
   const password = document.getElementById('olPass').value;
   if (!serverUrl || !username) return showToast('请填写服务地址和用户名', false);
-  postJson('/api/openlist', { serverUrl, username, password });
+  postJson('/api/openlist', { alias, serverUrl, username, password });
 }
 
 function pushPlay() {

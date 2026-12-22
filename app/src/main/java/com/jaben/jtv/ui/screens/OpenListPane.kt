@@ -1,11 +1,14 @@
 package com.jaben.jtv.ui.screens
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -20,24 +23,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import com.jaben.jtv.ui.components.TvActionButton
-import com.jaben.jtv.ui.components.TvFocusBorderColor
-import com.jaben.jtv.ui.components.TvFocusCard
-import com.jaben.jtv.ui.components.TvSingleLineText
-import com.jaben.jtv.ui.components.TvSurfaceDark
-import com.jaben.jtv.ui.components.TvTextPrimary
-import com.jaben.jtv.ui.components.TvTextSecondary
-import com.jaben.jtv.ui.components.isDpadConfirmKey
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,6 +43,14 @@ import coil.request.ImageRequest
 import com.jaben.jtv.data.OpenListClient
 import com.jaben.jtv.data.OpenListCredentials
 import com.jaben.jtv.data.OpenListItem
+import com.jaben.jtv.ui.components.TvActionButton
+import com.jaben.jtv.ui.components.TvFocusBorderColor
+import com.jaben.jtv.ui.components.TvFocusCard
+import com.jaben.jtv.ui.components.TvSingleLineText
+import com.jaben.jtv.ui.components.TvSurfaceDark
+import com.jaben.jtv.ui.components.TvTextPrimary
+import com.jaben.jtv.ui.components.TvTextSecondary
+import com.jaben.jtv.ui.components.isDpadConfirmKey
 import kotlinx.coroutines.launch
 
 @Composable
@@ -62,11 +65,17 @@ fun OpenListPane(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var serverInput by remember(credentials.serverUrl) { mutableStateOf(credentials.serverUrl) }
-    var userInput by remember(credentials.username) { mutableStateOf(credentials.username) }
-    var passInput by remember(credentials.password) { mutableStateOf(credentials.password) }
+    var accounts by remember { mutableStateOf(OpenListClient.loadAccounts(context)) }
+    // 默认进入大图标列表（hub）；点某项进入 browser；点 + 或编辑进入 form
+    var pageMode by remember { mutableStateOf("hub") } // "hub" | "form" | "browser"
+    var activeAccount by remember { mutableStateOf(credentials) }
 
-    var isLoggedIn by remember { mutableStateOf(credentials.token.isNotBlank() && credentials.serverUrl.isNotBlank()) }
+    var editingId by remember { mutableStateOf("") }
+    var aliasInput by remember { mutableStateOf("") }
+    var serverInput by remember { mutableStateOf("") }
+    var userInput by remember { mutableStateOf("") }
+    var passInput by remember { mutableStateOf("") }
+
     var isLoading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
@@ -77,6 +86,30 @@ fun OpenListPane(
     var viewingImageIndex by remember { mutableStateOf<Int?>(null) }
     val imageItems = remember(items) { items.filter { it.isImage } }
 
+    fun refreshAccounts() {
+        accounts = OpenListClient.loadAccounts(context)
+    }
+
+    fun openAddForm() {
+        editingId = ""
+        aliasInput = ""
+        serverInput = ""
+        userInput = ""
+        passInput = ""
+        errorMsg = null
+        pageMode = "form"
+    }
+
+    fun openEditForm(acc: OpenListCredentials) {
+        editingId = acc.id
+        aliasInput = acc.alias
+        serverInput = acc.serverUrl
+        userInput = acc.username
+        passInput = acc.password
+        errorMsg = null
+        pageMode = "form"
+    }
+
     fun loadDirectory(creds: OpenListCredentials, path: String, refresh: Boolean = false) {
         scope.launch {
             isLoading = true
@@ -84,63 +117,123 @@ fun OpenListPane(
             val res = OpenListClient.listDir(context, creds, path, refresh)
             isLoading = false
             res.onSuccess { list ->
-                val latest = OpenListClient.loadCredentials(context)
+                refreshAccounts()
+                val latest = accounts.firstOrNull { it.id == creds.id } ?: creds
+                activeAccount = latest
                 onCredentialsChange(latest)
-                isLoggedIn = true
                 currentPath = path.ifBlank { "/" }
                 items = list
+                pageMode = "browser"
             }.onFailure { err ->
                 errorMsg = err.message ?: "读取目录失败"
-                if (items.isEmpty() && !creds.isConfigured) {
-                    isLoggedIn = false
+                if (pageMode != "browser") {
+                    openEditForm(creds)
+                    errorMsg = err.message ?: "登录失败，请检查账号密码"
                 }
             }
         }
     }
 
-    fun doLogin(url: String, user: String, pass: String) {
+    fun openAccount(acc: OpenListCredentials) {
+        activeAccount = acc
+        onCredentialsChange(acc)
+        currentPath = "/"
+        items = emptyList()
+        errorMsg = null
+        pageMode = "browser"
+        if (acc.token.isNotBlank() && acc.serverUrl.isNotBlank()) {
+            loadDirectory(acc, "/", refresh = false)
+        } else if (acc.isConfigured) {
+            scope.launch {
+                isLoading = true
+                errorMsg = null
+                val res = OpenListClient.login(
+                    context = context,
+                    serverUrl = acc.serverUrl,
+                    username = acc.username,
+                    password = acc.password,
+                    alias = acc.alias,
+                    id = acc.id
+                )
+                res.onSuccess { loggedIn ->
+                    refreshAccounts()
+                    activeAccount = loggedIn
+                    onCredentialsChange(loggedIn)
+                    loadDirectory(loggedIn, "/", refresh = false)
+                }.onFailure { err ->
+                    isLoading = false
+                    openEditForm(acc)
+                    errorMsg = err.message ?: "登录失败，请检查服务地址和账号密码"
+                }
+            }
+        } else {
+            openEditForm(acc)
+        }
+    }
+
+    fun doLoginAndSave(id: String, alias: String, url: String, user: String, pass: String) {
         scope.launch {
             isLoading = true
             errorMsg = null
-            val res = OpenListClient.login(context, url, user, pass)
-            res.onSuccess { newCreds ->
-                onCredentialsChange(newCreds)
-                isLoggedIn = true
-                loadDirectory(newCreds, "/", refresh = false)
+            val res = OpenListClient.login(
+                context = context,
+                serverUrl = url,
+                username = user,
+                password = pass,
+                alias = alias,
+                id = id
+            )
+            isLoading = false
+            res.onSuccess { saved ->
+                refreshAccounts()
+                activeAccount = saved
+                onCredentialsChange(saved)
+                Toast.makeText(context, "已保存「${saved.displayName}」", Toast.LENGTH_SHORT).show()
+                // 添加/保存成功后返回大图标列表
+                pageMode = "hub"
             }.onFailure { err ->
-                isLoading = false
                 errorMsg = err.message ?: "登录失败，请检查服务地址和账号密码"
+                pageMode = "form"
             }
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (credentials.token.isNotBlank() && credentials.serverUrl.isNotBlank()) {
-            loadDirectory(credentials, currentPath, refresh = false)
-        } else if (credentials.isConfigured) {
-            doLogin(credentials.serverUrl, credentials.username, credentials.password)
-        }
-    }
-
+    // 接收手机扫码推送过来的 OpenList 配置
     LaunchedEffect(autoLoginTrigger) {
         if (autoLoginTrigger > 0) {
-            val latest = OpenListClient.loadCredentials(context)
+            val latestList = OpenListClient.loadAccounts(context)
+            accounts = latestList
+            val latest = credentials.takeIf { it.serverUrl.isNotBlank() }
+                ?: latestList.lastOrNull()
+                ?: OpenListClient.loadCredentials(context)
+            editingId = latest.id
+            aliasInput = latest.alias
             serverInput = latest.serverUrl
             userInput = latest.username
             passInput = latest.password
             if (latest.isConfigured) {
-                doLogin(latest.serverUrl, latest.username, latest.password)
+                doLoginAndSave(latest.id, latest.alias, latest.serverUrl, latest.username, latest.password)
+            } else {
+                pageMode = "form"
             }
         }
     }
 
     BackHandler(enabled = true) {
-        if (viewingImageIndex != null) {
-            viewingImageIndex = null
-        } else if (isLoggedIn && currentPath != "/") {
-            loadDirectory(credentials, OpenListClient.parentPath(currentPath), refresh = false)
-        } else {
-            onExit()
+        when {
+            viewingImageIndex != null -> viewingImageIndex = null
+            pageMode == "browser" && currentPath != "/" -> {
+                loadDirectory(activeAccount, OpenListClient.parentPath(currentPath), refresh = false)
+            }
+            pageMode == "browser" -> {
+                pageMode = "hub"
+                errorMsg = null
+            }
+            pageMode == "form" -> {
+                pageMode = "hub"
+                errorMsg = null
+            }
+            else -> onExit()
         }
     }
 
@@ -150,7 +243,7 @@ fun OpenListPane(
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 顶部网盘选择栏（当前仅 OpenList，预留扩展）
+        // 顶部栏
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -158,175 +251,407 @@ fun OpenListPane(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            TvActionButton(
-                text = "OpenList",
-                icon = Icons.Rounded.Cloud,
-                selected = true,
-                accent = true,
-                fontSize = 15.5.sp,
-                onClick = {}
-            )
-
-            if (isLoggedIn) {
-                TvActionButton(
-                    text = "上一级",
-                    icon = Icons.Rounded.ArrowUpward,
-                    fontSize = 14.5.sp,
-                    onClick = {
-                        if (currentPath != "/") {
-                            loadDirectory(credentials, OpenListClient.parentPath(currentPath), refresh = false)
+            when (pageMode) {
+                "hub" -> {
+                    TvActionButton(
+                        text = "网盘资源",
+                        icon = Icons.Rounded.Cloud,
+                        selected = true,
+                        accent = true,
+                        fontSize = 15.5.sp,
+                        onClick = {}
+                    )
+                    Text(
+                        text = "选择已添加的网盘，或点击右侧「+」新增",
+                        color = TvTextSecondary,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                "form" -> {
+                    TvActionButton(
+                        text = "返回列表",
+                        icon = Icons.Rounded.ArrowBack,
+                        fontSize = 14.5.sp,
+                        onClick = {
+                            pageMode = "hub"
+                            errorMsg = null
                         }
-                    }
-                )
-                TvActionButton(
-                    text = "刷新",
-                    icon = Icons.Rounded.Refresh,
-                    fontSize = 14.5.sp,
-                    onClick = { loadDirectory(credentials, currentPath, refresh = true) }
-                )
-                TvActionButton(
-                    text = "退出登录",
-                    icon = Icons.Rounded.Logout,
-                    fontSize = 14.5.sp,
-                    onClick = {
-                        OpenListClient.clearToken(context)
-                        val cleared = credentials.copy(token = "")
-                        onCredentialsChange(cleared)
-                        isLoggedIn = false
-                        items = emptyList()
-                        currentPath = "/"
-                        errorMsg = null
-                    }
-                )
-                Spacer(Modifier.weight(1f))
-
-                // 右上角长方形分段按钮：左正方形=列表，右正方形=缩略图
-                OpenListViewModeToggle(
-                    viewMode = viewMode,
-                    onChange = { mode ->
-                        viewMode = mode
-                        OpenListClient.saveViewMode(context, mode)
-                    }
-                )
+                    )
+                    TvActionButton(
+                        text = if (editingId.isBlank()) "添加 OpenList" else "编辑 OpenList",
+                        icon = Icons.Rounded.Cloud,
+                        selected = true,
+                        accent = true,
+                        fontSize = 15.sp,
+                        onClick = {}
+                    )
+                }
+                else -> {
+                    TvActionButton(
+                        text = "返回列表",
+                        icon = Icons.Rounded.ArrowBack,
+                        fontSize = 14.5.sp,
+                        onClick = {
+                            pageMode = "hub"
+                            errorMsg = null
+                        }
+                    )
+                    TvActionButton(
+                        text = activeAccount.displayName,
+                        icon = Icons.Rounded.Cloud,
+                        selected = true,
+                        accent = true,
+                        fontSize = 15.sp,
+                        onClick = {}
+                    )
+                    TvActionButton(
+                        text = "上一级",
+                        icon = Icons.Rounded.ArrowUpward,
+                        fontSize = 14.5.sp,
+                        onClick = {
+                            if (currentPath != "/") {
+                                loadDirectory(activeAccount, OpenListClient.parentPath(currentPath), refresh = false)
+                            }
+                        }
+                    )
+                    TvActionButton(
+                        text = "刷新",
+                        icon = Icons.Rounded.Refresh,
+                        fontSize = 14.5.sp,
+                        onClick = { loadDirectory(activeAccount, currentPath, refresh = true) }
+                    )
+                    TvActionButton(
+                        text = "编辑",
+                        icon = Icons.Rounded.Edit,
+                        fontSize = 14.5.sp,
+                        onClick = { openEditForm(activeAccount) }
+                    )
+                    TvActionButton(
+                        text = "退出登录",
+                        icon = Icons.Rounded.Logout,
+                        fontSize = 14.5.sp,
+                        onClick = {
+                            OpenListClient.clearToken(context, activeAccount.id)
+                            refreshAccounts()
+                            activeAccount = activeAccount.copy(token = "")
+                            onCredentialsChange(activeAccount)
+                            items = emptyList()
+                            currentPath = "/"
+                            errorMsg = null
+                            pageMode = "hub"
+                        }
+                    )
+                    Spacer(Modifier.weight(1f))
+                    OpenListViewModeToggle(
+                        viewMode = viewMode,
+                        onChange = { mode ->
+                            viewMode = mode
+                            OpenListClient.saveViewMode(context, mode)
+                        }
+                    )
+                }
             }
         }
 
-        if (!isLoggedIn) {
-            OpenListLoginForm(
-                serverUrl = serverInput,
-                username = userInput,
-                password = passInput,
-                isLoading = isLoading,
-                errorMsg = errorMsg,
-                onServerChange = { serverInput = it },
-                onUserChange = { userInput = it },
-                onPassChange = { passInput = it },
-                onSubmit = { doLogin(serverInput, userInput, passInput) },
-                modifier = Modifier.weight(1f)
-            )
-        } else {
-            // 当前路径面包屑
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.FolderOpen,
-                    contentDescription = null,
-                    tint = TvFocusBorderColor,
-                    modifier = Modifier.size(18.dp)
+        when (pageMode) {
+            "hub" -> {
+                OpenListHubGrid(
+                    accounts = accounts,
+                    onOpenAccount = { openAccount(it) },
+                    onAddClick = { openAddForm() },
+                    modifier = Modifier.fillMaxWidth().weight(1f)
                 )
-                TvSingleLineText(
-                    text = "当前路径：$currentPath  （共 ${items.size} 项 · 按名称排序）",
-                    color = TvTextSecondary,
-                    fontSize = 13.5.sp,
+            }
+            "form" -> {
+                OpenListLoginForm(
+                    isEditing = editingId.isNotBlank(),
+                    alias = aliasInput,
+                    serverUrl = serverInput,
+                    username = userInput,
+                    password = passInput,
+                    isLoading = isLoading,
+                    errorMsg = errorMsg,
+                    onAliasChange = { aliasInput = it },
+                    onServerChange = { serverInput = it },
+                    onUserChange = { userInput = it },
+                    onPassChange = { passInput = it },
+                    onDelete = if (editingId.isNotBlank()) {
+                        {
+                            OpenListClient.deleteAccount(context, editingId)
+                            refreshAccounts()
+                            errorMsg = null
+                            pageMode = "hub"
+                            Toast.makeText(context, "已删除该网盘", Toast.LENGTH_SHORT).show()
+                        }
+                    } else null,
+                    onCancel = {
+                        pageMode = "hub"
+                        errorMsg = null
+                    },
+                    onSubmit = { doLoginAndSave(editingId, aliasInput, serverInput, userInput, passInput) },
                     modifier = Modifier.weight(1f)
                 )
             }
-
-            if (errorMsg != null) {
-                TvSingleLineText(
-                    text = "提示：$errorMsg",
-                    color = Color(0xFFF87171),
-                    fontSize = 13.5.sp
-                )
-            }
-
-            if (isLoading) {
-                Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        CircularProgressIndicator(color = TvFocusBorderColor)
-                        Text("正在加载 OpenList 目录…", color = TvTextSecondary, fontSize = 14.sp)
-                    }
-                }
-            } else if (items.isEmpty()) {
-                Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Text("当前目录为空", color = TvTextSecondary, fontSize = 15.sp)
-                }
-            } else if (viewMode == "list") {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 20.dp)
+            else -> {
+                // 当前路径面包屑
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    lazyColumnItemsIndexed(items = items, key = { _, it -> it.path }) { _, item ->
-                        OpenListListRow(
-                            item = item,
-                            credentials = credentials,
-                            onClick = {
-                                when {
-                                    item.isDir -> loadDirectory(credentials, item.path, refresh = false)
-                                    item.isVideo -> onPlayVideo(currentPath, items, item)
-                                    item.isImage -> {
-                                        val idx = imageItems.indexOfFirst { it.path == item.path }
-                                        if (idx >= 0) viewingImageIndex = idx
-                                    }
-                                    else -> onPlayVideo(currentPath, items, item)
-                                }
-                            }
+                    Icon(
+                        imageVector = Icons.Rounded.FolderOpen,
+                        contentDescription = null,
+                        tint = TvFocusBorderColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    TvSingleLineText(
+                        text = "当前路径：$currentPath  （共 ${items.size} 项 · 按名称排序）",
+                        color = TvTextSecondary,
+                        fontSize = 13.5.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                if (errorMsg != null) {
+                    TvSingleLineText(
+                        text = "提示：$errorMsg",
+                        color = Color(0xFFF87171),
+                        fontSize = 13.5.sp
+                    )
+                }
+
+                if (isLoading) {
+                    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CircularProgressIndicator(color = TvFocusBorderColor)
+                            Text(
+                                text = "正在加载 OpenList 目录…",
+                                color = TvTextSecondary,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                } else if (items.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "当前目录为空",
+                            color = TvTextSecondary,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
-                }
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(5),
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(bottom = 20.dp)
-                ) {
-                    itemsIndexed(items = items, key = { _, it -> it.path }) { _, item ->
-                        OpenListGridCard(
-                            item = item,
-                            credentials = credentials,
-                            onClick = {
-                                when {
-                                    item.isDir -> loadDirectory(credentials, item.path, refresh = false)
-                                    item.isVideo -> onPlayVideo(currentPath, items, item)
-                                    item.isImage -> {
-                                        val idx = imageItems.indexOfFirst { it.path == item.path }
-                                        if (idx >= 0) viewingImageIndex = idx
+                } else if (viewMode == "list") {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 20.dp)
+                    ) {
+                        lazyColumnItemsIndexed(items = items, key = { _, it -> it.path }) { _, item ->
+                            OpenListListRow(
+                                item = item,
+                                credentials = activeAccount,
+                                onClick = {
+                                    when {
+                                        item.isDir -> loadDirectory(activeAccount, item.path, refresh = false)
+                                        item.isVideo -> onPlayVideo(currentPath, items, item)
+                                        item.isImage -> {
+                                            val idx = imageItems.indexOfFirst { it.path == item.path }
+                                            if (idx >= 0) viewingImageIndex = idx
+                                        }
+                                        else -> onPlayVideo(currentPath, items, item)
                                     }
-                                    else -> onPlayVideo(currentPath, items, item)
                                 }
-                            }
-                        )
+                            )
+                        }
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(5),
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(bottom = 20.dp)
+                    ) {
+                        itemsIndexed(items = items, key = { _, it -> it.path }) { _, item ->
+                            OpenListGridCard(
+                                item = item,
+                                credentials = activeAccount,
+                                onClick = {
+                                    when {
+                                        item.isDir -> loadDirectory(activeAccount, item.path, refresh = false)
+                                        item.isVideo -> onPlayVideo(currentPath, items, item)
+                                        item.isImage -> {
+                                            val idx = imageItems.indexOfFirst { it.path == item.path }
+                                            if (idx >= 0) viewingImageIndex = idx
+                                        }
+                                        else -> onPlayVideo(currentPath, items, item)
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
             }
         }
     }
 
-    // 图片全屏预览弹窗
     val imgIdx = viewingImageIndex
     if (imgIdx != null && imgIdx in imageItems.indices) {
         OpenListImagePreviewDialog(
             images = imageItems,
             initialIndex = imgIdx,
-            credentials = credentials,
+            credentials = activeAccount,
             onDismiss = { viewingImageIndex = null }
         )
+    }
+}
+
+@Composable
+private fun OpenListHubGrid(
+    accounts: List<OpenListCredentials>,
+    onOpenAccount: (OpenListCredentials) -> Unit,
+    onAddClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 188.dp),
+        modifier = modifier.padding(top = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        contentPadding = PaddingValues(bottom = 24.dp)
+    ) {
+        itemsIndexed(items = accounts, key = { _, a -> a.id }) { _, acc ->
+            TvFocusCard(
+                onClick = { onOpenAccount(acc) },
+                focusScale = 1.05f,
+                shape = RoundedCornerShape(18.dp),
+                containerColor = TvSurfaceDark.copy(alpha = 0.94f),
+                focusedBorderColor = TvFocusBorderColor,
+                focusedBorderWidth = 2.5.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(176.dp)
+            ) { focused ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(
+                                if (focused) TvFocusBorderColor.copy(alpha = 0.24f)
+                                else Color.White.copy(alpha = 0.08f)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Cloud,
+                            contentDescription = null,
+                            tint = TvFocusBorderColor,
+                            modifier = Modifier.size(44.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = acc.displayName,
+                        color = TvTextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "OpenList",
+                        color = TvTextSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // 右侧「+」添加按钮卡片
+        item(key = "__add_openlist__") {
+            TvFocusCard(
+                onClick = onAddClick,
+                focusScale = 1.05f,
+                shape = RoundedCornerShape(18.dp),
+                containerColor = TvSurfaceDark.copy(alpha = 0.65f),
+                focusedBorderColor = TvFocusBorderColor,
+                focusedBorderWidth = 2.5.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(176.dp)
+                    .border(
+                        width = 1.dp,
+                        color = Color.White.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(18.dp)
+                    )
+            ) { focused ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(
+                                if (focused) TvFocusBorderColor.copy(alpha = 0.24f)
+                                else Color.White.copy(alpha = 0.08f)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "添加 OpenList",
+                            tint = if (focused) TvFocusBorderColor else TvTextPrimary,
+                            modifier = Modifier.size(44.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = "添加网盘",
+                        color = TvTextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "OpenList",
+                        color = TvTextSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -413,64 +738,113 @@ private fun OpenListViewModeToggle(
 
 @Composable
 private fun OpenListLoginForm(
+    isEditing: Boolean,
+    alias: String,
     serverUrl: String,
     username: String,
     password: String,
     isLoading: Boolean,
     errorMsg: String?,
+    onAliasChange: (String) -> Unit,
     onServerChange: (String) -> Unit,
     onUserChange: (String) -> Unit,
     onPassChange: (String) -> Unit,
+    onDelete: (() -> Unit)?,
+    onCancel: () -> Unit,
     onSubmit: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val loginBtnFocus = remember { FocusRequester() }
+    val formScroll = rememberScrollState()
     Box(
-        modifier = modifier.fillMaxWidth(),
-        contentAlignment = Alignment.Center
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(formScroll)
+            .padding(top = 6.dp, bottom = 28.dp),
+        contentAlignment = Alignment.TopCenter
     ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
-            color = TvSurfaceDark.copy(alpha = 0.92f),
+            color = TvSurfaceDark.copy(alpha = 0.94f),
             modifier = Modifier
-                .widthIn(max = 560.dp)
+                .widthIn(max = 640.dp)
                 .fillMaxWidth()
                 .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(18.dp))
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 28.dp, vertical = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "登录 OpenList",
+                    text = if (isEditing) "编辑 OpenList" else "添加 OpenList",
                     color = TvTextPrimary,
                     fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "填写服务地址、用户名和密码；也可直接扫右上角二维码在手机网页端快速输入并推送。",
+                    text = "可扫右上角二维码在手机网页端快速填写并推送",
                     color = TvTextSecondary,
                     fontSize = 13.sp,
-                    lineHeight = 19.sp
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+                OutlinedTextField(
+                    value = alias,
+                    onValueChange = onAliasChange,
+                    label = {
+                        Text(
+                            text = "别名（如 飞牛NAS）",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = serverUrl,
                     onValueChange = onServerChange,
-                    label = { Text("服务地址（如 http://192.168.100.10:5244）") },
+                    label = {
+                        Text(
+                            text = "服务地址（如 http://192.168.100.10:5244）",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = username,
                     onValueChange = onUserChange,
-                    label = { Text("登录用户名") },
+                    label = {
+                        Text(
+                            text = "登录用户名",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = password,
                     onValueChange = onPassChange,
-                    label = { Text("登录密码") },
+                    label = {
+                        Text(
+                            text = "登录密码",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()
@@ -479,30 +853,53 @@ private fun OpenListLoginForm(
                     Text(
                         text = errorMsg,
                         color = Color(0xFFF87171),
-                        fontSize = 13.sp
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp).padding(end = 4.dp),
-                            strokeWidth = 2.5.dp,
-                            color = TvFocusBorderColor
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvActionButton(
+                            text = "取消",
+                            icon = Icons.Rounded.Close,
+                            fontSize = 14.5.sp,
+                            onClick = onCancel
                         )
-                        Spacer(Modifier.width(12.dp))
+                        if (onDelete != null) {
+                            TvActionButton(
+                                text = "删除",
+                                icon = Icons.Rounded.Delete,
+                                fontSize = 14.5.sp,
+                                onClick = onDelete
+                            )
+                        }
                     }
-                    TvActionButton(
-                        text = if (isLoading) "正在登录…" else "登录 OpenList",
-                        icon = Icons.Rounded.Login,
-                        accent = true,
-                        fontSize = 15.5.sp,
-                        focusRequester = loginBtnFocus,
-                        onClick = { if (!isLoading) onSubmit() }
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp).padding(end = 4.dp),
+                                strokeWidth = 2.5.dp,
+                                color = TvFocusBorderColor
+                            )
+                            Spacer(Modifier.width(10.dp))
+                        }
+                        TvActionButton(
+                            text = if (isLoading) "正在验证…" else "登录并保存",
+                            icon = Icons.Rounded.Login,
+                            accent = true,
+                            fontSize = 15.sp,
+                            focusRequester = loginBtnFocus,
+                            onClick = { if (!isLoading) onSubmit() }
+                        )
+                    }
                 }
             }
         }
@@ -600,6 +997,7 @@ private fun OpenListListRow(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis
                 )
                 val meta = buildString {
@@ -619,7 +1017,8 @@ private fun OpenListListRow(
                     text = meta,
                     color = TvTextSecondary,
                     fontSize = 12.5.sp,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
             if (item.isDir) {
@@ -749,6 +1148,9 @@ private fun OpenListImagePreviewDialog(
                 text = "${cur.name}  (${idx + 1}/${images.size})  ·  左右键切换 / 返回关闭",
                 color = Color.White.copy(alpha = 0.85f),
                 fontSize = 14.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 18.dp)

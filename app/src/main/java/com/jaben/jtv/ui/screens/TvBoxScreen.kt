@@ -3195,23 +3195,28 @@ fun TvBoxScreen(
                     Toast.makeText(context, "弹幕偏移已调至 ${if (nextOffset > 0f) "+" else ""}${nextOffset.toInt()}s", Toast.LENGTH_SHORT).show()
                 }
                 is LanPushEvent.OpenListConfig -> {
-                    val current = com.jaben.jtv.data.OpenListClient.loadCredentials(context)
-                    val finalPass = ev.password.ifBlank { current.password }
+                    val existing = com.jaben.jtv.data.OpenListClient.loadAccounts(context).firstOrNull {
+                        it.serverUrl.equals(com.jaben.jtv.data.OpenListClient.normalizeServerUrl(ev.serverUrl), ignoreCase = true) &&
+                            it.username.equals(ev.username.trim(), ignoreCase = true)
+                    } ?: com.jaben.jtv.data.OpenListClient.loadCredentials(context)
+                    val finalPass = ev.password.ifBlank { existing.password }
                     val updated = com.jaben.jtv.data.OpenListCredentials(
+                        id = existing.id,
+                        alias = ev.alias.trim().ifBlank { existing.alias },
                         serverUrl = com.jaben.jtv.data.OpenListClient.normalizeServerUrl(ev.serverUrl),
                         username = ev.username.trim(),
                         password = finalPass,
                         token = ""
                     )
-                    com.jaben.jtv.data.OpenListClient.saveCredentials(context, updated)
-                    openListCreds = updated
+                    val saved = com.jaben.jtv.data.OpenListClient.upsertAccount(context, updated)
+                    openListCreds = saved
                     selectedDetail = null
                     isFullscreen = false
                     isSearchPage = false
                     homeTab = 0
                     isOpenListPage = true
                     openListAutoLoginTrigger++
-                    Toast.makeText(context, "已收到 OpenList 登录信息，正在连接…", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "已收到 OpenList 登录信息，正在验证…", Toast.LENGTH_SHORT).show()
                 }
                 is LanPushEvent.ResumeWatchHistory -> {
                     isSearchPage = false
