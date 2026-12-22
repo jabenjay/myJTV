@@ -1,7 +1,3 @@
-# JTV 更新日志
+# 更新日志
 
-## 2026-12-22
-
-- **修复两个缺失导入导致的构建失败**：
-  - `TvBoxScreen.kt` 补充 `import androidx.compose.material.icons.rounded.Cloud`。
-  - `TvPlayerOverlay.kt` 补充 `import androidx.compose.foundation.layout.PaddingValues`。
+- **客户端 DNS 防软路由误走代理优化**：播放内核 `safeDns` 检测到系统返回 Fake-IP（`198.18.0.0/15`）或解析失败时，自动改走阿里 DoH（`223.5.5.5`）/ 腾讯 DoH（`1.12.12.12`）解析真实 CDN IP 并缓存 10 分钟，避免国内视频切片因 Fake-IP 命中软路由兜底代理导致卡顿；局域网/IP 字面量保持系统直连解析，DoH 失败时自动回退系统结果。

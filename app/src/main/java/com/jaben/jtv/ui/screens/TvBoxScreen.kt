@@ -580,17 +580,36 @@ fun TvBoxScreen(
             sc.socketFactory
         }.getOrNull()
         val safeDns = object : okhttp3.Dns {
-            private val cache = java.util.concurrent.ConcurrentHashMap<String, List<java.net.InetAddress>>()
-            override fun lookup(hostname: String): List<java.net.InetAddress> {
-                val sys = runCatching { okhttp3.Dns.SYSTEM.lookup(hostname) }.getOrNull().orEmpty()
-                    .filter { !it.isAnyLocalAddress && !it.isLoopbackAddress }
-                if (sys.isNotEmpty()) return sys
-                cache[hostname]?.let { if (it.isNotEmpty()) return it }
-                val dohList = runCatching {
-                    val conn = java.net.URL("https://223.5.5.5/resolve?name=${java.net.URLEncoder.encode(hostname, "UTF-8")}&type=A")
+            private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<java.net.InetAddress>>>()
+            private val ttlMs = 10 * 60 * 1000L
+
+            private fun isFakeIp(addr: java.net.InetAddress): Boolean {
+                val bytes = addr.address
+                if (bytes.size != 4) return false
+                val b0 = bytes[0].toInt() and 0xFF
+                val b1 = bytes[1].toInt() and 0xFF
+                return b0 == 198 && (b1 == 18 || b1 == 19)
+            }
+
+            private fun isLocalOrIpHost(hostname: String): Boolean {
+                val h = hostname.trim().lowercase()
+                if (h == "localhost" || h.endsWith(".local") || h.endsWith(".lan") || h.endsWith(".home.arpa")) {
+                    return true
+                }
+                // 纯 IPv4/IPv6 字面量直接交给系统解析
+                if (h.contains(":") || h.all { it.isDigit() || it == '.' }) {
+                    return true
+                }
+                return false
+            }
+
+            private fun queryDoh(baseUrl: String, hostname: String): List<java.net.InetAddress> {
+                return runCatching {
+                    val conn = java.net.URL("$baseUrl?name=${java.net.URLEncoder.encode(hostname, "UTF-8")}&type=A")
                         .openConnection() as java.net.HttpURLConnection
                     conn.connectTimeout = 2500
                     conn.readTimeout = 2500
+                    conn.setRequestProperty("Accept", "application/dns-json")
                     val text = conn.inputStream.bufferedReader().readText()
                     val ans = org.json.JSONObject(text).optJSONArray("Answer") ?: return@runCatching emptyList()
                     buildList {
@@ -599,16 +618,39 @@ fun TvBoxScreen(
                             if (obj.optInt("type") == 1) {
                                 val ip = obj.optString("data").trim()
                                 if (ip.isNotBlank() && ip != "0.0.0.0" && ip != "127.0.0.1") {
-                                    add(java.net.InetAddress.getByName(ip))
+                                    val addr = java.net.InetAddress.getByName(ip)
+                                    if (!isFakeIp(addr) && !addr.isAnyLocalAddress && !addr.isLoopbackAddress) {
+                                        add(addr)
+                                    }
                                 }
                             }
                         }
                     }
                 }.getOrNull().orEmpty()
+            }
+
+            override fun lookup(hostname: String): List<java.net.InetAddress> {
+                if (isLocalOrIpHost(hostname)) {
+                    return okhttp3.Dns.SYSTEM.lookup(hostname)
+                }
+                val now = System.currentTimeMillis()
+                cache[hostname]?.let { (ts, list) ->
+                    if (now - ts < ttlMs && list.isNotEmpty()) return list
+                }
+                val sys = runCatching { okhttp3.Dns.SYSTEM.lookup(hostname) }.getOrNull().orEmpty()
+                    .filter { !it.isAnyLocalAddress && !it.isLoopbackAddress }
+                val hasFakeIp = sys.any { isFakeIp(it) }
+                if (sys.isNotEmpty() && !hasFakeIp) {
+                    return sys
+                }
+                // 软路由 Fake-IP (198.18.0.0/15) 或系统 DNS 失败时，直查国内 DoH 拿真实 CDN IP
+                val dohList = queryDoh("https://223.5.5.5/resolve", hostname)
+                    .ifEmpty { queryDoh("https://1.12.12.12/resolve", hostname) }
                 if (dohList.isNotEmpty()) {
-                    cache[hostname] = dohList
+                    cache[hostname] = now to dohList
                     return dohList
                 }
+                if (sys.isNotEmpty()) return sys
                 throw java.net.UnknownHostException("DNS blocked or unreachable: $hostname")
             }
         }
