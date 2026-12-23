@@ -1321,7 +1321,15 @@ fun TvBoxScreen(
         if (missingPicKeys.isBlank()) return@LaunchedEffect
         val targets = watchHistory.filter { it.vodPic.isBlank() }.take(20)
         targets.forEach { h ->
-            val scraped = OpenListPosterScraper.scrapePoster(context, h.vodName, h.vodId)
+            // OpenList 历史记录优先使用所在文件夹刮削的剧集封面（竖版海报辨识度更高且与文件夹封面一致）
+            val queryName = if (h.siteKey == "__openlist__") {
+                val parentDirs = h.vodId.split('/').dropLast(1).map { it.trim() }.filter { it.isNotBlank() }
+                val seasonLike = Regex("""^(?:s\d{1,2}|season\s*\d{1,2}|第[一二三四五六七八九十\d]+[季部])$""", RegexOption.IGNORE_CASE)
+                parentDirs.lastOrNull { !seasonLike.matches(it) } ?: h.vodName
+            } else {
+                h.vodName
+            }
+            val scraped = OpenListPosterScraper.scrapePoster(context, queryName, h.vodId)
             if (!scraped.isNullOrBlank()) {
                 val updated = repo.updateWatchHistoryPic(h.siteKey, h.vodId, scraped)
                 watchHistory = updated

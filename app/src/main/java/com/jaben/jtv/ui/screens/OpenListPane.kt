@@ -1027,7 +1027,7 @@ private fun openListThumbCacheFile(context: android.content.Context, serverUrl: 
     val hex = buildString(digest.size * 2) {
         for (b in digest) append(String.format("%02x", b))
     }.take(24)
-    return File(dir, "$hex.jpg")
+    return File(dir, "${hex}_v2.jpg")
 }
 
 private fun isThumbExtractionRecentlyFailed(context: android.content.Context, key: String): Boolean {
@@ -1064,14 +1064,56 @@ private suspend fun extractVideoThumbToCache(
                 headers.forEach { (k, v) -> if (v.isNotBlank()) reqHeaders[k] = v }
                 mmr.setDataSource(rawUrl, reqHeaders)
                 if (OpenListThumbThrottle.isVideoPlaybackActive) return@withTimeoutOrNull false
-                val bmp = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
-                    mmr.getScaledFrameAtTime(2_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 180)
-                        ?: mmr.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 180)
-                } else {
-                    mmr.getFrameAtTime(2_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        ?: mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        ?: mmr.frameAtTime
-                } ?: return@withTimeoutOrNull false
+                fun grabFrame(us: Long): Bitmap? {
+                    return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                        mmr.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 180)
+                    } else {
+                        mmr.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }
+                }
+                fun frameBrightnessScore(b: Bitmap): Double {
+                    val w = b.width
+                    val h = b.height
+                    if (w <= 0 || h <= 0) return 0.0
+                    val cols = 16
+                    val rows = 9
+                    var sum = 0.0
+                    var count = 0
+                    for (cy in 0 until rows) {
+                        val y = ((cy + 0.5) * h / rows).toInt().coerceIn(0, h - 1)
+                        for (cx in 0 until cols) {
+                            val x = ((cx + 0.5) * w / cols).toInt().coerceIn(0, w - 1)
+                            val px = b.getPixel(x, y)
+                            val r = (px shr 16) and 0xFF
+                            val g = (px shr 8) and 0xFF
+                            val bl = px and 0xFF
+                            sum += (0.299 * r + 0.587 * g + 0.114 * bl)
+                            count++
+                        }
+                    }
+                    return if (count > 0) sum / count else 0.0
+                }
+                // 避开片头黑场/淡入：依次尝试 15s / 45s / 90s / 5s / 2s / 0s，优先取非纯黑且画面清晰的一帧
+                val sampleTimesUs = longArrayOf(15_000_000L, 45_000_000L, 90_000_000L, 5_000_000L, 2_000_000L, 0L)
+                var bestBmp: Bitmap? = null
+                var bestScore = -1.0
+                for (tUs in sampleTimesUs) {
+                    if (OpenListThumbThrottle.isVideoPlaybackActive) {
+                        bestBmp?.recycle()
+                        return@withTimeoutOrNull false
+                    }
+                    val cand = runCatching { grabFrame(tUs) }.getOrNull() ?: continue
+                    val score = frameBrightnessScore(cand)
+                    if (score > bestScore) {
+                        bestBmp?.recycle()
+                        bestBmp = cand
+                        bestScore = score
+                    } else {
+                        cand.recycle()
+                    }
+                    if (score >= 24.0) break
+                }
+                val bmp = bestBmp ?: runCatching { mmr.frameAtTime }.getOrNull() ?: return@withTimeoutOrNull false
                 val maxW = 360
                 val scaled = if (bmp.width > maxW && bmp.width > 0) {
                     val h = (bmp.height * maxW / bmp.width).coerceAtLeast(1)
@@ -1121,7 +1163,7 @@ private fun OpenListThumb(
     }
     var resolvedModel by remember(item.path, item.thumb, credentials.serverUrl) {
         val initial = item.thumb.takeIf { it.isNotBlank() }
-            ?: (if (item.isDir || item.isVideo) OpenListPosterScraper.getCachedPoster(context, item.name, item.path) else null)
+            ?: (if (item.isDir) OpenListPosterScraper.getCachedPoster(context, item.name, item.path) else null)
             ?: preCachedThumbFile
         mutableStateOf<Any?>(initial)
     }
@@ -1138,8 +1180,8 @@ private fun OpenListThumb(
             resolvedModel = preCachedThumbFile
             return@LaunchedEffect
         }
-        // 1. 文件夹与视频优先根据片名/父文件夹刮削豆瓣封面（带缓存与限流）
-        if (item.isDir || item.isVideo) {
+        // 1. 仅文件夹根据名称刮削豆瓣剧集封面；单集视频保留实际视频帧缩略图
+        if (item.isDir) {
             val cached = OpenListPosterScraper.getCachedPoster(context, item.name, item.path)
             if (!cached.isNullOrBlank()) {
                 resolvedModel = cached
@@ -1148,9 +1190,8 @@ private fun OpenListThumb(
             val scraped = OpenListPosterScraper.scrapePoster(context, item.name, item.path)
             if (!scraped.isNullOrBlank()) {
                 resolvedModel = scraped
-                return@LaunchedEffect
             }
-            if (item.isDir) return@LaunchedEffect
+            return@LaunchedEffect
         }
         // 2. 无刮削封面时，回退到本地视频帧缩略图 / OpenList 原图
         val cacheFile = if (item.isVideo) {
@@ -1224,10 +1265,11 @@ private fun OpenListThumb(
                     }
                 }
             }
+            val isScrapedPoster = item.isDir || (model is String && OpenListPosterScraper.isDoubanPosterUrl(model))
             AsyncImage(
                 model = reqBuilder.build(),
                 contentDescription = item.name,
-                contentScale = ContentScale.Crop,
+                contentScale = if (isScrapedPoster) ContentScale.Fit else ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
         }
