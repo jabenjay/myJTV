@@ -658,12 +658,12 @@ fun TvBoxScreen(
         }
         val okClientBuilder = okhttp3.OkHttpClient.Builder()
             .dns(safeDns)
-            .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
+            .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
-            .connectionPool(okhttp3.ConnectionPool(16, 60, java.util.concurrent.TimeUnit.SECONDS))
+            .connectionPool(okhttp3.ConnectionPool(24, 120, java.util.concurrent.TimeUnit.SECONDS))
             .hostnameVerifier { _, _ -> true }
         if (sslFactory != null) {
             val tm = object : javax.net.ssl.X509TrustManager {
@@ -851,12 +851,23 @@ fun TvBoxScreen(
         val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
+        val fastRetryPolicy = object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(4) {
+            override fun getRetryDelayMsFor(loadErrorInfo: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                return when (loadErrorInfo.errorCount) {
+                    1 -> 600L
+                    2 -> 1_200L
+                    3 -> 2_200L
+                    else -> 3_000L
+                }
+            }
+        }
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+            .setLoadErrorHandlingPolicy(fastRetryPolicy)
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setAllocator(androidx.media3.exoplayer.upstream.DefaultAllocator(true, androidx.media3.common.C.DEFAULT_BUFFER_SEGMENT_SIZE))
-            .setBufferDurationsMs(30_000, 60_000, 1_500, 5_000)
-            .setTargetBufferBytes(48 * 1024 * 1024)
-            .setBackBuffer(10_000, true)
+            .setBufferDurationsMs(60_000, 120_000, 2_000, 8_000)
+            .setTargetBufferBytes(80 * 1024 * 1024)
+            .setBackBuffer(20_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val audioAttrs = androidx.media3.common.AudioAttributes.Builder()
