@@ -1,5 +1,7 @@
 package com.jaben.jtv.ui.screens
 
+import com.jaben.jtv.data.OpenListPosterScraper
+
 import com.jaben.jtv.data.LanPushEvent
 import com.jaben.jtv.data.AppUpdateChecker
 import com.jaben.jtv.data.LanPushServer
