@@ -1203,6 +1203,7 @@ fun TvBoxScreen(
     var sniffingWebUrl by remember { mutableStateOf<String?>(null) }
     var isProbingStream by remember { mutableStateOf(false) }
     var initialSeekMs by remember { mutableLongStateOf(0L) }
+    var justClearedEpKey by remember { mutableStateOf("") }
     var isFullscreen by remember { mutableStateOf(false) }
     var isSearchPage by remember { mutableStateOf(false) }
     var playerPrefs by remember { mutableStateOf(TvBoxPlayerPreferences.load(context)) }
@@ -1787,7 +1788,10 @@ fun TvBoxScreen(
             val prevEpObj = lines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
             val prevPos = runCatching { activeExoPlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
             val prevDur = runCatching { activeExoPlayer.duration.coerceAtLeast(0L) }.getOrDefault(0L)
-            if (prevEpObj != null && prevPos > 3000L) {
+            val prevEpKey = "${detail.item.siteKey}|${detail.item.vodId}|$currentLineIndex|$currentEpisodeIndex"
+            val skipSaveBecauseCleared = justClearedEpKey == prevEpKey
+            if (skipSaveBecauseCleared) justClearedEpKey = ""
+            if (!skipSaveBecauseCleared && prevEpObj != null && prevPos > 3000L) {
                 repo.saveEpisodeProgress(detail.item.vodName, prevEpObj.name, currentEpisodeIndex, prevPos, prevDur)
             }
             // 换集前立即停止旧媒体，彻底阻止旧集剩余帧在切集间隙触发进度写入或片尾连播
@@ -3512,10 +3516,12 @@ fun TvBoxScreen(
                             val isNearEnd = durMs > 60_000L && pos >= durMs - 20_000L
                             if (pos <= 0L || isNearEnd) {
                                 initialSeekMs = 0L
+                                justClearedEpKey = activeEpKey
                                 if (ep != null) {
                                     repo.clearEpisodeProgress(d.item.vodName, ep.name, currentEpisodeIndex)
                                 }
                             } else {
+                                if (justClearedEpKey == activeEpKey) justClearedEpKey = ""
                                 initialSeekMs = pos
                                 if (ep != null && pos > 3000L) {
                                     repo.saveEpisodeProgress(d.item.vodName, ep.name, currentEpisodeIndex, pos, durMs)
@@ -6042,11 +6048,28 @@ private fun TvBoxPlayerSection(
     var isBuffering by remember { mutableStateOf(true) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
-    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var playbackSpeed by remember { mutableFloatStateOf(playerPrefs.playbackSpeed.coerceIn(0.5f, 3.0f)) }
     var playerError by remember { mutableStateOf<String?>(null) }
 
     // 0=默认, 1=填充, 2=16:9, 3=4:3, 4=宽幅(21:9)
-    var aspectModeIndex by remember { mutableIntStateOf(0) }
+    var aspectModeIndex by remember { mutableIntStateOf(playerPrefs.aspectModeIndex.coerceIn(0, 4)) }
+    LaunchedEffect(playerPrefs.aspectModeIndex) {
+        val saved = playerPrefs.aspectModeIndex.coerceIn(0, 4)
+        if (aspectModeIndex != saved) aspectModeIndex = saved
+    }
+    LaunchedEffect(playerPrefs.playbackSpeed) {
+        val saved = playerPrefs.playbackSpeed.coerceIn(0.5f, 3.0f)
+        if (playbackSpeed != saved) {
+            playbackSpeed = saved
+            runCatching { exoPlayer.setPlaybackSpeed(saved) }
+        }
+    }
+    LaunchedEffect(exoPlayer, streamUrl) {
+        val saved = playerPrefs.playbackSpeed.coerceIn(0.5f, 3.0f)
+        if (saved != 1.0f) {
+            runCatching { exoPlayer.setPlaybackSpeed(saved) }
+        }
+    }
     val aspectModeLabels = remember { listOf("默认", "填充", "16:9", "4:3", "宽幅") }
     val activeAspectLabel = aspectModeLabels.getOrElse(aspectModeIndex) { "默认" }
     var showControls by remember { mutableStateOf(true) }
@@ -6487,9 +6510,10 @@ private fun TvBoxPlayerSection(
                     playerError = "本地视频打开失败"
                 }
             }
+            val boundNativeEpKey = episodeKey
             onDispose {
                 val cur = if (nativePrepared) runCatching { mp.currentPosition.toLong() }.getOrDefault(currentPosMs) else currentPosMs
-                if (cur > 0L) latestOnPosUpdateImmediate(episodeKey, cur, durationMs)
+                if (cur > 0L && boundNativeEpKey == latestEpisodeKey) latestOnPosUpdateImmediate(boundNativeEpKey, cur, durationMs)
                 nativePrepared = false
                 nativeMediaPlayer = null
                 runCatching { mp.stop() }
@@ -6516,10 +6540,11 @@ private fun TvBoxPlayerSection(
                 durationMs = 0L
                 barSliderRatio = 0f
                 currentPosMs = initialSeekMs.coerceAtLeast(0L)
-                playbackSpeed = 1.0f
+                val savedSpeed = playerPrefs.playbackSpeed.coerceIn(0.5f, 3.0f)
+                playbackSpeed = savedSpeed
                 longPressSeekMode = 0
                 runCatching {
-                    exoPlayer.setPlaybackSpeed(1.0f)
+                    exoPlayer.setPlaybackSpeed(savedSpeed)
                     exoPlayer.volume = 1.0f
                     val mediaItemBuilder = MediaItem.Builder().setUri(android.net.Uri.parse(streamUrl))
                     if (targetMime != null) {
@@ -7329,10 +7354,13 @@ private fun TvBoxPlayerSection(
                     val next = speeds[(idx + 1) % speeds.size]
                     playbackSpeed = next
                     doSetSpeed(next)
+                    onUpdatePlayerPrefs(playerPrefs.copy(playbackSpeed = next))
                 },
                 onCycleAspect = {
                     controlTick++
-                    aspectModeIndex = (aspectModeIndex + 1) % aspectModeLabels.size
+                    val next = (aspectModeIndex + 1) % aspectModeLabels.size
+                    aspectModeIndex = next
+                    onUpdatePlayerPrefs(playerPrefs.copy(aspectModeIndex = next))
                 },
                 onToggleShowClock = {
                     controlTick++
@@ -7597,7 +7625,9 @@ private fun TvBoxPlayerSection(
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable {
                                         controlTick++
-                                        aspectModeIndex = (aspectModeIndex + 1) % aspectModeLabels.size
+                                        val next = (aspectModeIndex + 1) % aspectModeLabels.size
+                                        aspectModeIndex = next
+                                        onUpdatePlayerPrefs(playerPrefs.copy(aspectModeIndex = next))
                                     }
                                     .padding(horizontal = 6.dp)
                             ) {
@@ -7610,10 +7640,11 @@ private fun TvBoxPlayerSection(
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable {
                                         controlTick++
-                                        val nextIdx = (speeds.indexOf(playbackSpeed) + 1) % speeds.size
-                                        val next = speeds[nextIdx]
+                                        val idx = speeds.indexOfFirst { kotlin.math.abs(it - playbackSpeed) < 0.05f }.let { if (it < 0) 2 else it }
+                                        val next = speeds[(idx + 1) % speeds.size]
                                         playbackSpeed = next
                                         exoPlayer.setPlaybackSpeed(next)
+                                        onUpdatePlayerPrefs(playerPrefs.copy(playbackSpeed = next))
                                     }
                                     .padding(horizontal = 6.dp)
                             ) {

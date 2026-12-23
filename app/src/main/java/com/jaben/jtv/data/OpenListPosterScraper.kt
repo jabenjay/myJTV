@@ -55,6 +55,84 @@ object OpenListPosterScraper {
     private val yearRegex = Regex("""\b(19\d{2}|20\d{2})\b""")
     private val multiSpaceRegex = Regex("""\s+""")
 
+    private val cnNumMap = mapOf(
+        "一" to 1, "二" to 2, "两" to 2, "三" to 3, "四" to 4, "五" to 5,
+        "六" to 6, "七" to 7, "八" to 8, "九" to 9, "十" to 10,
+        "十一" to 11, "十二" to 12, "十三" to 13, "十四" to 14, "十五" to 15,
+        "十六" to 16, "十七" to 17, "十八" to 18, "十九" to 19, "二十" to 20
+    )
+
+    private fun intToChineseNum(n: Int): String? = when (n) {
+        1 -> "一"; 2 -> "二"; 3 -> "三"; 4 -> "四"; 5 -> "五"
+        6 -> "六"; 7 -> "七"; 8 -> "八"; 9 -> "九"; 10 -> "十"
+        11 -> "十一"; 12 -> "十二"; 13 -> "十三"; 14 -> "十四"; 15 -> "十五"
+        16 -> "十六"; 17 -> "十七"; 18 -> "十八"; 19 -> "十九"; 20 -> "二十"
+        else -> null
+    }
+
+    /**
+     * 通用提取季数/部数编号（在剥离 S01 / Season / 第X部 / 第X季 之前执行）：
+     * - S01 / S1 / S02E05 -> 1 / 2
+     * - Season 1 / Season.02 / Season_3 -> 1 / 2 / 3
+     * - 第1部 / 第一部 / 第2季 / 第二季 / 第03辑 / 第4弹 -> 1 / 2 / 3 / 4
+     * - 末尾阿拉伯数字（如 铁齿铜牙纪晓岚2 / 庆余年 2，排除年份与清晰度）-> 2
+     * - 末尾罗马数字（如 II / III / IV / Ⅱ / Ⅲ / Ⅳ）-> 2 / 3 / 4
+     */
+    private fun extractSequelNumber(rawTitle: String): Int? {
+        val t = stripMediaExt(rawTitle).replace(bracketRegex, " ").trim()
+        // 1. S01 / S1 / S02E05
+        Regex("""(?:^|[\s._\-])s(\d{1,2})(?:e\d{1,3})?(?:$|[\s._\-])""", RegexOption.IGNORE_CASE)
+            .find(t)?.let { m ->
+                val num = m.groupValues[1].toIntOrNull()
+                if (num != null && num in 1..30) return num
+            }
+        // 2. Season 1 / Season.02 / Season_3
+        Regex("""(?:^|[\s._\-])season[\s._\-]*(\d{1,2})(?:$|[\s._\-])""", RegexOption.IGNORE_CASE)
+            .find(t)?.let { m ->
+                val num = m.groupValues[1].toIntOrNull()
+                if (num != null && num in 1..30) return num
+            }
+        // 3. 文字：第1部 / 第一部 / 第2季 / 第二季 / 第3辑 / 第4弹（不限于句尾，兼容后面带清晰度/年份）
+        Regex("""第\s*(二十|十[一二三四五六七八九]|[一二两三四五六七八九十]|\d{1,2})\s*[部季辑弹]""")
+            .find(t)?.let { m ->
+                val tok = m.groupValues[1]
+                tok.toIntOrNull()?.let { if (it in 1..30) return it }
+                cnNumMap[tok]?.let { return it }
+            }
+        // 4. 末尾罗马数字
+        Regex("""(?:^|[\s·:\-])(vi|iv|iii|ii|v|ⅵ|ⅳ|ⅲ|ⅱ|ⅴ)$""", RegexOption.IGNORE_CASE)
+            .find(t)?.let { m ->
+                return when (m.groupValues[1].lowercase()) {
+                    "ii", "ⅱ" -> 2
+                    "iii", "ⅲ" -> 3
+                    "iv", "ⅳ" -> 4
+                    "v", "ⅴ" -> 5
+                    "vi", "ⅵ" -> 6
+                    else -> null
+                }
+            }
+        // 5. 末尾独立/紧贴数字（排除 19xx/20xx 年份和 480/720/1080/2160）
+        val afterStripTags = t.replace('.', ' ').replace('_', ' ').replace('-', ' ')
+            .replace(stripTagsRegex, " ")
+            .replace(yearRegex, " ")
+            .trim()
+        Regex("""([^\d])(\d{1,2})$""").find(afterStripTags)?.let { m ->
+            val num = m.groupValues[2].toIntOrNull()
+            if (num != null && num in 1..30) return num
+        }
+        return null
+    }
+
+    private fun romanVariants(n: Int): List<String> = when (n) {
+        1 -> listOf("i", "ⅰ")
+        2 -> listOf("ii", "ⅱ")
+        3 -> listOf("iii", "ⅲ")
+        4 -> listOf("iv", "ⅳ")
+        5 -> listOf("v", "ⅴ")
+        6 -> listOf("vi", "ⅵ")
+        else -> emptyList()
+    }
+
     fun isDoubanPosterUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
         return url.contains("douban", ignoreCase = true)
@@ -67,14 +145,37 @@ object OpenListPosterScraper {
         val candidates = LinkedHashSet<String>()
 
         fun addCleaned(raw: String) {
+            val rawSeqNum = extractSequelNumber(raw)
             val cleaned = cleanMediaTitle(raw)
             if (cleaned.length < 2) return
-            // 纯数字或纯无意义符号直接跳过
             if (cleaned.all { it.isDigit() || !it.isLetterOrDigit() }) return
             if (cleaned.lowercase() in genericDirNames) return
             if (seasonOnlyRegex.matches(cleaned)) return
 
-            // 如果同时含中文和英文（如 "绝望的主妇 Desperate Housewives"），优先提取中文部分
+            if (rawSeqNum != null && rawSeqNum in 1..30) {
+                val baseNoNum = cleaned
+                    .replace(Regex("""(?:\s*第\s*(?:二十|十[一二三四五六七八九]|[一二两三四五六七八九十]|\d{1,2})\s*[部季辑弹]|\s*(?:vi|iv|iii|ii|v|ⅵ|ⅳ|ⅲ|ⅱ|ⅴ)|\s*[0-9]{1,2})$""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                    .ifBlank { cleaned }
+                val cnNum = intToChineseNum(rawSeqNum)
+                val isChinese = baseNoNum.any { it in '\u4e00'..'\u9fff' }
+                // 所有含季数/部数的条目统一保留编号并生成精确候选，绝不退回无编号词污染缓存
+                if (cnNum != null && isChinese) {
+                    candidates.add("$baseNoNum 第${cnNum}季")
+                    candidates.add("$baseNoNum 第${cnNum}部")
+                    candidates.add("$baseNoNum$rawSeqNum")
+                } else if (isChinese) {
+                    candidates.add("$baseNoNum 第${rawSeqNum}季")
+                    candidates.add("$baseNoNum 第${rawSeqNum}部")
+                    candidates.add("$baseNoNum$rawSeqNum")
+                } else {
+                    candidates.add("$baseNoNum Season $rawSeqNum")
+                    candidates.add("$baseNoNum $rawSeqNum")
+                }
+                return
+            }
+
+            // 无续集编号且同时含中英文时（如 "绝望的主妇 Desperate Housewives"），优先提取中文部分
             val cjkPart = cleaned.replace(Regex("""[A-Za-z0-9'’:,.\-]+"""), " ")
                 .replace(multiSpaceRegex, " ")
                 .trim()
@@ -154,7 +255,7 @@ object OpenListPosterScraper {
         for (q in candidates) {
             val key = q.lowercase()
             memoryCache[key]?.let { if (it.isNotBlank()) return it }
-            val saved = prefs.getString("p_$key", null)
+            val saved = prefs.getString("p3_$key", null)
             if (!saved.isNullOrBlank()) {
                 memoryCache[key] = saved
                 return saved
@@ -179,7 +280,7 @@ object OpenListPosterScraper {
             val key = q.lowercase()
             val mem = memoryCache[key]
             if (!mem.isNullOrBlank()) return@withContext mem
-            val saved = prefs.getString("p_$key", null)
+            val saved = prefs.getString("p3_$key", null)
             if (!saved.isNullOrBlank()) {
                 memoryCache[key] = saved
                 return@withContext saved
@@ -193,7 +294,7 @@ object OpenListPosterScraper {
                 val mem = memoryCache[key]
                 if (!mem.isNullOrBlank()) return@withPermit mem
 
-                val missAt = prefs.getLong("m_$key", 0L)
+                val missAt = prefs.getLong("m3_$key", 0L)
                 if (missAt > 0L && (now - missAt) < MISS_TTL_MS) {
                     continue
                 }
@@ -201,16 +302,16 @@ object OpenListPosterScraper {
                 val url = queryDoubanSuggestPoster(q)
                 if (!url.isNullOrBlank()) {
                     memoryCache[key] = url
-                    saveCacheEntry(prefs, "p_$key", url, "m_$key")
+                    saveCacheEntry(prefs, "p3_$key", url, "m3_$key")
                     // 也顺便写入首选候选键，后续同一文件名直接命中
                     val primaryKey = candidates.first().lowercase()
                     if (primaryKey != key) {
                         memoryCache[primaryKey] = url
-                        saveCacheEntry(prefs, "p_$primaryKey", url, "m_$primaryKey")
+                        saveCacheEntry(prefs, "p3_$primaryKey", url, "m3_$primaryKey")
                     }
                     return@withPermit url
                 } else {
-                    prefs.edit().putLong("m_$key", now).apply()
+                    prefs.edit().putLong("m3_$key", now).apply()
                 }
             }
             null
@@ -226,8 +327,8 @@ object OpenListPosterScraper {
         val editor = prefs.edit().putString(posKey, url).remove(missKey)
         // 简单控制缓存总量
         if (prefs.all.size > MAX_CACHE_ENTRIES) {
-            val firstOld = prefs.all.keys.firstOrNull { it.startsWith("m_") }
-                ?: prefs.all.keys.firstOrNull { it.startsWith("p_") && it != posKey }
+            val firstOld = prefs.all.keys.firstOrNull { it.startsWith("m3_") }
+                ?: prefs.all.keys.firstOrNull { it.startsWith("p3_") && it != posKey }
             if (firstOld != null) editor.remove(firstOld)
         }
         editor.apply()
@@ -250,10 +351,15 @@ object OpenListPosterScraper {
                 val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                 if (body.isBlank() || !body.trimStart().startsWith("[")) return@runCatching null
                 val arr = JSONArray(body)
+                val targetSeq = extractSequelNumber(query)
+                val targetCn = targetSeq?.let { intToChineseNum(it) }
+                val targetRomans = targetSeq?.let { romanVariants(it) }.orEmpty()
+
+                var bestImg: String? = null
+                var bestScore = Int.MIN_VALUE
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
                     val type = obj.optString("type").lowercase()
-                    // 只接受影视条目（movie / tv），跳过人物/书籍/音乐
                     if (type.isNotBlank() && type != "movie" && type != "tv") continue
                     var img = obj.optString("img").trim()
                     if (img.isBlank()) continue
@@ -261,15 +367,39 @@ object OpenListPosterScraper {
                         img.contains("tv_default", ignoreCase = true) ||
                         img.contains("default_small", ignoreCase = true)
                     ) continue
-                    if (img.startsWith("//")) img = "https:$img"
-                    if (img.startsWith("http://", ignoreCase = true)) {
-                        img = "https://" + img.drop(7)
+                    val title = obj.optString("title").trim()
+                    val titleLow = title.lowercase()
+                    val candSeq = extractSequelNumber(title)
+                    var score = (arr.length() - i) * 2
+                    if (targetSeq != null) {
+                        val hasExactCn = targetCn != null && (
+                            title.contains("第${targetCn}部") ||
+                            title.contains("第${targetCn}季") ||
+                            title.endsWith(targetCn)
+                        )
+                        val hasExactDigit = title.contains("第${targetSeq}部") ||
+                            title.contains("第${targetSeq}季") ||
+                            candSeq == targetSeq
+                        val hasExactRoman = targetRomans.any { r ->
+                            Regex("(?i)(?:^|[\\s·:-])$r(?:$|[\\s·:-])").containsMatchIn(titleLow)
+                        }
+                        when {
+                            hasExactDigit || hasExactCn || hasExactRoman -> score += 100
+                            targetSeq == 1 && candSeq == null && !Regex("第[二三四五六七八九十2-9][部季]").containsMatchIn(title) -> score += 60
+                            candSeq != null && candSeq != targetSeq -> score -= 80
+                            targetSeq > 1 && candSeq == null -> score -= 40
+                        }
                     }
-                    // 优先尝试更高清一点的豆瓣封面规格
-                    img = img.replace("/s_ratio_poster/", "/m_ratio_poster/")
-                    return@runCatching img
+                    if (score > bestScore) {
+                        bestScore = score
+                        if (img.startsWith("//")) img = "https:$img"
+                        if (img.startsWith("http://", ignoreCase = true)) {
+                            img = "https://" + img.drop(7)
+                        }
+                        bestImg = img.replace("/s_ratio_poster/", "/m_ratio_poster/")
+                    }
                 }
-                null
+                bestImg
             } finally {
                 conn.disconnect()
             }

@@ -112,7 +112,13 @@ fun OpenListPane(
     LaunchedEffect(pageMode, activeAccount.id, currentPath) {
         onNavStateChange(pageMode, activeAccount.id, currentPath)
     }
-    var items by remember { mutableStateOf<List<OpenListItem>>(emptyList()) }
+    var items by remember {
+        mutableStateOf<List<OpenListItem>>(
+            if (initialPageMode == "browser") {
+                OpenListDirCache.get(activeAccount.id, initialPath).orEmpty()
+            } else emptyList()
+        )
+    }
     var viewMode by remember { mutableStateOf(OpenListClient.loadViewMode(context)) } // "list" | "grid"
 
     var viewingImageIndex by remember { mutableStateOf<Int?>(null) }
@@ -144,8 +150,11 @@ fun OpenListPane(
             } else {
                 runCatching { gridState.scrollToItem(targetIdx) }
             }
-            kotlinx.coroutines.delay(90)
-            runCatching { itemFocusRequesters[targetPath]?.requestFocus() }
+            withFrameNanos { }
+            if (runCatching { itemFocusRequesters[targetPath]?.requestFocus() }.isFailure) {
+                kotlinx.coroutines.delay(24)
+                runCatching { itemFocusRequesters[targetPath]?.requestFocus() }
+            }
             pendingFocusFirst = false
         }
     }
@@ -175,18 +184,34 @@ fun OpenListPane(
     }
 
     fun loadDirectory(creds: OpenListCredentials, path: String, refresh: Boolean = false) {
+        val normPath = path.ifBlank { "/" }
+        val cached = if (!refresh) OpenListDirCache.get(creds.id, normPath) else null
+        if (cached != null) {
+            // 命中内存缓存：同步切换目录且不置 isLoading=true，避免卸载列表把焦点弹回左上角 JTV
+            activeAccount = creds
+            onCredentialsChange(creds)
+            currentPath = normPath
+            items = cached
+            errorMsg = null
+            isLoading = false
+            pageMode = "browser"
+            pendingFocusFirst = true
+            return
+        }
         pendingFocusFirst = true
         scope.launch {
-            isLoading = true
+            // 已有列表时保持显示，仅在首次空列表加载时显示全屏加载圈，防止卸载列表丢焦点
+            if (items.isEmpty()) isLoading = true
             errorMsg = null
-            val res = OpenListClient.listDir(context, creds, path, refresh)
+            val res = OpenListClient.listDir(context, creds, normPath, refresh)
             isLoading = false
             res.onSuccess { list ->
+                OpenListDirCache.put(creds.id, normPath, list)
                 refreshAccounts()
                 val latest = accounts.firstOrNull { it.id == creds.id } ?: creds
                 activeAccount = latest
                 onCredentialsChange(latest)
-                currentPath = path.ifBlank { "/" }
+                currentPath = normPath
                 items = list
                 pageMode = "browser"
                 pendingFocusFirst = true
@@ -1011,6 +1036,17 @@ private val openListThumbSemaphore = Semaphore(1)
 object OpenListThumbThrottle {
     @Volatile
     var isVideoPlaybackActive: Boolean = false
+}
+
+// 内存目录缓存（跨播放器返回保留）：返回上一级或从播放器退回时零延迟恢复列表，防止卸载列表导致焦点先跳到左上角 JTV
+private object OpenListDirCache {
+    private val map = java.util.concurrent.ConcurrentHashMap<String, List<OpenListItem>>()
+    fun key(accountId: String, path: String): String = "$accountId|${path.ifBlank { "/" }}"
+    fun get(accountId: String, path: String): List<OpenListItem>? = map[key(accountId, path)]
+    fun put(accountId: String, path: String, list: List<OpenListItem>) {
+        if (map.size > 120) map.clear()
+        map[key(accountId, path)] = list
+    }
 }
 
 private fun openListThumbCacheDir(context: android.content.Context): File {

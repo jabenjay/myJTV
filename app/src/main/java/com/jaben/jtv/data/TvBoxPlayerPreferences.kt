@@ -8,6 +8,7 @@ data class TvPlayerPrefsState(
     val skipOutroSec: Int = 0,
     val autoPlayNext: Boolean = true,
     val aspectModeIndex: Int = 0,
+    val playbackSpeed: Float = 1.0f,
     val preferSoftwareDecoder: Boolean = false,
     val showClockOverlay: Boolean = false,
     val showMiniProgressOverlay: Boolean = false
@@ -17,6 +18,7 @@ object TvBoxPlayerPreferences {
     private const val PREFS_NAME = "jtv_player_prefs"
     private const val KEY_AUTO_NEXT = "auto_play_next"
     private const val KEY_ASPECT_MODE = "aspect_mode_index"
+    private const val KEY_PLAYBACK_SPEED = "playback_speed"
     private const val KEY_PREFER_SW = "prefer_sw_decoder"
     private const val KEY_SHOW_CLOCK = "show_clock_overlay"
     private const val KEY_SHOW_MINI_PROGRESS = "show_mini_progress_overlay"
@@ -41,6 +43,7 @@ object TvBoxPlayerPreferences {
             skipOutroSec = outro,
             autoPlayNext = p.getBoolean(KEY_AUTO_NEXT, true),
             aspectModeIndex = p.getInt(KEY_ASPECT_MODE, 0).coerceIn(0, 4),
+            playbackSpeed = p.getFloat(KEY_PLAYBACK_SPEED, 1.0f).coerceIn(0.5f, 3.0f),
             preferSoftwareDecoder = p.getBoolean(KEY_PREFER_SW, false),
             showClockOverlay = p.getBoolean(KEY_SHOW_CLOCK, false),
             showMiniProgressOverlay = p.getBoolean(KEY_SHOW_MINI_PROGRESS, false)
@@ -54,6 +57,7 @@ object TvBoxPlayerPreferences {
             .edit()
             .putBoolean(KEY_AUTO_NEXT, state.autoPlayNext)
             .putInt(KEY_ASPECT_MODE, state.aspectModeIndex.coerceIn(0, 4))
+            .putFloat(KEY_PLAYBACK_SPEED, state.playbackSpeed.coerceIn(0.5f, 3.0f))
             .putBoolean(KEY_PREFER_SW, state.preferSoftwareDecoder)
             .putBoolean(KEY_SHOW_CLOCK, state.showClockOverlay)
             .putBoolean(KEY_SHOW_MINI_PROGRESS, state.showMiniProgressOverlay)

@@ -3176,15 +3176,26 @@ class TvBoxRepository(context: Context) {
     }
 
     fun normalizeEpisodeKeyForProgress(episodeName: String): String {
-        val clean = episodeName.trim().lowercase(Locale.ROOT)
+        val cleanRaw = episodeName.trim().lowercase(Locale.ROOT)
+        if (cleanRaw.isBlank()) return ""
+        // 去掉常见视频文件后缀，避免后缀或版本号干扰集号提取
+        val clean = cleanRaw.replace(Regex("""\.(?:mp4|mkv|avi|ts|m2ts|mov|flv|wmv|webm|rmvb|iso|mpg|mpeg|m4v)$"""), "").trim()
         if (clean.isBlank()) return ""
+        // 先直接从原始名匹配明确集号（支持 S01E14 / S01E14v2 / S01E14.1080p / EP14 / 第14集）
+        val sxeMatch = Regex("""(?i)(?:^|[^a-z0-9])s\d{1,2}[\s._-]*e(\d{1,4})(?:v\d+)?(?=$|[^0-9])""").find(clean)
+        if (sxeMatch != null) {
+            val epNum = sxeMatch.groupValues[1].toIntOrNull()
+            if (epNum != null) return "ep_$epNum"
+        }
         val withoutTech = clean
-            .replace(Regex("""(?i)(?:2160p|1080p|720p|480p|4k|8k|h265|h264|x265|x264|hevc|avc|hdr10|dolby|60fps|120fps)"""), " ")
-            .replace(Regex("""(?i)(?:第\s*\d{1,2}\s*季|s\d{1,2}(?=\s*e|\b)|\b(?:19|20)\d{2}\b)"""), " ")
-        val explicit = Regex("""(?:第\s*(\d{1,4})\s*[集期话]|(?:^|[^a-z])(?:ep|e)\s*(\d{1,4})(?:$|[^a-z0-9]))""").find(withoutTech)
-        val num = explicit?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }?.toIntOrNull()
-            ?: Regex("""\d{1,4}""").findAll(withoutTech).lastOrNull()?.value?.toIntOrNull()
-        return if (num != null) "ep_$num" else clean
+            .replace(Regex("""(?i)(?:2160p|1080p|720p|480p|360p|4k|8k|h\.?265|h\.?264|x265|x264|hevc|avc|av1|vp9|hdr10\+?|hdr|dolby|dovi|dv|60fps|120fps|30fps|24fps|10bit|8bit|aac|ddp|dd\+|dd|ac3|eac3|flac|dts|atmos|truehd|opus|mp3|pcm|web-?dl|webrip|bluray|bdrip|remux|hdrip|dvdrip|hdtv|chs|cht|eng|sub|mp4|mkv)"""), " ")
+            .replace(Regex("""(?i)\b[257]\.[01]\b"""), " ")
+            .replace(Regex("""(?i)(?:第\s*\d{1,2}\s*季|season\s*\d{1,2}|\bs\d{1,2}(?=\s*e|\b)|\b(?:19|20)\d{2}\b)"""), " ")
+        val explicit = Regex("""(?:第\s*(\d{1,4})\s*[集期话]|(?:^|[^a-z])(?:ep|e)[\s._-]*(\d{1,4})(?:v\d+)?(?=$|[^0-9]))""").find(withoutTech)
+        val explicitNum = explicit?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }?.toIntOrNull()
+        if (explicitNum != null) return "ep_$explicitNum"
+        val nums = Regex("""\d{1,4}""").findAll(withoutTech).mapNotNull { it.value.toIntOrNull() }.toList()
+        return if (nums.size == 1) "ep_${nums[0]}" else clean
     }
 
     fun clearEpisodeProgress(vodName: String, episodeName: String, episodeIndex: Int) {
