@@ -3558,7 +3558,7 @@ fun TvBoxScreen(
                                 )
                                 IconButton(
                                     onClick = { showFullscreenEpisodePicker = false },
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White, modifier = Modifier.size(18.dp))
                                 }
@@ -4112,7 +4112,6 @@ fun TvBoxScreen(
                                             runCatching { currentEpFocusReq.requestFocus() }.isSuccess
                                         } else false
                                     }
-                                    .focusable()
                                     .clickable { isFullscreen = true }
                             ) {
                                     sharedDetailPlayer(false)
@@ -5197,7 +5196,7 @@ fun TvBoxScreen(
                             } else {
                                 IconButton(
                                     onClick = { refreshFullscreenSourcePicker(pickerDetail) },
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(Icons.Rounded.Refresh, contentDescription = "刷新测速", tint = Color.White, modifier = Modifier.size(17.dp))
                                 }
@@ -5205,7 +5204,7 @@ fun TvBoxScreen(
                             IconButton(
                                 onClick = { showFullscreenSourcePicker = false },
                                 modifier = Modifier
-                                    .size(28.dp)
+                                    .size(36.dp)
                                     .focusRequester(closeBtnFocusReq)
                             ) {
                                 Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White, modifier = Modifier.size(18.dp))
@@ -9898,10 +9897,10 @@ private fun TvDanmakuSliderRow(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(stepBtnBg)
-                        .border(1.dp, stepBtnBorder, RoundedCornerShape(6.dp))
+                        .border(1.dp, stepBtnBorder, RoundedCornerShape(8.dp))
                         .clickable {
                             onValueChange((value - step).coerceIn(valueRange.start, valueRange.endInclusive))
                         }
@@ -9922,10 +9921,10 @@ private fun TvDanmakuSliderRow(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(stepBtnBg)
-                        .border(1.dp, stepBtnBorder, RoundedCornerShape(6.dp))
+                        .border(1.dp, stepBtnBorder, RoundedCornerShape(8.dp))
                         .clickable {
                             onValueChange((value + step).coerceIn(valueRange.start, valueRange.endInclusive))
                         }
@@ -10693,7 +10692,7 @@ private fun TvBoxDownloadedTab(
                                 ) {
                                     IconButton(
                                         onClick = { onSwitchDownloadSource(item) },
-                                        modifier = Modifier.size(26.dp)
+                                        modifier = Modifier.size(36.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.SwapHoriz,
@@ -10705,7 +10704,7 @@ private fun TvBoxDownloadedTab(
                                     if (item.status == DownloadStatus.DOWNLOADING) {
                                         IconButton(
                                             onClick = { onPauseDownload(item) },
-                                            modifier = Modifier.size(26.dp)
+                                            modifier = Modifier.size(36.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Pause,
@@ -10716,7 +10715,7 @@ private fun TvBoxDownloadedTab(
                                     } else {
                                         IconButton(
                                             onClick = { onResumeDownload(item) },
-                                            modifier = Modifier.size(26.dp)
+                                            modifier = Modifier.size(36.dp)
                                         ) {
                                             Icon(
                                                 imageVector = if (item.status == DownloadStatus.FAILED) Icons.Rounded.Refresh else Icons.Rounded.PlayArrow,
@@ -10730,7 +10729,7 @@ private fun TvBoxDownloadedTab(
                                             deleteLocalFile = true
                                             pendingDeleteItem = item
                                         },
-                                        modifier = Modifier.size(26.dp)
+                                        modifier = Modifier.size(36.dp)
                                     ) {
                                         Icon(Icons.Rounded.Delete, contentDescription = "删除", modifier = Modifier.size(17.dp))
                                     }

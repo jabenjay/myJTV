@@ -1,5 +1,7 @@
 package com.jaben.jtv.ui.screens
 
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.foundation.layout.PaddingValues
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -740,7 +742,6 @@ private fun OpenListViewModeToggle(
                         true
                     } else false
                 }
-                .focusable()
                 .clickable { onChange("list") },
             contentAlignment = Alignment.Center
         ) {
@@ -769,7 +770,6 @@ private fun OpenListViewModeToggle(
                         true
                     } else false
                 }
-                .focusable()
                 .clickable { onChange("grid") },
             contentAlignment = Alignment.Center
         ) {
@@ -1303,20 +1303,57 @@ private fun OpenListImagePreviewDialog(
                     modifier = Modifier.align(Alignment.Center)
                 )
             }
-            Text(
-                text = "${cur.name}  (${idx + 1}/${images.size})  ·  左右键切换 / 返回关闭",
-                color = Color.White.copy(alpha = 0.85f),
-                fontSize = 14.sp,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
+            TvActionButton(
+                text = "关闭",
+                icon = Icons.Rounded.Close,
+                fontSize = 13.sp,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                onDarkOverlay = true,
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 16.dp, end = 20.dp)
+            )
+            Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 18.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color.Black.copy(alpha = 0.65f))
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            )
+                    .padding(bottom = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (images.size > 1) {
+                    TvActionButton(
+                        text = "上一张",
+                        enabled = idx > 0,
+                        fontSize = 13.sp,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                        onDarkOverlay = true,
+                        onClick = { if (idx > 0) idx-- }
+                    )
+                }
+                Text(
+                    text = "${cur.name}  (${idx + 1}/${images.size})",
+                    color = Color.White.copy(alpha = 0.90f),
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                )
+                if (images.size > 1) {
+                    TvActionButton(
+                        text = "下一张",
+                        enabled = idx + 1 < images.size,
+                        fontSize = 13.sp,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                        onDarkOverlay = true,
+                        onClick = { if (idx + 1 < images.size) idx++ }
+                    )
+                }
+            }
         }
     }
 }

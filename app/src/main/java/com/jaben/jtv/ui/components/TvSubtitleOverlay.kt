@@ -3,9 +3,13 @@ package com.jaben.jtv.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -178,6 +182,7 @@ fun TvSubtitleSearchDialog(
 
                 // 搜索框 + 搜索按钮（紧凑等高 + 高对比度，兼容浅色/深色主题）
                 var inputFocused by remember { mutableStateOf(false) }
+                val searchInputFocus = remember { FocusRequester() }
                 val inputBg = if (TvIsDarkTheme) Color(0xFF0F172A) else Color.White
                 val inputBorder = when {
                     inputFocused -> TvFocusBorderColor
@@ -198,6 +203,10 @@ fun TvSubtitleSearchDialog(
                             .clip(RoundedCornerShape(10.dp))
                             .background(inputBg)
                             .border(if (inputFocused) 2.dp else 1.dp, inputBorder, RoundedCornerShape(10.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { runCatching { searchInputFocus.requestFocus() } }
                             .padding(horizontal = 12.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
@@ -213,6 +222,7 @@ fun TvSubtitleSearchDialog(
                             cursorBrush = SolidColor(TvFocusBorderColor),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .focusRequester(searchInputFocus)
                                 .onFocusChanged { inputFocused = it.isFocused },
                             decorationBox = { innerTextField ->
                                 if (query.isEmpty()) {
@@ -611,6 +621,7 @@ fun TvSubtitleSettingsDialog(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("可选：伪射手 API Token（assrt.net 免费注册获取，填后增加更多字幕源）", color = TvTextSecondary, fontSize = 12.5.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     var tokFocused by remember { mutableStateOf(false) }
+                    val tokenInputFocus = remember { FocusRequester() }
                     val tokBg = if (TvIsDarkTheme) Color(0xFF0F172A) else Color.White
                     val tokBorder = when {
                         tokFocused -> TvFocusBorderColor
@@ -626,6 +637,10 @@ fun TvSubtitleSettingsDialog(
                             .clip(RoundedCornerShape(10.dp))
                             .background(tokBg)
                             .border(if (tokFocused) 2.dp else 1.dp, tokBorder, RoundedCornerShape(10.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { runCatching { tokenInputFocus.requestFocus() } }
                             .padding(horizontal = 12.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
@@ -637,6 +652,7 @@ fun TvSubtitleSettingsDialog(
                             cursorBrush = SolidColor(TvFocusBorderColor),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .focusRequester(tokenInputFocus)
                                 .onFocusChanged { tokFocused = it.isFocused },
                             decorationBox = { inner ->
                                 if (tokenInput.isEmpty()) {

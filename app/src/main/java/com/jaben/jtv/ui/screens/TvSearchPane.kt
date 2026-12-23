@@ -386,7 +386,6 @@ fun TvSearchPane(
                             true
                         } else false
                     }
-                    .focusable()
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
