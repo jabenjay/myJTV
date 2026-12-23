@@ -1307,6 +1307,21 @@ fun TvBoxScreen(
         }
     }
     var watchHistory by remember { mutableStateOf(repo.getWatchHistory()) }
+    // 自动刮削缺少封面的历史记录（尤其是 OpenList 网盘影片）并持久化保存
+    val missingPicKeys = remember(watchHistory) {
+        watchHistory.filter { it.vodPic.isBlank() }.map { "${it.siteKey}|${it.vodId}|${it.vodName}" }.joinToString(",")
+    }
+    LaunchedEffect(missingPicKeys) {
+        if (missingPicKeys.isBlank()) return@LaunchedEffect
+        val targets = watchHistory.filter { it.vodPic.isBlank() }.take(20)
+        targets.forEach { h ->
+            val scraped = OpenListPosterScraper.scrapePoster(context, h.vodName, h.vodId)
+            if (!scraped.isNullOrBlank()) {
+                val updated = repo.updateWatchHistoryPic(h.siteKey, h.vodId, scraped)
+                watchHistory = updated
+            }
+        }
+    }
     var pendingDeleteHistoryItem by remember { mutableStateOf<TvBoxWatchHistory?>(null) }
     var pendingDeleteHistoryIndex by remember { mutableIntStateOf(-1) }
     var pendingPostDeleteHistoryFocusIdx by remember { mutableIntStateOf(-1) }
@@ -5726,14 +5741,34 @@ fun TvBoxScreen(
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    Text(h.vodName, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        "${h.siteName} · ${h.episodeName}",
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1
-                                    )
+                                Row(
+                                    modifier = Modifier.padding(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(42.dp)
+                                            .height(56.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color.Black.copy(alpha = 0.25f))
+                                    ) {
+                                        TvBoxPosterImage(
+                                            url = h.vodPic,
+                                            contentDescription = h.vodName,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(h.vodName, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            "${h.siteName} · ${h.episodeName}",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }

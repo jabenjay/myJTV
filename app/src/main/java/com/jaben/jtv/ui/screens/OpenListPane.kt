@@ -46,6 +46,7 @@ import coil.request.ImageRequest
 import com.jaben.jtv.data.OpenListClient
 import com.jaben.jtv.data.OpenListCredentials
 import com.jaben.jtv.data.OpenListItem
+import com.jaben.jtv.data.OpenListPosterScraper
 import com.jaben.jtv.ui.components.TvActionButton
 import com.jaben.jtv.ui.components.TvFocusBorderColor
 import com.jaben.jtv.ui.components.TvFocusCard
@@ -1023,16 +1024,35 @@ private fun OpenListThumb(
 ) {
     val context = LocalContext.current
     var resolvedModel by remember(item.path, item.thumb, credentials.serverUrl) {
-        mutableStateOf<Any?>(item.thumb.takeIf { it.isNotBlank() })
+        val initial = item.thumb.takeIf { it.isNotBlank() }
+            ?: if (item.isDir || item.isVideo) {
+                OpenListPosterScraper.getCachedPoster(context, item.name, item.path)
+            } else null
+        mutableStateOf<Any?>(initial)
     }
     var resolvedHeaders by remember(item.path) { mutableStateOf<Map<String, String>>(emptyMap()) }
 
-    LaunchedEffect(item.path, item.thumb, item.isVideo, item.isImage, credentials.serverUrl) {
-        if (!item.isVideo && !item.isImage) return@LaunchedEffect
+    LaunchedEffect(item.path, item.thumb, item.isDir, item.isVideo, item.isImage, credentials.serverUrl) {
+        if (!item.isDir && !item.isVideo && !item.isImage) return@LaunchedEffect
         if (item.thumb.isNotBlank()) {
             resolvedModel = item.thumb
             return@LaunchedEffect
         }
+        // 1. 文件夹与视频优先根据片名/父文件夹刮削豆瓣封面（带缓存与限流）
+        if (item.isDir || item.isVideo) {
+            val cached = OpenListPosterScraper.getCachedPoster(context, item.name, item.path)
+            if (!cached.isNullOrBlank()) {
+                resolvedModel = cached
+                return@LaunchedEffect
+            }
+            val scraped = OpenListPosterScraper.scrapePoster(context, item.name, item.path)
+            if (!scraped.isNullOrBlank()) {
+                resolvedModel = scraped
+                return@LaunchedEffect
+            }
+            if (item.isDir) return@LaunchedEffect
+        }
+        // 2. 无刮削封面时，回退到本地视频帧缩略图 / OpenList 原图
         val cacheFile = if (item.isVideo) {
             openListThumbCacheFile(context, credentials.serverUrl, item)
         } else null
@@ -1081,20 +1101,25 @@ private fun OpenListThumb(
             modifier = Modifier.size(iconSize.dp)
         )
         val model = resolvedModel
-        if ((item.isVideo || item.isImage) && model != null) {
+        if ((item.isDir || item.isVideo || item.isImage) && model != null) {
             val reqBuilder = ImageRequest.Builder(context)
                 .data(model)
                 .crossfade(true)
             if (model is String) {
-                reqBuilder.addHeader("User-Agent", "JTV-OpenList/1.0")
-                if (credentials.token.isNotBlank() &&
-                    credentials.serverUrl.isNotBlank() &&
-                    model.startsWith(credentials.serverUrl, ignoreCase = true)
-                ) {
-                    reqBuilder.addHeader("Authorization", credentials.token)
-                }
-                resolvedHeaders.forEach { (k, v) ->
-                    if (v.isNotBlank()) reqBuilder.addHeader(k, v)
+                if (OpenListPosterScraper.isDoubanPosterUrl(model)) {
+                    reqBuilder.addHeader("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                    reqBuilder.addHeader("Referer", "https://movie.douban.com/")
+                } else {
+                    reqBuilder.addHeader("User-Agent", "JTV-OpenList/1.0")
+                    if (credentials.token.isNotBlank() &&
+                        credentials.serverUrl.isNotBlank() &&
+                        model.startsWith(credentials.serverUrl, ignoreCase = true)
+                    ) {
+                        reqBuilder.addHeader("Authorization", credentials.token)
+                    }
+                    resolvedHeaders.forEach { (k, v) ->
+                        if (v.isNotBlank()) reqBuilder.addHeader(k, v)
+                    }
                 }
             }
             AsyncImage(
