@@ -359,7 +359,7 @@ fun OpenListPane(
                         Icon(
                             imageVector = Icons.Rounded.Cloud,
                             contentDescription = null,
-                            tint = TvAccent,
+                            tint = TvFocusBorderColor,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
