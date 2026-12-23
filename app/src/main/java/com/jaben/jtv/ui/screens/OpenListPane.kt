@@ -351,14 +351,26 @@ fun OpenListPane(
         ) {
             when (pageMode) {
                 "hub" -> {
-                    TvActionButton(
-                        text = "网盘资源",
-                        icon = Icons.Rounded.Cloud,
-                        selected = true,
-                        accent = true,
-                        fontSize = 15.5.sp,
-                        onClick = {}
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Cloud,
+                            contentDescription = null,
+                            tint = TvAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "网盘资源",
+                            color = TvTextPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                     Text(
                         text = "选择已添加的网盘，或点击右侧「+」新增",
                         color = TvTextSecondary,
@@ -1029,8 +1041,8 @@ private fun OpenListLoginForm(
 private const val OPENLIST_THUMB_MISS_PREFS = "openlist_thumb_miss_cache"
 private const val OPENLIST_THUMB_MISS_TTL_MS = 24L * 60L * 60L * 1000L
 
-// 严格限制后台视频帧提取并发为 1，防止在电视盒子上抢占 ExoPlayer 硬解器导致卡顿和闪退
-private val openListThumbSemaphore = Semaphore(1)
+// 浏览列表时适度并发 3 路抽帧提速；播放视频期间由 OpenListThumbThrottle 立即暂停，避免抢占解码器与带宽
+private val openListThumbSemaphore = Semaphore(3)
 
 // 播放器打开期间立即暂停后台抽帧，避免与 ExoPlayer 争夺硬件解码器与网络带宽
 object OpenListThumbThrottle {
@@ -1091,7 +1103,7 @@ private suspend fun extractVideoThumbToCache(
     openListThumbSemaphore.withPermit {
         if (outFile.exists() && outFile.length() > 128L) return@withPermit true
         if (OpenListThumbThrottle.isVideoPlaybackActive) return@withPermit false
-        val ok = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+        val ok = kotlinx.coroutines.withTimeoutOrNull(6_000L) {
             var mmr: MediaMetadataRetriever? = null
             try {
                 mmr = MediaMetadataRetriever()
@@ -1102,7 +1114,7 @@ private suspend fun extractVideoThumbToCache(
                 if (OpenListThumbThrottle.isVideoPlaybackActive) return@withTimeoutOrNull false
                 fun grabFrame(us: Long): Bitmap? {
                     return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
-                        mmr.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 180)
+                        mmr.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 288, 162)
                     } else {
                         mmr.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                     }
@@ -1111,8 +1123,8 @@ private suspend fun extractVideoThumbToCache(
                     val w = b.width
                     val h = b.height
                     if (w <= 0 || h <= 0) return 0.0
-                    val cols = 16
-                    val rows = 9
+                    val cols = 10
+                    val rows = 6
                     var sum = 0.0
                     var count = 0
                     for (cy in 0 until rows) {
@@ -1129,8 +1141,8 @@ private suspend fun extractVideoThumbToCache(
                     }
                     return if (count > 0) sum / count else 0.0
                 }
-                // 避开片头黑场/淡入：依次尝试 15s / 45s / 90s / 5s / 2s / 0s，优先取非纯黑且画面清晰的一帧
-                val sampleTimesUs = longArrayOf(15_000_000L, 45_000_000L, 90_000_000L, 5_000_000L, 2_000_000L, 0L)
+                // 极速抽帧策略：先直接抓 15s，亮度达标立即结束（仅 1 次 Range 请求）；黑场再补探 45s / 90s
+                val sampleTimesUs = longArrayOf(15_000_000L, 45_000_000L, 90_000_000L)
                 var bestBmp: Bitmap? = null
                 var bestScore = -1.0
                 for (tUs in sampleTimesUs) {
@@ -1147,10 +1159,10 @@ private suspend fun extractVideoThumbToCache(
                     } else {
                         cand.recycle()
                     }
-                    if (score >= 24.0) break
+                    if (score >= 20.0) break
                 }
-                val bmp = bestBmp ?: runCatching { mmr.frameAtTime }.getOrNull() ?: return@withTimeoutOrNull false
-                val maxW = 360
+                val bmp = bestBmp ?: runCatching { grabFrame(0L) }.getOrNull() ?: return@withTimeoutOrNull false
+                val maxW = 320
                 val scaled = if (bmp.width > maxW && bmp.width > 0) {
                     val h = (bmp.height * maxW / bmp.width).coerceAtLeast(1)
                     Bitmap.createScaledBitmap(bmp, maxW, h, true).also {
@@ -1161,7 +1173,7 @@ private suspend fun extractVideoThumbToCache(
                 }
                 val tmp = File(outFile.parentFile, "${outFile.name}.tmp")
                 FileOutputStream(tmp).use { fos ->
-                    scaled.compress(Bitmap.CompressFormat.JPEG, 78, fos)
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 74, fos)
                 }
                 scaled.recycle()
                 if (tmp.exists() && tmp.length() > 128L) {
@@ -1233,9 +1245,14 @@ private fun OpenListThumb(
         val cacheFile = if (item.isVideo) {
             openListThumbCacheFile(context, credentials.serverUrl, item)
         } else null
-        if (cacheFile != null && cacheFile.exists() && cacheFile.length() > 128L) {
-            resolvedModel = cacheFile
-            return@LaunchedEffect
+        if (cacheFile != null) {
+            if (cacheFile.exists() && cacheFile.length() > 128L) {
+                resolvedModel = cacheFile
+                return@LaunchedEffect
+            }
+            if (isThumbExtractionRecentlyFailed(context, cacheFile.nameWithoutExtension)) {
+                return@LaunchedEffect
+            }
         }
         OpenListClient.getFile(context, credentials, item.path).onSuccess { detail ->
             resolvedHeaders = detail.headers

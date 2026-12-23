@@ -6120,6 +6120,7 @@ private fun TvBoxPlayerSection(
     var nativeVideoHeight by remember { mutableIntStateOf(0) }
     var nativePendingSeekMs by remember { mutableLongStateOf(0L) }
     val latestOnPosUpdateImmediate by rememberUpdatedState(onPositionUpdate)
+    val latestEpisodeKey by rememberUpdatedState(episodeKey)
     val latestOnNativeActivated by rememberUpdatedState(onNativePlayerActivated)
     val speeds = remember { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
     fun doPlay() {
@@ -6569,7 +6570,6 @@ private fun TvBoxPlayerSection(
 
     var mediaStartedPlayingAtMs by remember(episodeKey, streamUrl) { mutableLongStateOf(0L) }
     val latestOnPositionUpdate by rememberUpdatedState(onPositionUpdate)
-    val latestEpisodeKey by rememberUpdatedState(episodeKey)
     val latestStreamUrl by rememberUpdatedState(streamUrl)
     DisposableEffect(lifecycleOwnerPlayer, episodeKey, streamUrl, isLocalMedia) {
         val boundEpisodeKey = episodeKey
