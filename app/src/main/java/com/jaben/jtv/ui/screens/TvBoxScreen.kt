@@ -1163,6 +1163,9 @@ fun TvBoxScreen(
     var searchSelectedSiteKey by remember(activeSearchKeyword) { mutableStateOf("") }
 
     var selectedDetail by remember { mutableStateOf<VodDetail?>(null) }
+    LaunchedEffect(selectedDetail != null) {
+        OpenListThumbThrottle.isVideoPlaybackActive = selectedDetail != null
+    }
     var isLoadingDetail by remember { mutableStateOf(false) }
     var detailLoadToken by remember { mutableLongStateOf(0L) }
     var browserFallbackItem by remember { mutableStateOf<VodItem?>(null) }
@@ -1209,6 +1212,7 @@ fun TvBoxScreen(
     var openListPageMode by remember { mutableStateOf("hub") }
     var openListCurrentPath by remember { mutableStateOf("/") }
     var openListLastAccountId by remember { mutableStateOf("") }
+    var openListFocusedPathMap by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     val doubanCategories = remember {
         listOf(
             VodCategory("all", "综合"),
@@ -4278,6 +4282,10 @@ fun TvBoxScreen(
                                 initialPageMode = openListPageMode,
                                 initialAccountId = openListLastAccountId,
                                 initialPath = openListCurrentPath,
+                                initialFocusedPathMap = openListFocusedPathMap,
+                                onFocusItemInDir = { dirPath, itemPath ->
+                                    openListFocusedPathMap = openListFocusedPathMap + (dirPath to itemPath)
+                                },
                                 onNavStateChange = { mode, accId, path ->
                                     openListPageMode = mode
                                     if (accId.isNotBlank()) openListLastAccountId = accId
@@ -4285,6 +4293,7 @@ fun TvBoxScreen(
                                 },
                                 onCredentialsChange = { openListCreds = it },
                                 onPlayVideo = { folderPath, folderItems, target ->
+                                    OpenListThumbThrottle.isVideoPlaybackActive = true
                                     val videoList = folderItems.filter { it.isVideo }.ifEmpty { listOf(target) }
                                     val startIdx = videoList.indexOfFirst { it.path == target.path }.coerceAtLeast(0)
                                     val episodes = videoList.map { v ->

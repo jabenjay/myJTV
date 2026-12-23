@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed as lazyColumnItemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -74,6 +76,8 @@ fun OpenListPane(
     initialPageMode: String = "hub",
     initialAccountId: String = "",
     initialPath: String = "/",
+    initialFocusedPathMap: Map<String, String> = emptyMap(),
+    onFocusItemInDir: (dirPath: String, itemPath: String) -> Unit = { _, _ -> },
     onNavStateChange: (pageMode: String, accountId: String, path: String) -> Unit = { _, _, _ -> },
     onCredentialsChange: (OpenListCredentials) -> Unit,
     onPlayVideo: (folderPath: String, folderItems: List<OpenListItem>, target: OpenListItem) -> Unit,
@@ -114,13 +118,34 @@ fun OpenListPane(
     var viewingImageIndex by remember { mutableStateOf<Int?>(null) }
     val imageItems = remember(items) { items.filter { it.isImage } }
 
-    val firstItemFocus = remember { FocusRequester() }
+    val focusedPathByDir = remember { mutableStateMapOf<String, String>().apply { putAll(initialFocusedPathMap) } }
+    val itemFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
     var pendingFocusFirst by remember { mutableStateOf(false) }
+
+    fun rememberFocusInDir(dir: String, itemPath: String) {
+        val normDir = dir.ifBlank { "/" }
+        if (itemPath.isNotBlank()) {
+            focusedPathByDir[normDir] = itemPath
+            onFocusItemInDir(normDir, itemPath)
+        }
+    }
 
     LaunchedEffect(pendingFocusFirst, isLoading, currentPath, items.size, viewMode, pageMode) {
         if (pendingFocusFirst && pageMode == "browser" && !isLoading && items.isNotEmpty()) {
-            kotlinx.coroutines.delay(80)
-            runCatching { firstItemFocus.requestFocus() }
+            val savedPath = focusedPathByDir[currentPath.ifBlank { "/" }]
+            val targetIdx = if (!savedPath.isNullOrBlank()) {
+                items.indexOfFirst { it.path == savedPath }.takeIf { it >= 0 } ?: 0
+            } else 0
+            val targetPath = items[targetIdx].path
+            if (viewMode == "list") {
+                runCatching { listState.scrollToItem(targetIdx) }
+            } else {
+                runCatching { gridState.scrollToItem(targetIdx) }
+            }
+            kotlinx.coroutines.delay(90)
+            runCatching { itemFocusRequesters[targetPath]?.requestFocus() }
             pendingFocusFirst = false
         }
     }
@@ -497,22 +522,33 @@ fun OpenListPane(
                     }
                 } else if (viewMode == "list") {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier.fillMaxWidth().weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 24.dp)
                     ) {
-                        lazyColumnItemsIndexed(items = items, key = { _, it -> it.path }) { idx, item ->
+                        lazyColumnItemsIndexed(items = items, key = { _, it -> it.path }) { _, item ->
+                            val req = remember(item.path) { FocusRequester() }
+                            DisposableEffect(item.path, req) {
+                                itemFocusRequesters[item.path] = req
+                                onDispose {
+                                    if (itemFocusRequesters[item.path] === req) {
+                                        itemFocusRequesters.remove(item.path)
+                                    }
+                                }
+                            }
                             OpenListListRow(
                                 item = item,
                                 credentials = activeAccount,
-                                modifier = if (idx == 0) Modifier.focusRequester(firstItemFocus) else Modifier,
+                                modifier = Modifier.focusRequester(req),
                                 onClick = {
+                                    rememberFocusInDir(currentPath, item.path)
                                     when {
                                         item.isDir -> loadDirectory(activeAccount, item.path, refresh = false)
                                         item.isVideo -> onPlayVideo(currentPath, items, item)
                                         item.isImage -> {
-                                            val idx = imageItems.indexOfFirst { it.path == item.path }
-                                            if (idx >= 0) viewingImageIndex = idx
+                                            val imgIdx = imageItems.indexOfFirst { it.path == item.path }
+                                            if (imgIdx >= 0) viewingImageIndex = imgIdx
                                         }
                                         else -> onPlayVideo(currentPath, items, item)
                                     }
@@ -522,24 +558,35 @@ fun OpenListPane(
                     }
                 } else {
                     LazyVerticalGrid(
+                        state = gridState,
                         columns = GridCells.Fixed(5),
                         modifier = Modifier.fillMaxWidth().weight(1f),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 24.dp)
                     ) {
-                        itemsIndexed(items = items, key = { _, it -> it.path }) { idx, item ->
+                        itemsIndexed(items = items, key = { _, it -> it.path }) { _, item ->
+                            val req = remember(item.path) { FocusRequester() }
+                            DisposableEffect(item.path, req) {
+                                itemFocusRequesters[item.path] = req
+                                onDispose {
+                                    if (itemFocusRequesters[item.path] === req) {
+                                        itemFocusRequesters.remove(item.path)
+                                    }
+                                }
+                            }
                             OpenListGridCard(
                                 item = item,
                                 credentials = activeAccount,
-                                modifier = if (idx == 0) Modifier.focusRequester(firstItemFocus) else Modifier,
+                                modifier = Modifier.focusRequester(req),
                                 onClick = {
+                                    rememberFocusInDir(currentPath, item.path)
                                     when {
                                         item.isDir -> loadDirectory(activeAccount, item.path, refresh = false)
                                         item.isVideo -> onPlayVideo(currentPath, items, item)
                                         item.isImage -> {
-                                            val idx = imageItems.indexOfFirst { it.path == item.path }
-                                            if (idx >= 0) viewingImageIndex = idx
+                                            val imgIdx = imageItems.indexOfFirst { it.path == item.path }
+                                            if (imgIdx >= 0) viewingImageIndex = imgIdx
                                         }
                                         else -> onPlayVideo(currentPath, items, item)
                                     }
@@ -954,11 +1001,27 @@ private fun OpenListLoginForm(
     }
 }
 
-private val openListThumbSemaphore = Semaphore(2)
+private const val OPENLIST_THUMB_MISS_PREFS = "openlist_thumb_miss_cache"
+private const val OPENLIST_THUMB_MISS_TTL_MS = 24L * 60L * 60L * 1000L
+
+// 严格限制后台视频帧提取并发为 1，防止在电视盒子上抢占 ExoPlayer 硬解器导致卡顿和闪退
+private val openListThumbSemaphore = Semaphore(1)
+
+// 播放器打开期间立即暂停后台抽帧，避免与 ExoPlayer 争夺硬件解码器与网络带宽
+object OpenListThumbThrottle {
+    @Volatile
+    var isVideoPlaybackActive: Boolean = false
+}
+
+private fun openListThumbCacheDir(context: android.content.Context): File {
+    // 使用 filesDir 而非 cacheDir，确保重启/关机或系统清理缓存后缩略图依然持久保留
+    val dir = File(context.filesDir, "openlist_thumbs")
+    if (!dir.exists()) dir.mkdirs()
+    return dir
+}
 
 private fun openListThumbCacheFile(context: android.content.Context, serverUrl: String, item: OpenListItem): File {
-    val dir = File(context.cacheDir, "openlist_thumbs")
-    if (!dir.exists()) dir.mkdirs()
+    val dir = openListThumbCacheDir(context)
     val rawKey = "${serverUrl}|${item.path}|${item.size}|${item.modified}"
     val digest = MessageDigest.getInstance("SHA-256").digest(rawKey.toByteArray(Charsets.UTF_8))
     val hex = buildString(digest.size * 2) {
@@ -967,51 +1030,79 @@ private fun openListThumbCacheFile(context: android.content.Context, serverUrl: 
     return File(dir, "$hex.jpg")
 }
 
+private fun isThumbExtractionRecentlyFailed(context: android.content.Context, key: String): Boolean {
+    val prefs = context.applicationContext.getSharedPreferences(OPENLIST_THUMB_MISS_PREFS, android.content.Context.MODE_PRIVATE)
+    val missAt = prefs.getLong(key, 0L)
+    return missAt > 0L && (System.currentTimeMillis() - missAt) < OPENLIST_THUMB_MISS_TTL_MS
+}
+
+private fun markThumbExtractionFailed(context: android.content.Context, key: String) {
+    val prefs = context.applicationContext.getSharedPreferences(OPENLIST_THUMB_MISS_PREFS, android.content.Context.MODE_PRIVATE)
+    prefs.edit().putLong(key, System.currentTimeMillis()).apply()
+}
+
 private suspend fun extractVideoThumbToCache(
+    context: android.content.Context,
     rawUrl: String,
     headers: Map<String, String>,
     outFile: File
 ): Boolean = withContext(Dispatchers.IO) {
     if (outFile.exists() && outFile.length() > 128L) return@withContext true
+    if (OpenListThumbThrottle.isVideoPlaybackActive) return@withContext false
+    val missKey = outFile.nameWithoutExtension
+    if (isThumbExtractionRecentlyFailed(context, missKey)) return@withContext false
+
     openListThumbSemaphore.withPermit {
         if (outFile.exists() && outFile.length() > 128L) return@withPermit true
-        var mmr: MediaMetadataRetriever? = null
-        try {
-            mmr = MediaMetadataRetriever()
-            val reqHeaders = HashMap<String, String>()
-            reqHeaders["User-Agent"] = "JTV-OpenList/1.0"
-            headers.forEach { (k, v) -> if (v.isNotBlank()) reqHeaders[k] = v }
-            mmr.setDataSource(rawUrl, reqHeaders)
-            val bmp = mmr.getFrameAtTime(2_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: mmr.frameAtTime
-                ?: return@withPermit false
-            val maxW = 480
-            val scaled = if (bmp.width > maxW && bmp.width > 0) {
-                val h = (bmp.height * maxW / bmp.width).coerceAtLeast(1)
-                Bitmap.createScaledBitmap(bmp, maxW, h, true).also {
-                    if (it !== bmp) bmp.recycle()
+        if (OpenListThumbThrottle.isVideoPlaybackActive) return@withPermit false
+        val ok = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+            var mmr: MediaMetadataRetriever? = null
+            try {
+                mmr = MediaMetadataRetriever()
+                val reqHeaders = HashMap<String, String>()
+                reqHeaders["User-Agent"] = "JTV-OpenList/1.0"
+                headers.forEach { (k, v) -> if (v.isNotBlank()) reqHeaders[k] = v }
+                mmr.setDataSource(rawUrl, reqHeaders)
+                if (OpenListThumbThrottle.isVideoPlaybackActive) return@withTimeoutOrNull false
+                val bmp = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                    mmr.getScaledFrameAtTime(2_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 180)
+                        ?: mmr.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 180)
+                } else {
+                    mmr.getFrameAtTime(2_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: mmr.frameAtTime
+                } ?: return@withTimeoutOrNull false
+                val maxW = 360
+                val scaled = if (bmp.width > maxW && bmp.width > 0) {
+                    val h = (bmp.height * maxW / bmp.width).coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(bmp, maxW, h, true).also {
+                        if (it !== bmp) bmp.recycle()
+                    }
+                } else {
+                    bmp
                 }
-            } else {
-                bmp
-            }
-            val tmp = File(outFile.parentFile, "${outFile.name}.tmp")
-            FileOutputStream(tmp).use { fos ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, 80, fos)
-            }
-            scaled.recycle()
-            if (tmp.exists() && tmp.length() > 128L) {
-                if (outFile.exists()) outFile.delete()
-                tmp.renameTo(outFile)
-            } else {
-                tmp.delete()
+                val tmp = File(outFile.parentFile, "${outFile.name}.tmp")
+                FileOutputStream(tmp).use { fos ->
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 78, fos)
+                }
+                scaled.recycle()
+                if (tmp.exists() && tmp.length() > 128L) {
+                    if (outFile.exists()) outFile.delete()
+                    tmp.renameTo(outFile)
+                } else {
+                    tmp.delete()
+                    false
+                }
+            } catch (_: Throwable) {
                 false
+            } finally {
+                runCatching { mmr?.release() }
             }
-        } catch (_: Throwable) {
-            false
-        } finally {
-            runCatching { mmr?.release() }
+        } ?: false
+        if (!ok && !OpenListThumbThrottle.isVideoPlaybackActive) {
+            markThumbExtractionFailed(context, missKey)
         }
+        ok
     }
 }
 
@@ -1023,11 +1114,15 @@ private fun OpenListThumb(
     iconSize: Int = 34
 ) {
     val context = LocalContext.current
+    val preCachedThumbFile = remember(item.path, item.size, item.modified, credentials.serverUrl) {
+        if (item.isVideo) {
+            openListThumbCacheFile(context, credentials.serverUrl, item).takeIf { it.exists() && it.length() > 128L }
+        } else null
+    }
     var resolvedModel by remember(item.path, item.thumb, credentials.serverUrl) {
         val initial = item.thumb.takeIf { it.isNotBlank() }
-            ?: if (item.isDir || item.isVideo) {
-                OpenListPosterScraper.getCachedPoster(context, item.name, item.path)
-            } else null
+            ?: (if (item.isDir || item.isVideo) OpenListPosterScraper.getCachedPoster(context, item.name, item.path) else null)
+            ?: preCachedThumbFile
         mutableStateOf<Any?>(initial)
     }
     var resolvedHeaders by remember(item.path) { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -1036,6 +1131,11 @@ private fun OpenListThumb(
         if (!item.isDir && !item.isVideo && !item.isImage) return@LaunchedEffect
         if (item.thumb.isNotBlank()) {
             resolvedModel = item.thumb
+            return@LaunchedEffect
+        }
+        // 0. 已持久化缓存到本地 filesDir 的缩略图直接秒开，不再重复请求网络
+        if (preCachedThumbFile != null) {
+            resolvedModel = preCachedThumbFile
             return@LaunchedEffect
         }
         // 1. 文件夹与视频优先根据片名/父文件夹刮削豆瓣封面（带缓存与限流）
@@ -1066,7 +1166,9 @@ private fun OpenListThumb(
                 detail.thumb.isNotBlank() -> resolvedModel = detail.thumb
                 item.isImage && detail.rawUrl.isNotBlank() -> resolvedModel = detail.rawUrl
                 item.isVideo && detail.rawUrl.isNotBlank() && cacheFile != null -> {
-                    if (extractVideoThumbToCache(detail.rawUrl, detail.headers, cacheFile)) {
+                    if (!OpenListThumbThrottle.isVideoPlaybackActive &&
+                        extractVideoThumbToCache(context, detail.rawUrl, detail.headers, cacheFile)
+                    ) {
                         resolvedModel = cacheFile
                     }
                 }

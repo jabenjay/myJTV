@@ -1,6 +1,5 @@
 # 更新日志
 
-- 新增 `OpenListPosterScraper` 零配置影视封面刮削器（直连豆瓣 `subject_suggest`，无需 API Key），自动清洗文件名与父文件夹名（剥离分辨率、编码、压制组、集数及后缀），支持 `S01/E01` 等纯集数文件自动回退到父目录片名匹配。
-- 新增内存 + `SharedPreferences` 持久化缓存（未命中结果 24 小时负缓存，并发限流 `Semaphore(2)`），避免浏览大目录时重复请求。
-- OpenList 文件夹与视频缩略图优先展示刮削到的高清封面（自动附加豆瓣 `Referer` 防盗链）；若未匹配到封面，视频仍自动回退至原有的本地视频帧缩略图。
-- 观看历史自动为缺失封面的记录（含 OpenList 网盘影片）后台刮削封面并持久化保存（`TvBoxRepository.updateWatchHistoryPic`），在首页历史横排与「观看历史」弹窗中同步显示封面缩略图。
+- 将 OpenList 视频缩略图缓存目录从 `cacheDir` 迁移至持久化的 `filesDir/openlist_thumbs`，关机/重启或系统清理缓存后缩略图依然秒开，不再重复请求网络加载。
+- 优化后台抽帧性能：在 Android 8.1+ 上改用 `getScaledFrameAtTime(320×180)` 直接解码缩略图帧（替代全分辨率解码），增加 8 秒超时保护与 24 小时失败负缓存（`openlist_thumb_miss_cache`），避免无效文件反复阻塞队列。
+- 新增 `OpenListThumbThrottle` 播放期硬解避让机制：并将 `openListThumbSemaphore` 并发从 `2` 收敛至 `1`；点击播放进入播放器前立即同步暂停后台 `MediaMetadataRetriever` 抽帧，避免在电视盒子上与 `ExoPlayer` 争夺硬件解码器与内存，解决播放后操作控制按键卡顿及闪退问题。
