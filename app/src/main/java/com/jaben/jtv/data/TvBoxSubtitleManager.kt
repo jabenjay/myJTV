@@ -8,9 +8,11 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.nio.charset.Charset
 import java.util.Locale
 import java.util.zip.ZipInputStream
@@ -29,7 +31,8 @@ data class SubtitleSearchItem(
     val url: String,
     val source: String, // "迅雷" | "伪射手"
     val score: Int = 0,
-    val assrtDetailId: String = ""
+    val assrtDetailId: String = "",
+    val durationMs: Long = 0L
 ) {
     val langLabel: String
         get() = when (lang) {
@@ -37,6 +40,17 @@ data class SubtitleSearchItem(
             "zh" -> "中文"
             "en" -> "英文"
             else -> "其他"
+        }
+
+    val durationLabel: String
+        get() {
+            if (durationMs <= 0L) return ""
+            val totalSec = durationMs / 1000L
+            val h = totalSec / 3600L
+            val m = (totalSec % 3600L) / 60L
+            val s = totalSec % 60L
+            return if (h > 0L) String.format(Locale.ROOT, "%d:%02d:%02d", h, m, s)
+            else String.format(Locale.ROOT, "%02d:%02d", m, s)
         }
 }
 
@@ -50,6 +64,12 @@ data class SubtitleSettings(
     val textColorHex: String = "#FFFFFF",
     val outlineEnabled: Boolean = true,
     val assrtToken: String = ""
+)
+
+data class RememberedSubtitle(
+    val displayName: String,
+    val offsetSec: Float,
+    val cues: List<SubtitleCue>
 )
 
 class TvBoxSubtitleManager(private val context: Context) {
@@ -146,6 +166,42 @@ class TvBoxSubtitleManager(private val context: Context) {
                 hasEn -> "en"
                 else -> "other"
             }
+        }
+
+        fun normalizeApiDurationMs(raw: Long): Long {
+            if (raw <= 0L) return 0L
+            // 迅雷接口常见返回毫秒（如 2580000）或秒（如 2580）
+            return when {
+                raw >= 100_000L -> raw
+                raw in 30L..40_000L -> raw * 1000L
+                else -> 0L
+            }
+        }
+
+        /**
+         * 根据字幕来源视频时长与当前影片总时长计算建议时间偏移（秒）。
+         * 仅在两者都有效且差值在 2s..90s（常见片头/前情差异）时自动校准；
+         * 差值超过 90s（不同剪辑版本）返回 null，避免误偏移几分钟。
+         */
+        fun computeAutoOffsetSec(videoDurationMs: Long, subtitleDurationMs: Long): Float? {
+            if (videoDurationMs <= 0L || subtitleDurationMs <= 0L) return null
+            val diffMs = videoDurationMs - subtitleDurationMs
+            val absDiff = kotlin.math.abs(diffMs)
+            if (absDiff < 2_000L) return 0f
+            if (absDiff > 90_000L) return null
+            // 四舍五入到 0.5s 粒度
+            val sec = diffMs / 1000.0
+            return (kotlin.math.round(sec * 2.0) / 2.0).toFloat()
+        }
+
+        fun formatDurationCompact(ms: Long): String {
+            if (ms <= 0L) return ""
+            val totalSec = ms / 1000L
+            val h = totalSec / 3600L
+            val m = (totalSec % 3600L) / 60L
+            val s = totalSec % 60L
+            return if (h > 0L) String.format(Locale.ROOT, "%d:%02d:%02d", h, m, s)
+            else String.format(Locale.ROOT, "%02d:%02d", m, s)
         }
 
         fun activeCueText(cues: List<SubtitleCue>, positionMs: Long, offsetSec: Float): String {
@@ -266,6 +322,8 @@ class TvBoxSubtitleManager(private val context: Context) {
                 }
                 val lang = classifyLanguage(name, langs)
                 val cid = o.optString("cid").ifBlank { o.optString("gcid") }.ifBlank { i.toString() }
+                val rawDur = o.optLong("duration", 0L)
+                val durMs = normalizeApiDurationMs(rawDur)
                 out.add(
                     SubtitleSearchItem(
                         id = "xl_$cid",
@@ -274,7 +332,8 @@ class TvBoxSubtitleManager(private val context: Context) {
                         format = ext,
                         url = subUrl,
                         source = "迅雷",
-                        score = o.optInt("score", 0)
+                        score = o.optInt("score", 0),
+                        durationMs = durMs
                     )
                 )
             }
@@ -319,7 +378,11 @@ class TvBoxSubtitleManager(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    suspend fun searchSubtitles(rawQuery: String, langFilter: String): List<SubtitleSearchItem> = withContext(Dispatchers.IO) {
+    suspend fun searchSubtitles(
+        rawQuery: String,
+        langFilter: String,
+        videoDurationMs: Long = 0L
+    ): List<SubtitleSearchItem> = withContext(Dispatchers.IO) {
         val cleaned = cleanSearchKeyword(rawQuery)
         if (cleaned.isBlank()) return@withContext emptyList()
         val token = getSettings().assrtToken
@@ -348,6 +411,24 @@ class TvBoxSubtitleManager(private val context: Context) {
                     langFilter != "bilingual" && it.lang == "bilingual" -> 2
                     it.lang != "other" -> 1
                     else -> 0
+                }
+            }.thenByDescending { item ->
+                if (videoDurationMs <= 0L || item.durationMs <= 0L) 0
+                else {
+                    val diff = kotlin.math.abs(item.durationMs - videoDurationMs)
+                    when {
+                        diff <= 5_000L -> 4
+                        diff <= 15_000L -> 3
+                        diff <= 45_000L -> 2
+                        diff <= 120_000L -> 1
+                        else -> 0
+                    }
+                }
+            }.thenBy { item ->
+                if (videoDurationMs > 0L && item.durationMs > 0L) {
+                    kotlin.math.abs(item.durationMs - videoDurationMs)
+                } else {
+                    Long.MAX_VALUE
                 }
             }.thenByDescending {
                 when (it.format) {
@@ -549,6 +630,94 @@ class TvBoxSubtitleManager(private val context: Context) {
             }
             require(cues.isNotEmpty()) { "字幕解析结果为空，请换一条尝试" }
             cues
+        }
+    }
+
+    private fun subtitleCacheFile(epKey: String): File {
+        val dir = File(context.filesDir, "jtv_subtitles")
+        if (!dir.exists()) dir.mkdirs()
+        val digest = MessageDigest.getInstance("SHA-256").digest(epKey.trim().toByteArray(Charsets.UTF_8))
+        val hex = buildString(digest.size * 2) {
+            for (b in digest) append(String.format(Locale.ROOT, "%02x", b))
+        }.take(24)
+        return File(dir, "$hex.json")
+    }
+
+    suspend fun saveRememberedSubtitle(
+        epKey: String,
+        displayName: String,
+        item: SubtitleSearchItem,
+        cues: List<SubtitleCue>,
+        offsetSec: Float
+    ) = withContext(Dispatchers.IO) {
+        if (epKey.isBlank() || cues.isEmpty()) return@withContext
+        runCatching {
+            val cuesArr = JSONArray()
+            for (c in cues) {
+                cuesArr.put(
+                    JSONObject().apply {
+                        put("s", c.startMs)
+                        put("e", c.endMs)
+                        put("t", c.text)
+                    }
+                )
+            }
+            val root = JSONObject().apply {
+                put("displayName", displayName)
+                put("offsetSec", offsetSec.toDouble())
+                put("id", item.id)
+                put("title", item.title)
+                put("lang", item.lang)
+                put("format", item.format)
+                put("source", item.source)
+                put("durationMs", item.durationMs)
+                put("cues", cuesArr)
+            }
+            val file = subtitleCacheFile(epKey)
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(root.toString(), Charsets.UTF_8)
+            if (file.exists()) file.delete()
+            tmp.renameTo(file)
+        }
+    }
+
+    suspend fun loadRememberedSubtitle(epKey: String): RememberedSubtitle? = withContext(Dispatchers.IO) {
+        if (epKey.isBlank()) return@withContext null
+        runCatching {
+            val file = subtitleCacheFile(epKey)
+            if (!file.exists() || file.length() <= 10L) return@withContext null
+            val root = JSONObject(file.readText(Charsets.UTF_8))
+            val name = root.optString("displayName").trim()
+            val off = root.optDouble("offsetSec", 0.0).toFloat().coerceIn(-120f, 120f)
+            val arr = root.optJSONArray("cues") ?: return@withContext null
+            val cues = ArrayList<SubtitleCue>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val s = o.optLong("s", 0L)
+                val e = o.optLong("e", 0L)
+                val t = o.optString("t")
+                if (e > s && t.isNotBlank()) cues.add(SubtitleCue(s, e, t))
+            }
+            if (cues.isEmpty()) null else RememberedSubtitle(name, off, cues)
+        }.getOrNull()
+    }
+
+    fun updateRememberedOffset(epKey: String, offsetSec: Float) {
+        if (epKey.isBlank()) return
+        runCatching {
+            val file = subtitleCacheFile(epKey)
+            if (!file.exists()) return
+            val root = JSONObject(file.readText(Charsets.UTF_8))
+            root.put("offsetSec", offsetSec.coerceIn(-120f, 120f).toDouble())
+            file.writeText(root.toString(), Charsets.UTF_8)
+        }
+    }
+
+    fun clearRememberedSubtitle(epKey: String) {
+        if (epKey.isBlank()) return
+        runCatching {
+            val file = subtitleCacheFile(epKey)
+            if (file.exists()) file.delete()
         }
     }
 }

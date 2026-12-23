@@ -1,6 +1,10 @@
 package com.jaben.jtv.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -26,6 +30,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.platform.LocalView
 import com.jaben.jtv.data.SubtitleSearchItem
 import com.jaben.jtv.data.SubtitleSettings
 import kotlinx.coroutines.launch
@@ -88,6 +94,7 @@ fun TvSubtitleSearchDialog(
     initialQuery: String,
     preferredLang: String,
     currentSubtitleName: String,
+    videoDurationMs: Long = 0L,
     hasAssrtToken: Boolean,
     onSearch: suspend (query: String, lang: String) -> List<SubtitleSearchItem>,
     onSelect: (SubtitleSearchItem) -> Unit,
@@ -169,25 +176,65 @@ fun TvSubtitleSearchDialog(
                     }
                 }
 
-                // 搜索框 + 搜索按钮
+                // 搜索框 + 搜索按钮（紧凑等高 + 高对比度，兼容浅色/深色主题）
+                var inputFocused by remember { mutableStateOf(false) }
+                val inputBg = if (TvIsDarkTheme) Color(0xFF0F172A) else Color.White
+                val inputBorder = when {
+                    inputFocused -> TvFocusBorderColor
+                    TvIsDarkTheme -> Color.White.copy(alpha = 0.28f)
+                    else -> Color.Black.copy(alpha = 0.30f)
+                }
+                val inputTextColor = if (TvIsDarkTheme) Color.White else Color(0xFF0F172A)
+                val inputHintColor = if (TvIsDarkTheme) Color.White.copy(alpha = 0.55f) else Color(0xFF64748B)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        placeholder = { Text("输入片名或剧集（如 Desperate Housewives S01E01）", maxLines = 1, softWrap = false) },
-                        modifier = Modifier.weight(1f)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(inputBg)
+                            .border(if (inputFocused) 2.dp else 1.dp, inputBorder, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = inputTextColor,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            cursorBrush = SolidColor(TvFocusBorderColor),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { inputFocused = it.isFocused },
+                            decorationBox = { innerTextField ->
+                                if (query.isEmpty()) {
+                                    Text(
+                                        text = "输入片名或剧集（如 Desperate Housewives S01E01）",
+                                        color = inputHintColor,
+                                        fontSize = 13.5.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        )
+                    }
                     TvActionButton(
                         text = if (isSearching) "搜索中…" else "搜索",
                         icon = Icons.Rounded.Search,
                         accent = true,
-                        fontSize = 14.5.sp,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
+                        fontSize = 14.sp,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         onClick = { if (!isSearching) runSearch() }
                     )
                 }
@@ -223,7 +270,18 @@ fun TvSubtitleSearchDialog(
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    if (currentSubtitleName.isNotBlank()) {
+                    if (videoDurationMs > 0L) {
+                    val vDur = com.jaben.jtv.data.TvBoxSubtitleManager.formatDurationCompact(videoDurationMs)
+                    Text(
+                        text = "当前片长：$vDur（结果已按时长最接近排序，加载后自动校准小幅时间偏移）",
+                        color = TvTextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (currentSubtitleName.isNotBlank()) {
                         TvActionButton(
                             text = "清除字幕",
                             icon = Icons.Rounded.DeleteOutline,
@@ -274,15 +332,17 @@ fun TvSubtitleSearchDialog(
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
                     ) {
                         itemsIndexed(results, key = { _, it -> it.id }) { _, item ->
+                            val rowBg = if (TvIsDarkTheme) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.05f)
+                            val badgeBg = if (TvIsDarkTheme) Color.Black.copy(alpha = 0.42f) else Color(0xFF0F172A).copy(alpha = 0.85f)
                             TvFocusCard(
                                 onClick = { onSelect(item) },
                                 shape = RoundedCornerShape(10.dp),
-                                containerColor = Color.White.copy(alpha = 0.06f),
+                                containerColor = rowBg,
                                 focusedBorderColor = TvFocusBorderColor,
                                 focusedBorderWidth = 2.dp,
                                 focusScale = 1.015f,
                                 modifier = Modifier.fillMaxWidth()
-                            ) { _ ->
+                            ) { focused ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -296,7 +356,7 @@ fun TvSubtitleSearchDialog(
                                             "bilingual" -> Color(0xFF38BDF8)
                                             "zh" -> Color(0xFFFBBF24)
                                             "en" -> Color(0xFF34D399)
-                                            else -> TvTextSecondary
+                                            else -> Color.White
                                         },
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
@@ -304,7 +364,7 @@ fun TvSubtitleSearchDialog(
                                         softWrap = false,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
-                                            .background(Color.Black.copy(alpha = 0.35f))
+                                            .background(badgeBg)
                                             .padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                     Text(
@@ -313,9 +373,38 @@ fun TvSubtitleSearchDialog(
                                         fontSize = 14.5.sp,
                                         maxLines = 1,
                                         softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
+                                        overflow = if (focused) TextOverflow.Clip else TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .let { m ->
+                                                if (focused) {
+                                                    m.basicMarquee(
+                                                        iterations = Int.MAX_VALUE,
+                                                        initialDelayMillis = 250,
+                                                        velocity = 48.dp
+                                                    )
+                                                } else m
+                                            }
                                     )
+                                    val durTag = item.durationLabel
+                                    if (durTag.isNotBlank()) {
+                                        val diffSec = if (videoDurationMs > 0L) {
+                                            kotlin.math.abs(item.durationMs - videoDurationMs) / 1000L
+                                        } else -1L
+                                        val durColor = when {
+                                            diffSec in 0L..10L -> Color(0xFF16A34A)
+                                            diffSec in 11L..45L -> Color(0xFFD97706)
+                                            else -> TvTextSecondary
+                                        }
+                                        Text(
+                                            text = if (diffSec in 0L..5L) "$durTag 吻合" else durTag,
+                                            color = durColor,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (diffSec in 0L..10L) FontWeight.Bold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                     Text(
                                         text = "${item.source}${if (item.format.isNotBlank()) " · ${item.format.uppercase()}" else ""}",
                                         color = TvTextSecondary,
@@ -346,14 +435,26 @@ fun TvSubtitleSettingsDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.setDimAmount(0.08f)
+        }
+        val panelBg = if (TvIsDarkTheme) Color(0x8A0F172A) else Color(0xA6FFFFFF)
+        val panelBorder = if (TvIsDarkTheme) Color.White.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.18f)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = 18.dp, bottom = 12.dp),
+            contentAlignment = Alignment.TopCenter
+        ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
-            color = TvSurfaceDark.copy(alpha = 0.96f),
+            color = panelBg,
             modifier = Modifier
-                .fillMaxWidth(0.76f)
-                .widthIn(max = 720.dp)
-                .heightIn(max = 600.dp)
-                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                .fillMaxWidth(0.74f)
+                .widthIn(max = 700.dp)
+                .heightIn(max = 460.dp)
+                .border(1.dp, panelBorder, RoundedCornerShape(18.dp))
         ) {
             Column(
                 modifier = Modifier
@@ -509,15 +610,45 @@ fun TvSubtitleSettingsDialog(
                 // 可选伪射手 Token
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("可选：伪射手 API Token（assrt.net 免费注册获取，填后增加更多字幕源）", color = TvTextSecondary, fontSize = 12.5.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                    OutlinedTextField(
-                        value = tokenInput,
-                        onValueChange = { tokenInput = it },
-                        singleLine = true,
-                        placeholder = { Text("留空仍可直接使用迅雷字幕库", maxLines = 1, softWrap = false) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    var tokFocused by remember { mutableStateOf(false) }
+                    val tokBg = if (TvIsDarkTheme) Color(0xFF0F172A) else Color.White
+                    val tokBorder = when {
+                        tokFocused -> TvFocusBorderColor
+                        TvIsDarkTheme -> Color.White.copy(alpha = 0.28f)
+                        else -> Color.Black.copy(alpha = 0.30f)
+                    }
+                    val tokText = if (TvIsDarkTheme) Color.White else Color(0xFF0F172A)
+                    val tokHint = if (TvIsDarkTheme) Color.White.copy(alpha = 0.55f) else Color(0xFF64748B)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(tokBg)
+                            .border(if (tokFocused) 2.dp else 1.dp, tokBorder, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        BasicTextField(
+                            value = tokenInput,
+                            onValueChange = { tokenInput = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = tokText, fontSize = 14.sp),
+                            cursorBrush = SolidColor(TvFocusBorderColor),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { tokFocused = it.isFocused },
+                            decorationBox = { inner ->
+                                if (tokenInput.isEmpty()) {
+                                    Text("留空仍可直接使用迅雷字幕库", color = tokHint, fontSize = 13.sp, maxLines = 1, softWrap = false)
+                                }
+                                inner()
+                            }
+                        )
+                    }
                 }
             }
+        }
         }
     }
 }

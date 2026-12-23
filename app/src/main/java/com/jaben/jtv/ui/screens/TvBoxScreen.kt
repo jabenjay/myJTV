@@ -1773,12 +1773,24 @@ fun TvBoxScreen(
         if (danmakuSettings.offsetSec != seriesOffset) {
             danmakuSettings = danmakuSettings.copy(offsetSec = seriesOffset)
         }
-        val subOffset = subtitleMgr.getSeriesOffsetSec(detail.item.vodName)
-        if (subtitleSettings.offsetSec != subOffset) {
-            subtitleSettings = subtitleSettings.copy(offsetSec = subOffset)
-        }
+        val curEpForSub = lines.getOrNull(safeLine)?.episodes?.getOrNull(epIdx)?.name.orEmpty()
+        val subEpKey = "${detail.item.siteKey}|${detail.item.vodName.trim()}|${curEpForSub.trim()}"
+        val subFallbackOffset = subtitleMgr.getSeriesOffsetSec(detail.item.vodName)
         subtitleCues = emptyList()
         currentSubtitleName = ""
+        if (subtitleSettings.offsetSec != subFallbackOffset) {
+            subtitleSettings = subtitleSettings.copy(offsetSec = subFallbackOffset)
+        }
+        scope.launch {
+            val remembered = subtitleMgr.loadRememberedSubtitle(subEpKey)
+            if (remembered != null && remembered.cues.isNotEmpty()) {
+                subtitleCues = remembered.cues
+                currentSubtitleName = remembered.displayName
+                if (subtitleSettings.offsetSec != remembered.offsetSec) {
+                    subtitleSettings = subtitleSettings.copy(offsetSec = remembered.offsetSec)
+                }
+            }
+        }
         val rawUrl = ep.url.trim()
         val curPlaySite = (if (detail.item.siteApi.isNotEmpty()) {
             parsedConfig?.sites?.firstOrNull { it.effectiveApi == detail.item.siteApi }
@@ -5745,12 +5757,17 @@ fun TvBoxScreen(
             val base = curDetail?.item?.vodName.orEmpty()
             if (curEpName.isNotBlank() && !base.contains(curEpName, ignoreCase = true)) "$base $curEpName" else base
         }
+        val currentVideoDurMs = runCatching {
+            val d = sharedExoPlayer.duration
+            if (d > 0L) d else 0L
+        }.getOrDefault(0L)
         com.jaben.jtv.ui.components.TvSubtitleSearchDialog(
             initialQuery = com.jaben.jtv.data.TvBoxSubtitleManager.cleanSearchKeyword(initSubQuery),
             preferredLang = subtitleSettings.preferredLang,
             currentSubtitleName = currentSubtitleName,
+            videoDurationMs = currentVideoDurMs,
             hasAssrtToken = subtitleSettings.assrtToken.isNotBlank(),
-            onSearch = { q, l -> subtitleMgr.searchSubtitles(q, l) },
+            onSearch = { q, l -> subtitleMgr.searchSubtitles(q, l, videoDurationMs = currentVideoDurMs) },
             onSelect = { item ->
                 showSubtitleSearchDialog = false
                 Toast.makeText(context, "正在加载字幕…", Toast.LENGTH_SHORT).show()
@@ -5759,12 +5776,50 @@ fun TvBoxScreen(
                         .onSuccess { cues ->
                             subtitleCues = cues
                             currentSubtitleName = "${item.langLabel} · ${item.title}"
-                            if (!subtitleSettings.enabled) {
-                                val next = subtitleSettings.copy(enabled = true)
-                                subtitleSettings = next
-                                subtitleMgr.saveSettings(next)
+                            val liveDurMs = runCatching {
+                                val d = sharedExoPlayer.duration
+                                if (d > 0L) d else currentVideoDurMs
+                            }.getOrDefault(currentVideoDurMs)
+                            val autoOff = com.jaben.jtv.data.TvBoxSubtitleManager.computeAutoOffsetSec(
+                                videoDurationMs = liveDurMs,
+                                subtitleDurationMs = item.durationMs
+                            )
+                            var nextSettings = subtitleSettings.copy(enabled = true)
+                            val toastMsg = when {
+                                autoOff != null && autoOff != 0f -> {
+                                    nextSettings = nextSettings.copy(offsetSec = autoOff)
+                                    val curTitle = selectedDetail?.item?.vodName.orEmpty()
+                                    if (curTitle.isNotBlank()) subtitleMgr.saveSeriesOffsetSec(curTitle, autoOff)
+                                    val sign = if (autoOff > 0f) "+" else ""
+                                    "字幕已加载（${cues.size} 条）· 自动校准偏移 ${sign}${autoOff}s"
+                                }
+                                autoOff == 0f && item.durationMs > 0L && liveDurMs > 0L -> {
+                                    nextSettings = nextSettings.copy(offsetSec = 0f)
+                                    val curTitle = selectedDetail?.item?.vodName.orEmpty()
+                                    if (curTitle.isNotBlank()) subtitleMgr.saveSeriesOffsetSec(curTitle, 0f)
+                                    "字幕已加载（${cues.size} 条）· 时长吻合"
+                                }
+                                item.durationMs > 0L && liveDurMs > 0L -> {
+                                    val diffSec = kotlin.math.abs(liveDurMs - item.durationMs) / 1000L
+                                    "字幕已加载（${cues.size} 条）· 片长差 ${diffSec}s，可进字幕设置微调"
+                                }
+                                else -> {
+                                    val lastEnd = com.jaben.jtv.data.TvBoxSubtitleManager.formatDurationCompact(cues.lastOrNull()?.endMs ?: 0L)
+                                    if (lastEnd.isNotBlank()) "字幕已加载（${cues.size} 条 · 末句 $lastEnd）"
+                                    else "字幕已加载（${cues.size} 条）"
+                                }
                             }
-                            Toast.makeText(context, "字幕已加载（${cues.size} 条）", Toast.LENGTH_SHORT).show()
+                            subtitleSettings = nextSettings
+                            subtitleMgr.saveSettings(nextSettings)
+                            val activeSubEpKey = "${curDetail?.item?.siteKey.orEmpty()}|${curDetail?.item?.vodName.orEmpty().trim()}|${curEpName.trim()}"
+                            subtitleMgr.saveRememberedSubtitle(
+                                epKey = activeSubEpKey,
+                                displayName = currentSubtitleName,
+                                item = item,
+                                cues = cues,
+                                offsetSec = nextSettings.offsetSec
+                            )
+                            Toast.makeText(context, toastMsg, Toast.LENGTH_LONG).show()
                         }
                         .onFailure { err ->
                             Toast.makeText(context, err.message ?: "字幕加载失败", Toast.LENGTH_SHORT).show()
@@ -5774,6 +5829,8 @@ fun TvBoxScreen(
             onClearSubtitle = {
                 subtitleCues = emptyList()
                 currentSubtitleName = ""
+                val activeSubEpKey = "${curDetail?.item?.siteKey.orEmpty()}|${curDetail?.item?.vodName.orEmpty().trim()}|${curEpName.trim()}"
+                subtitleMgr.clearRememberedSubtitle(activeSubEpKey)
                 Toast.makeText(context, "已清除当前字幕", Toast.LENGTH_SHORT).show()
             },
             onOpenSettings = {
@@ -5794,6 +5851,9 @@ fun TvBoxScreen(
                 val curTitle = selectedDetail?.item?.vodName.orEmpty()
                 if (curTitle.isNotBlank() && updated.offsetSec != oldOff) {
                     subtitleMgr.saveSeriesOffsetSec(curTitle, updated.offsetSec)
+                    val curEpNameNow = selectedDetail?.playLines?.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()
+                    val epKeyNow = "${selectedDetail?.item?.siteKey.orEmpty()}|${curTitle.trim()}|${curEpNameNow.trim()}"
+                    subtitleMgr.updateRememberedOffset(epKeyNow, updated.offsetSec)
                 }
             },
             onDismiss = { showSubtitleSettingsDialog = false }
