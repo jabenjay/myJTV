@@ -442,24 +442,40 @@ object OpenListClient {
             if (activeToken.isBlank() && creds.isConfigured) {
                 activeToken = login(context, base, creds.username, creds.password, creds.alias, creds.id).getOrThrow().token
             }
-            fun fetch(tok: String): JSONObject {
+            fun fetch(tok: String, forceRefresh: Boolean): JSONObject {
                 val body = JSONObject().apply {
                     put("path", cleanPath)
                     put("password", "")
                     put("page", 1)
                     put("per_page", 500)
-                    put("refresh", refresh)
+                    put("refresh", forceRefresh)
                 }
                 return postJson("$base/api/fs/list", body, token = tok)
             }
-            var resp = fetch(activeToken)
-            if (resp.optInt("code", -1) == 401 && creds.isConfigured) {
+            var resp = fetch(activeToken, refresh)
+            val firstCode = resp.optInt("code", -1)
+            if ((firstCode == 401 || firstCode == 403) && creds.isConfigured) {
                 activeToken = login(context, base, creds.username, creds.password, creds.alias, creds.id).getOrThrow().token
-                resp = fetch(activeToken)
+                resp = fetch(activeToken, refresh)
             }
-            val code = resp.optInt("code", -1)
+            var code = resp.optInt("code", -1)
+            var msg = resp.optString("message")
+            // OpenList 账号未开启「强制刷新」权限时，refresh=true 会返回 403 / permission 错误；自动回退 refresh=false 重新拉取
+            if (code != 200 && refresh && (
+                    code == 403 ||
+                    msg.contains("permission", ignoreCase = true) ||
+                    msg.contains("refresh", ignoreCase = true) ||
+                    msg.contains("denied", ignoreCase = true) ||
+                    msg.contains("forbidden", ignoreCase = true) ||
+                    msg.contains("权限")
+                )
+            ) {
+                resp = fetch(activeToken, false)
+                code = resp.optInt("code", -1)
+                msg = resp.optString("message")
+            }
             if (code != 200) {
-                throw IllegalStateException(resp.optString("message").ifBlank { "读取目录失败 (code=$code)" })
+                throw IllegalStateException(msg.ifBlank { "读取目录失败 (code=$code)" })
             }
             val arr: JSONArray = resp.optJSONObject("data")?.optJSONArray("content") ?: JSONArray()
             val list = ArrayList<OpenListItem>(arr.length())

@@ -6034,7 +6034,10 @@ private fun TvBoxPlayerSection(
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var playerError by remember { mutableStateOf<String?>(null) }
 
-    var fillZoomMode by remember { mutableStateOf(false) }
+    // 0=默认, 1=填充, 2=16:9, 3=4:3, 4=宽幅(21:9)
+    var aspectModeIndex by remember { mutableIntStateOf(0) }
+    val aspectModeLabels = remember { listOf("默认", "填充", "16:9", "4:3", "宽幅") }
+    val activeAspectLabel = aspectModeLabels.getOrElse(aspectModeIndex) { "默认" }
     var showControls by remember { mutableStateOf(true) }
     var controlTick by remember { mutableIntStateOf(0) }
     var lastControlFocusKey by remember { mutableStateOf("play_pause") }
@@ -6822,10 +6825,16 @@ private fun TvBoxPlayerSection(
             ),
         contentAlignment = Alignment.Center
     ) {
-        val activeResizeMode = if (fillZoomMode) {
-            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-        } else {
-            AspectRatioFrameLayout.RESIZE_MODE_FIT
+        val forcedAspectRatio: Float? = when (aspectModeIndex) {
+            2 -> 16f / 9f
+            3 -> 4f / 3f
+            4 -> 21f / 9f
+            else -> null
+        }
+        val activeResizeMode = when (aspectModeIndex) {
+            1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            2, 3, 4 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
         if (useNativeMediaPlayer) {
             BoxWithConstraints(
@@ -6840,17 +6849,18 @@ private fun TvBoxPlayerSection(
                     16f / 9f
                 }
                 val boxRatio = if (boxH.value > 0f) boxW.value / boxH.value else 16f / 9f
-                val videoModifier = if (fillZoomMode) {
-                    if (videoRatio > boxRatio) {
-                        Modifier.fillMaxHeight().aspectRatio(videoRatio)
+                val targetRatio = forcedAspectRatio ?: videoRatio
+                val videoModifier = if (aspectModeIndex == 1) {
+                    if (targetRatio > boxRatio) {
+                        Modifier.fillMaxHeight().aspectRatio(targetRatio)
                     } else {
-                        Modifier.fillMaxWidth().aspectRatio(videoRatio)
+                        Modifier.fillMaxWidth().aspectRatio(targetRatio)
                     }
                 } else {
-                    if (videoRatio > boxRatio) {
-                        Modifier.fillMaxWidth().aspectRatio(videoRatio)
+                    if (targetRatio > boxRatio) {
+                        Modifier.fillMaxWidth().aspectRatio(targetRatio)
                     } else {
-                        Modifier.fillMaxHeight().aspectRatio(videoRatio)
+                        Modifier.fillMaxHeight().aspectRatio(targetRatio)
                     }
                 }
                 AndroidView(
@@ -6883,32 +6893,47 @@ private fun TvBoxPlayerSection(
                 )
             }
         } else {
-            AndroidView(
-                factory = { ctx ->
-                    (android.view.LayoutInflater.from(ctx)
-                        .inflate(com.jaben.jtv.R.layout.tv_texture_player_view, null, false) as PlayerView).apply {
-                        player = exoPlayer
-                        useController = false
-                        resizeMode = activeResizeMode
-                        keepScreenOn = true
-                        setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-                        setKeepContentOnPlayerReset(true)
-                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                val boxRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 16f / 9f
+                val exoViewModifier = if (forcedAspectRatio != null) {
+                    if (forcedAspectRatio > boxRatio) {
+                        Modifier.fillMaxWidth().aspectRatio(forcedAspectRatio)
+                    } else {
+                        Modifier.fillMaxHeight().aspectRatio(forcedAspectRatio)
                     }
-                },
-                update = { pv ->
-                    if (pv.player !== exoPlayer) pv.player = exoPlayer
-                    if (pv.resizeMode != activeResizeMode) {
-                        pv.resizeMode = activeResizeMode
-                        pv.requestLayout()
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+                } else {
+                    Modifier.fillMaxSize()
+                }
+                AndroidView(
+                    factory = { ctx ->
+                        (android.view.LayoutInflater.from(ctx)
+                            .inflate(com.jaben.jtv.R.layout.tv_texture_player_view, null, false) as PlayerView).apply {
+                            player = exoPlayer
+                            useController = false
+                            resizeMode = activeResizeMode
+                            keepScreenOn = true
+                            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                            setKeepContentOnPlayerReset(true)
+                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        }
+                    },
+                    update = { pv ->
+                        if (pv.player !== exoPlayer) pv.player = exoPlayer
+                        if (pv.resizeMode != activeResizeMode) {
+                            pv.resizeMode = activeResizeMode
+                            pv.requestLayout()
+                        }
+                    },
+                    modifier = exoViewModifier
+                )
+            }
         }
 
         if (danmakuSettings.enabled && danmakuComments.isNotEmpty()) {
@@ -7265,7 +7290,7 @@ private fun TvBoxPlayerSection(
                 progressProvider = { currentPosMs to durationMs },
                 danmakuEnabled = danmakuSettings.enabled,
                 playbackSpeed = playbackSpeed,
-                aspectLabel = if (fillZoomMode) "填充" else "默认",
+                aspectLabel = activeAspectLabel,
                 hasEpisodePicker = onOpenEpisodePicker != null,
                 isLocalMedia = isLocalMedia,
                 playerPrefs = playerPrefs,
@@ -7296,7 +7321,7 @@ private fun TvBoxPlayerSection(
                 },
                 onCycleAspect = {
                     controlTick++
-                    fillZoomMode = !fillZoomMode
+                    aspectModeIndex = (aspectModeIndex + 1) % aspectModeLabels.size
                 },
                 onToggleShowClock = {
                     controlTick++
@@ -7561,11 +7586,11 @@ private fun TvBoxPlayerSection(
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable {
                                         controlTick++
-                                        fillZoomMode = !fillZoomMode
+                                        aspectModeIndex = (aspectModeIndex + 1) % aspectModeLabels.size
                                     }
                                     .padding(horizontal = 6.dp)
                             ) {
-                                Text(if (fillZoomMode) "填充" else "适应", color = Color.White, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                                Text(activeAspectLabel, color = Color.White, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                             }
                             Box(
                                 contentAlignment = Alignment.Center,
