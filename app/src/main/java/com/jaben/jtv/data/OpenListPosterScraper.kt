@@ -550,7 +550,9 @@ object OpenListPosterScraper {
                     )
                 }
             }
-            detailMemoryCache[cacheScopeKey] = detail
+            if (detail.content.isNotBlank() || detail.actor.isNotBlank() || detail.director.isNotBlank()) {
+                detailMemoryCache[cacheScopeKey] = detail
+            }
             if (detail.posterUrl.isNotBlank()) {
                 val appCtx = context.applicationContext
                 val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -662,7 +664,121 @@ object OpenListPosterScraper {
             .trim()
     }
 
+    private fun fetchDoubanRexxarDetail(subjectId: String): ScrapedMediaDetail? {
+        val endpoints = listOf(
+            "https://m.douban.com/rexxar/api/v2/tv/$subjectId",
+            "https://m.douban.com/rexxar/api/v2/movie/$subjectId"
+        )
+        for (apiUrl in endpoints) {
+            val detail = runCatching {
+                val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 4500
+                    readTimeout = 4500
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+                    setRequestProperty("Referer", "https://m.douban.com/movie/subject/$subjectId/")
+                    setRequestProperty("Accept", "application/json, text/plain, */*")
+                    setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9")
+                }
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    if (body.isBlank() || !body.trimStart().startsWith("{")) return@runCatching null
+                    val obj = org.json.JSONObject(body)
+                    val intro = obj.optString("intro").trim()
+                    val year = obj.optString("year").trim()
+                    val ratingVal = obj.optJSONObject("rating")?.optDouble("value", 0.0) ?: 0.0
+                    val rating = if (ratingVal > 0.0) String.format(java.util.Locale.ROOT, "%.1f", ratingVal) else ""
+
+                    fun joinNames(arrKey: String, limit: Int): String {
+                        val arr = obj.optJSONArray(arrKey) ?: return ""
+                        val out = ArrayList<String>()
+                        for (i in 0 until arr.length()) {
+                            val elem = arr.opt(i)
+                            val name = when (elem) {
+                                is org.json.JSONObject -> elem.optString("name").trim()
+                                is String -> elem.trim()
+                                else -> ""
+                            }
+                            if (name.isNotBlank() && name !in out) {
+                                out.add(name)
+                                if (out.size >= limit) break
+                            }
+                        }
+                        return out.joinToString(" / ")
+                    }
+
+                    val directors = joinNames("directors", 3)
+                    val actors = joinNames("actors", 6)
+                    val genres = joinNames("genres", 3)
+                    val area = joinNames("countries", 3)
+
+                    if (intro.isBlank() && actors.isBlank() && directors.isBlank()) null
+                    else ScrapedMediaDetail(
+                        year = year,
+                        area = area,
+                        director = directors,
+                        actor = actors,
+                        content = stripHtmlText(intro),
+                        typeName = genres,
+                        rating = rating
+                    )
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+            if (detail != null) return detail
+        }
+        return null
+    }
+
+    private fun parseDoubanLdJson(html: String): ScrapedMediaDetail? {
+        return runCatching {
+            val ldMatch = Regex("<script[^>]*type=\"application/ld\\+json\"[^>]*>([\\s\\S]*?)</script>", RegexOption.IGNORE_CASE).find(html)
+                ?: return@runCatching null
+            val obj = org.json.JSONObject(ldMatch.groupValues[1].trim())
+            val desc = obj.optString("description").trim()
+            fun joinPersons(key: String, limit: Int): String {
+                val arr = obj.optJSONArray(key) ?: return ""
+                val out = ArrayList<String>()
+                for (i in 0 until arr.length()) {
+                    val name = arr.optJSONObject(i)?.optString("name")?.trim().orEmpty()
+                        .substringBefore(' ')
+                    if (name.isNotBlank() && name !in out) {
+                        out.add(name)
+                        if (out.size >= limit) break
+                    }
+                }
+                return out.joinToString(" / ")
+            }
+            val directors = joinPersons("director", 3)
+            val actors = joinPersons("actor", 6)
+            val genreArr = obj.optJSONArray("genre")
+            val genres = buildList {
+                if (genreArr != null) {
+                    for (i in 0 until minOf(genreArr.length(), 3)) {
+                        val g = genreArr.optString(i).trim()
+                        if (g.isNotBlank()) add(g)
+                    }
+                }
+            }.joinToString(" / ")
+            val datePub = obj.optString("datePublished").trim()
+            val year = Regex("((?:19|20)\\d{2})").find(datePub)?.groupValues?.get(1).orEmpty()
+            val rating = obj.optJSONObject("aggregateRating")?.optString("ratingValue")?.trim().orEmpty()
+            if (desc.isBlank() && actors.isBlank() && directors.isBlank()) null
+            else ScrapedMediaDetail(
+                year = year,
+                director = directors,
+                actor = actors,
+                content = stripHtmlText(desc),
+                typeName = genres,
+                rating = rating
+            )
+        }.getOrNull()
+    }
+
     private fun fetchDoubanSubjectHtmlDetail(subjectId: String): ScrapedMediaDetail? {
+        fetchDoubanRexxarDetail(subjectId)?.let { return it }
         return runCatching {
             val url = "https://movie.douban.com/subject/$subjectId/"
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -677,6 +793,7 @@ object OpenListPosterScraper {
                 if (conn.responseCode !in 200..299) return@runCatching null
                 val html = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                 if (html.isBlank()) return@runCatching null
+                parseDoubanLdJson(html)?.let { return@runCatching it }
 
                 val summaryMatch = Regex("""property="v:summary"[^>]*>([\s\S]*?)</span>""", RegexOption.IGNORE_CASE).find(html)
                 val ogDescMatch = Regex("<meta\\s+property=\"og:description\"\\s+content=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(html)

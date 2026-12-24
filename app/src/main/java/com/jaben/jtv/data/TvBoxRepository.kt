@@ -3313,12 +3313,27 @@ class TvBoxRepository(context: Context) {
             ?.positionMs ?: 0L
     }
 
+    private fun openListHistoryDedupKey(vodId: String): String {
+        val clean = vodId.trim().replace(Regex("/+"), "/")
+        val hasVideoExt = Regex("(?i)\\.(?:mp4|mkv|avi|ts|m2ts|mov|flv|wmv|webm|rmvb|iso|mpg|mpeg|m4v)$").containsMatchIn(clean)
+        val folder = if (hasVideoExt) clean.substringBeforeLast('/') else clean
+        return folder.trimEnd('/').ifBlank { "/" }
+    }
+
+    private fun watchHistoryDedupKey(item: TvBoxWatchHistory): String {
+        return if (item.siteKey == "__openlist__" && item.vodId.contains('/')) {
+            "__openlist__|${openListHistoryDedupKey(item.vodId)}"
+        } else {
+            "${item.siteKey}|${item.vodId}"
+        }
+    }
+
     fun getWatchHistory(): List<TvBoxWatchHistory> {
         val raw = prefs.getString(KEY_HISTORY, null).orEmpty()
         if (raw.isBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
-            buildList {
+            val list = buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     add(
@@ -3337,11 +3352,14 @@ class TvBoxRepository(context: Context) {
                     )
                 }
             }.sortedByDescending { it.updatedAtMs }
+            val seen = HashSet<String>()
+            list.filter { seen.add(watchHistoryDedupKey(it)) }
         }.getOrDefault(emptyList())
     }
 
     fun saveWatchHistory(record: TvBoxWatchHistory) {
-        val existing = getWatchHistory().filterNot { it.siteKey == record.siteKey && it.vodId == record.vodId }
+        val newKey = watchHistoryDedupKey(record)
+        val existing = getWatchHistory().filterNot { watchHistoryDedupKey(it) == newKey }
         val updated = (listOf(record) + existing).take(60)
         val arr = JSONArray()
         updated.forEach { r ->
@@ -3377,7 +3395,7 @@ class TvBoxRepository(context: Context) {
                 editor.putString("tvbox_series_last_progress_map", lastObj.toString())
             }
         }
-        editor.apply()
+        editor.commit()
     }
 
     fun updateWatchHistoryPic(siteKey: String, vodId: String, vodPic: String): List<TvBoxWatchHistory> {

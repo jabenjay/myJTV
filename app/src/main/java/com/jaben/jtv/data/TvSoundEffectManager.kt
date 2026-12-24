@@ -22,7 +22,8 @@ import kotlin.math.sin
 object TvSoundEffectManager {
     private const val PREF_NAME = "jtv_ui_prefs"
     private const val KEY_ENABLED = "sound_effect_enabled"
-    private const val MIN_INTERVAL_MS = 42L
+    private const val MIN_INTERVAL_MS = 85L
+    private const val NAV_KEY_WINDOW_MS = 320L
 
     var enabled by mutableStateOf(true)
         private set
@@ -37,6 +38,14 @@ object TvSoundEffectManager {
     private var soundLoaded = false
     @Volatile
     private var lastPlayUptimeMs = 0L
+    @Volatile
+    private var lastNavKeyUptimeMs = 0L
+    @Volatile
+    private var lastNavKeyEventTimeMs = -1L
+    @Volatile
+    private var navKeySoundConsumed = true
+    @Volatile
+    private var suppressUntilUptimeMs = 0L
 
     fun init(context: Context) {
         val appCtx = context.applicationContext
@@ -82,6 +91,34 @@ object TvSoundEffectManager {
         }
     }
 
+    fun onKeyEvent(event: android.view.KeyEvent) {
+        if (event.action != android.view.KeyEvent.ACTION_DOWN) return
+        if (event.eventTime == lastNavKeyEventTimeMs) return
+        val code = event.keyCode
+        val isNavKey = code == android.view.KeyEvent.KEYCODE_DPAD_UP ||
+            code == android.view.KeyEvent.KEYCODE_DPAD_DOWN ||
+            code == android.view.KeyEvent.KEYCODE_DPAD_LEFT ||
+            code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT ||
+            code == android.view.KeyEvent.KEYCODE_TAB
+        if (isNavKey) {
+            lastNavKeyEventTimeMs = event.eventTime
+            lastNavKeyUptimeMs = SystemClock.uptimeMillis()
+            navKeySoundConsumed = false
+        } else {
+            // 确认、返回、菜单等非方向键不触发焦点移动提示音
+            navKeySoundConsumed = true
+            lastNavKeyUptimeMs = 0L
+        }
+    }
+
+    fun suppressFor(durationMs: Long) {
+        val until = SystemClock.uptimeMillis() + durationMs.coerceAtLeast(0L)
+        if (until > suppressUntilUptimeMs) {
+            suppressUntilUptimeMs = until
+        }
+        navKeySoundConsumed = true
+    }
+
     fun playMoveTick(context: Context? = null) {
         if (!enabled) return
         if (!initialized && context != null) {
@@ -90,7 +127,11 @@ object TvSoundEffectManager {
         val pool = soundPool ?: return
         if (!soundLoaded || tickSoundId == 0) return
         val now = SystemClock.uptimeMillis()
+        if (now < suppressUntilUptimeMs) return
+        if (navKeySoundConsumed) return
+        if (lastNavKeyUptimeMs == 0L || now - lastNavKeyUptimeMs > NAV_KEY_WINDOW_MS) return
         if (now - lastPlayUptimeMs < MIN_INTERVAL_MS) return
+        navKeySoundConsumed = true
         lastPlayUptimeMs = now
         runCatching {
             pool.play(tickSoundId, 0.36f, 0.36f, 1, 0, 1.0f)

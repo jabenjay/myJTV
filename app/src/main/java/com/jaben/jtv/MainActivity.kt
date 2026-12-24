@@ -130,6 +130,11 @@ class MainActivity : ComponentActivity() {
         (findViewById<View>(android.R.id.content) as? ViewGroup)?.setOnHierarchyChangeListener(listener)
     }
 
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        TvSoundEffectManager.onKeyEvent(event)
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onResume() {
         super.onResume()
         if (requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {

@@ -2183,7 +2183,7 @@ fun TvBoxScreen(
     }
 
     var activeSearchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    fun openVodItem(item: VodItem, resumeLine: Int = 0, resumeEp: Int = 0, resumePosMs: Long = 0L) {
+    fun openVodItem(item: VodItem, resumeLine: Int = 0, resumeEp: Int = 0, resumePosMs: Long = 0L, resumeEpName: String = "") {
         val openToken = ++detailLoadToken
         activeSearchJob?.cancel()
         activeSearchJob = null
@@ -2240,7 +2240,9 @@ fun TvBoxScreen(
                         Toast.makeText(context, "该网盘文件夹内未找到视频文件", Toast.LENGTH_SHORT).show()
                         return@onSuccess
                     }
-                    val targetIdx = (if (isLegacyFilePath) {
+                    val targetIdx = (if (resumeEpName.isNotBlank()) {
+                        videoList.indexOfFirst { it.name.equals(resumeEpName, ignoreCase = true) }.takeIf { it >= 0 }
+                    } else null) ?: (if (isLegacyFilePath) {
                         videoList.indexOfFirst { it.path == rawSavedPath }.takeIf { it >= 0 }
                     } else null) ?: resumeEp.coerceIn(0, videoList.lastIndex)
                     val episodes = videoList.map { v -> VodEpisode(name = v.name, url = v.path) }
@@ -4043,6 +4045,7 @@ fun TvBoxScreen(
                     val anyTopDialogOpen = showHistoryDialog || showSettingsDialog || showOrganizeDialog || showCloudDriveFallbackDialog || showAppSettingsDialog || showTopQrDialog || showSkipSettingsDialog || (pendingUpdateInfo != null)
                     LaunchedEffect(anyTopDialogOpen) {
                         if (!anyTopDialogOpen && pendingRestoreFocus != null) {
+                            com.jaben.jtv.data.TvSoundEffectManager.suppressFor(200L)
                             kotlinx.coroutines.delay(60L)
                             runCatching { pendingRestoreFocus?.requestFocus() }
                             pendingRestoreFocus = null
@@ -4050,14 +4053,17 @@ fun TvBoxScreen(
                     }
                     LaunchedEffect(selectedDetail, isSearchPage, anyTopDialogOpen) {
                         if (selectedDetail == null && !isSearchPage && !anyTopDialogOpen && pendingRestoreFocus == null) {
-                            kotlinx.coroutines.delay(60L)
-                            val targetKey = if (returningFromDetail) lastFocusedHomeVodKeyRef[0] else null
-                            returningFromDetail = false
-                            val posterReq = if (targetKey != null) homePosterKeyFocusRequesters[targetKey] else null
-                            if (posterReq != null) {
-                                runCatching { posterReq.requestFocus() }
-                            } else {
-                                runCatching { searchTabBtnFocus.requestFocus() }
+                            if (returningFromDetail) {
+                                com.jaben.jtv.data.TvSoundEffectManager.suppressFor(220L)
+                                kotlinx.coroutines.delay(60L)
+                                val targetKey = lastFocusedHomeVodKeyRef[0]
+                                returningFromDetail = false
+                                val posterReq = if (targetKey != null) homePosterKeyFocusRequesters[targetKey] else null
+                                if (posterReq != null) {
+                                    runCatching { posterReq.requestFocus() }
+                                } else {
+                                    runCatching { searchTabBtnFocus.requestFocus() }
+                                }
                             }
                         }
                     }
@@ -4467,6 +4473,15 @@ fun TvBoxScreen(
                                         }
                                     }
                                 },
+                                getEpisodePositionMs = { folderPath, epName, epIdx ->
+                                    val normFolder = folderPath.trim().replace(Regex("/+"), "/").trimEnd('/').ifBlank { "/" }
+                                    val parts = normFolder.split('/').map { it.trim() }.filter { it.isNotBlank() }
+                                    val seasonLike = Regex("^(?:s\\d{1,2}|season\\s*\\d{1,2}|第[一二三四五六七八九十\\d]+[季部])$", RegexOption.IGNORE_CASE)
+                                    val displayName = parts.lastOrNull { !seasonLike.matches(it) }
+                                        ?: parts.lastOrNull()
+                                        ?: epName.substringBeforeLast('.').ifBlank { epName }
+                                    repo.findSavedEpisodePosition(displayName, epName, epIdx)
+                                },
                                 hubFirstCardFocusRequester = openListHubFirstFocus,
                                 onExit = { isOpenListPage = false },
                                 modifier = Modifier.fillMaxWidth().weight(1f)
@@ -4768,7 +4783,8 @@ fun TvBoxScreen(
                                                                         ),
                                                                         resumeLine = h.lineIndex,
                                                                         resumeEp = h.episodeIndex,
-                                                                        resumePosMs = h.positionMs
+                                                                        resumePosMs = h.positionMs,
+                                                                        resumeEpName = h.episodeName
                                                                     )
                                                                 },
                                                                 focusScale = 1.055f,
@@ -8408,11 +8424,14 @@ private fun TvBoxVodMetaCard(detail: VodDetail) {
             if (meta.isNotBlank()) {
                 TvSingleLineText(meta, fontSize = 13.sp, color = TvFocusBorderColor, fontWeight = FontWeight.Medium)
             }
+            if (detail.item.vodDirector.isNotBlank()) {
+                TvSingleLineText("导演：${detail.item.vodDirector}", fontSize = 12.5.sp, color = TvTextSecondary)
+            }
             if (detail.item.vodActor.isNotBlank()) {
-                TvSingleLineText("主演：${detail.item.vodActor}", fontSize = 12.5.sp, color = TvTextSecondary)
+                Text("主演：${detail.item.vodActor}", fontSize = 12.5.sp, lineHeight = 16.sp, color = TvTextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             if (detail.item.vodContent.isNotBlank()) {
-                Text(detail.item.vodContent, fontSize = 12.5.sp, lineHeight = 16.sp, color = TvTextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(detail.item.vodContent, fontSize = 12.5.sp, lineHeight = 16.5.sp, color = TvTextSecondary, maxLines = 4, overflow = TextOverflow.Ellipsis)
             }
         }
     }

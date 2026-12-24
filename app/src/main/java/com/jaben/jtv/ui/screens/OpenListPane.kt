@@ -25,6 +25,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -82,6 +83,7 @@ fun OpenListPane(
     onCredentialsChange: (OpenListCredentials) -> Unit,
     onPlayVideo: (folderPath: String, folderItems: List<OpenListItem>, target: OpenListItem) -> Unit,
     onExit: () -> Unit,
+    getEpisodePositionMs: (folderPath: String, episodeName: String, episodeIndex: Int) -> Long = { _, _, _ -> 0L },
     hubFirstCardFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier
 ) {
@@ -133,6 +135,7 @@ fun OpenListPane(
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
     var pendingFocusFirst by remember { mutableStateOf(false) }
+    val transitionFocusAnchor = remember { FocusRequester() }
 
     fun rememberFocusInDir(dir: String, itemPath: String) {
         val normDir = dir.ifBlank { "/" }
@@ -144,6 +147,7 @@ fun OpenListPane(
 
     LaunchedEffect(pendingFocusFirst, isLoading, currentPath, items.size, viewMode, pageMode) {
         if (pendingFocusFirst && pageMode == "browser" && !isLoading && items.isNotEmpty()) {
+            com.jaben.jtv.data.TvSoundEffectManager.suppressFor(240L)
             val normDir = currentPath.ifBlank { "/" }
             val lastWatchedInDir = OpenListLastWatchedStore.get(context, activeAccount.id, activeAccount.serverUrl, normDir)
             val savedPath = focusedPathByDir[normDir]
@@ -158,10 +162,12 @@ fun OpenListPane(
             } else {
                 runCatching { gridState.scrollToItem(targetIdx) }
             }
-            withFrameNanos { }
             if (runCatching { itemFocusRequesters[targetPath]?.requestFocus() }.isFailure) {
-                kotlinx.coroutines.delay(24)
-                runCatching { itemFocusRequesters[targetPath]?.requestFocus() }
+                withFrameNanos { }
+                if (runCatching { itemFocusRequesters[targetPath]?.requestFocus() }.isFailure) {
+                    kotlinx.coroutines.delay(20)
+                    runCatching { itemFocusRequesters[targetPath]?.requestFocus() }
+                }
             }
             pendingFocusFirst = false
         }
@@ -195,7 +201,9 @@ fun OpenListPane(
         val normPath = path.ifBlank { "/" }
         val cached = if (!refresh) OpenListDirCache.get(creds.id, normPath) else null
         if (cached != null) {
-            // 命中内存缓存：同步切换目录且不置 isLoading=true，避免卸载列表把焦点弹回左上角 JTV
+            // 命中内存缓存：先将焦点暂存至隐形锚点，再同步切换目录，避免旧项卸载时焦点闪回左上角 JTV
+            com.jaben.jtv.data.TvSoundEffectManager.suppressFor(280L)
+            runCatching { transitionFocusAnchor.requestFocus() }
             activeAccount = creds
             onCredentialsChange(creds)
             currentPath = normPath
@@ -214,6 +222,8 @@ fun OpenListPane(
             val res = OpenListClient.listDir(context, creds, normPath, refresh)
             isLoading = false
             res.onSuccess { list ->
+                com.jaben.jtv.data.TvSoundEffectManager.suppressFor(280L)
+                runCatching { transitionFocusAnchor.requestFocus() }
                 OpenListDirCache.put(creds.id, normPath, list)
                 refreshAccounts()
                 val latest = accounts.firstOrNull { it.id == creds.id } ?: creds
@@ -567,12 +577,20 @@ fun OpenListPane(
                         )
                     }
                 } else if (viewMode == "list") {
+                    Box(
+                        modifier = Modifier
+                            .size(1.dp)
+                            .alpha(0f)
+                            .focusRequester(transitionFocusAnchor)
+                            .focusable()
+                    )
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxWidth().weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 24.dp)
                     ) {
+                        val videoIdxByPath = items.filter { it.isVideo }.mapIndexed { idx, v -> v.path to idx }.toMap()
                         lazyColumnItemsIndexed(items = items, key = { _, it -> it.path }) { _, item ->
                             val req = remember(item.path) { FocusRequester() }
                             DisposableEffect(item.path, req) {
@@ -583,10 +601,14 @@ fun OpenListPane(
                                     }
                                 }
                             }
+                            val rowWatchedMs = if (item.isVideo) {
+                                getEpisodePositionMs(currentPath, item.name, videoIdxByPath[item.path] ?: 0)
+                            } else 0L
                             OpenListListRow(
                                 item = item,
                                 credentials = activeAccount,
                                 isLastWatched = item.isVideo && !lastWatchedPath.isNullOrBlank() && item.path == lastWatchedPath,
+                                watchedPositionMs = rowWatchedMs,
                                 modifier = Modifier.focusRequester(req),
                                 onClick = {
                                     rememberFocusInDir(currentPath, item.path)
@@ -604,6 +626,13 @@ fun OpenListPane(
                         }
                     }
                 } else {
+                    Box(
+                        modifier = Modifier
+                            .size(1.dp)
+                            .alpha(0f)
+                            .focusRequester(transitionFocusAnchor)
+                            .focusable()
+                    )
                     LazyVerticalGrid(
                         state = gridState,
                         columns = GridCells.Fixed(5),
@@ -612,6 +641,7 @@ fun OpenListPane(
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 24.dp)
                     ) {
+                        val gridVideoIdxByPath = items.filter { it.isVideo }.mapIndexed { idx, v -> v.path to idx }.toMap()
                         itemsIndexed(items = items, key = { _, it -> it.path }) { _, item ->
                             val req = remember(item.path) { FocusRequester() }
                             DisposableEffect(item.path, req) {
@@ -622,10 +652,14 @@ fun OpenListPane(
                                     }
                                 }
                             }
+                            val cardWatchedMs = if (item.isVideo) {
+                                getEpisodePositionMs(currentPath, item.name, gridVideoIdxByPath[item.path] ?: 0)
+                            } else 0L
                             OpenListGridCard(
                                 item = item,
                                 credentials = activeAccount,
                                 isLastWatched = item.isVideo && !lastWatchedPath.isNullOrBlank() && item.path == lastWatchedPath,
+                                watchedPositionMs = cardWatchedMs,
                                 modifier = Modifier.focusRequester(req),
                                 onClick = {
                                     rememberFocusInDir(currentPath, item.path)
@@ -1384,11 +1418,26 @@ private fun OpenListThumb(
     }
 }
 
+private val OPENLIST_BADGE_GRAY_BG = Color(0xBD4B5563)
+
+private fun formatOpenListWatchTime(positionMs: Long): String {
+    val totalSec = (positionMs / 1000L).coerceAtLeast(0L)
+    val hours = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hours > 0L) {
+        String.format(java.util.Locale.ROOT, "%d:%02d:%02d", hours, mins, secs)
+    } else {
+        String.format(java.util.Locale.ROOT, "%02d:%02d", mins, secs)
+    }
+}
+
 @Composable
 private fun OpenListListRow(
     item: OpenListItem,
     credentials: OpenListCredentials,
     isLastWatched: Boolean = false,
+    watchedPositionMs: Long = 0L,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -1431,11 +1480,26 @@ private fun OpenListListRow(
                             if (focused) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 350) else Modifier
                         )
                     )
+                    if (watchedPositionMs >= 3000L) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(OPENLIST_BADGE_GRAY_BG)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            TvSingleLineText(
+                                text = formatOpenListWatchTime(watchedPositionMs),
+                                color = Color.White,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
                     if (isLastWatched) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(5.dp))
-                                .background(Color(0xE61E88E5))
+                                .background(OPENLIST_BADGE_GRAY_BG)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             TvSingleLineText(
@@ -1485,6 +1549,7 @@ private fun OpenListGridCard(
     item: OpenListItem,
     credentials: OpenListCredentials,
     isLastWatched: Boolean = false,
+    watchedPositionMs: Long = 0L,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -1505,13 +1570,30 @@ private fun OpenListGridCard(
                     modifier = Modifier.fillMaxSize(),
                     iconSize = 38
                 )
+                if (watchedPositionMs >= 3000L) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(OPENLIST_BADGE_GRAY_BG)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        TvSingleLineText(
+                            text = formatOpenListWatchTime(watchedPositionMs),
+                            color = Color.White,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
                 if (isLastWatched) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(6.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xE61E88E5))
+                            .background(OPENLIST_BADGE_GRAY_BG)
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         TvSingleLineText(

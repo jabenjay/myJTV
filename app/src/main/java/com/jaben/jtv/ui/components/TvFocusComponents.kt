@@ -268,6 +268,7 @@ fun TvFocusCard(
                 }
             }
             .onPreviewKeyEvent { ev ->
+                TvSoundEffectManager.onKeyEvent(ev.nativeKeyEvent)
                 if (enabled && isDpadConfirmKey(ev.nativeKeyEvent.keyCode)) {
                     if (onLongClick != null) {
                         when (ev.type) {
