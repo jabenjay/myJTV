@@ -649,20 +649,16 @@ object OpenListPosterScraper {
 
     private fun stripHtmlText(raw: String): String {
         return raw
-            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "
-")
+            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
             .replace(Regex("""<[^>]+>"""), "")
             .replace("&nbsp;", " ")
             .replace("&amp;", "&")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
-            .replace("&quot;", """)
+            .replace("&quot;", "\"")
             .replace("&#39;", "'")
-            .replace(Regex("""[ 	]+"""), " ")
-            .replace(Regex("""
-\s*
-+"""), "
-")
+            .replace(Regex("""[ \t]+"""), " ")
+            .replace(Regex("""\n\s*\n+"""), "\n")
             .trim()
     }
 
@@ -683,7 +679,7 @@ object OpenListPosterScraper {
                 if (html.isBlank()) return@runCatching null
 
                 val summaryMatch = Regex("""property="v:summary"[^>]*>([\s\S]*?)</span>""", RegexOption.IGNORE_CASE).find(html)
-                val ogDescMatch = Regex("""<meta\s+property="og:description"\s+content="([^"]+)"""", RegexOption.IGNORE_CASE).find(html)
+                val ogDescMatch = Regex("<meta\\s+property=\"og:description\"\\s+content=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(html)
                 val content = stripHtmlText(summaryMatch?.groupValues?.get(1) ?: ogDescMatch?.groupValues?.get(1).orEmpty())
 
                 val directors = Regex("""rel="v:directedBy"[^>]*>([^<]+)</a>""", RegexOption.IGNORE_CASE)
@@ -694,8 +690,7 @@ object OpenListPosterScraper {
                     .findAll(html).map { stripHtmlText(it.groupValues[1]) }.filter { it.isNotBlank() }.distinct().take(3).joinToString(" / ")
                 val year = Regex("""class="year"[^>]*>\(?((?:19|20)\d{2})\)?</span>""", RegexOption.IGNORE_CASE)
                     .find(html)?.groupValues?.get(1).orEmpty()
-                val area = Regex("""制片国家/地区:</span>\s*([^<
-]+)""")
+                val area = Regex("""制片国家/地区:</span>\s*([^<\n]+)""")
                     .find(html)?.groupValues?.get(1)?.let { stripHtmlText(it) }.orEmpty()
                 val rating = Regex("""property="v:average"[^>]*>([0-9.]+)</strong>""", RegexOption.IGNORE_CASE)
                     .find(html)?.groupValues?.get(1).orEmpty()

@@ -2230,7 +2230,7 @@ fun TvBoxScreen(
                     ?: folderParts.lastOrNull()
                     ?: item.vodName.ifBlank { "OpenList" }
                 OpenListThumbThrottle.isVideoPlaybackActive = true
-                val dirRes = OpenListClient.listDir(context, openListCreds, folderPath, refresh = false)
+                val dirRes = com.jaben.jtv.data.OpenListClient.listDir(context, openListCreds, folderPath, refresh = false)
                 if (openToken != detailLoadToken) return@launch
                 dirRes.onSuccess { list ->
                     val videoList = list.filter { it.isVideo }

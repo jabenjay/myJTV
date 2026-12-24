@@ -82,6 +82,7 @@ fun OpenListPane(
     onCredentialsChange: (OpenListCredentials) -> Unit,
     onPlayVideo: (folderPath: String, folderItems: List<OpenListItem>, target: OpenListItem) -> Unit,
     onExit: () -> Unit,
+    hubFirstCardFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -477,6 +478,7 @@ fun OpenListPane(
             "hub" -> {
                 OpenListHubGrid(
                     accounts = accounts,
+                    firstCardFocusRequester = hubFirstCardFocusRequester,
                     onOpenAccount = { openAccount(it) },
                     onAddClick = { openAddForm() },
                     modifier = Modifier.fillMaxWidth().weight(1f)
@@ -661,6 +663,7 @@ private fun OpenListHubGrid(
     accounts: List<OpenListCredentials>,
     onOpenAccount: (OpenListCredentials) -> Unit,
     onAddClick: () -> Unit,
+    firstCardFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier
 ) {
     LazyVerticalGrid(
@@ -670,7 +673,7 @@ private fun OpenListHubGrid(
         verticalArrangement = Arrangement.spacedBy(18.dp),
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 24.dp)
     ) {
-        itemsIndexed(items = accounts, key = { _, a -> a.id }) { _, acc ->
+        itemsIndexed(items = accounts, key = { _, a -> a.id }) { idx, acc ->
             TvFocusCard(
                 onClick = { onOpenAccount(acc) },
                 focusScale = 1.035f,
@@ -678,6 +681,7 @@ private fun OpenListHubGrid(
                 containerColor = TvSurfaceDark.copy(alpha = 0.94f),
                 focusedBorderColor = TvFocusBorderColor,
                 focusedBorderWidth = 2.5.dp,
+                focusRequester = if (idx == 0) firstCardFocusRequester else null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(176.dp)
