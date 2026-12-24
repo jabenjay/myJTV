@@ -120,6 +120,9 @@ fun OpenListPane(
         )
     }
     var viewMode by remember { mutableStateOf(OpenListClient.loadViewMode(context)) } // "list" | "grid"
+    val lastWatchedPath = remember(activeAccount.id, activeAccount.serverUrl, currentPath, items.size) {
+        OpenListLastWatchedStore.get(context, activeAccount.id, activeAccount.serverUrl, currentPath)
+    }
 
     var viewingImageIndex by remember { mutableStateOf<Int?>(null) }
     val imageItems = remember(items) { items.filter { it.isImage } }
@@ -140,10 +143,14 @@ fun OpenListPane(
 
     LaunchedEffect(pendingFocusFirst, isLoading, currentPath, items.size, viewMode, pageMode) {
         if (pendingFocusFirst && pageMode == "browser" && !isLoading && items.isNotEmpty()) {
-            val savedPath = focusedPathByDir[currentPath.ifBlank { "/" }]
-            val targetIdx = if (!savedPath.isNullOrBlank()) {
-                items.indexOfFirst { it.path == savedPath }.takeIf { it >= 0 } ?: 0
-            } else 0
+            val normDir = currentPath.ifBlank { "/" }
+            val lastWatchedInDir = OpenListLastWatchedStore.get(context, activeAccount.id, activeAccount.serverUrl, normDir)
+            val savedPath = focusedPathByDir[normDir]
+            val targetIdx = (if (!lastWatchedInDir.isNullOrBlank()) {
+                items.indexOfFirst { it.isVideo && it.path == lastWatchedInDir }.takeIf { it >= 0 }
+            } else null) ?: (if (!savedPath.isNullOrBlank()) {
+                items.indexOfFirst { it.path == savedPath }.takeIf { it >= 0 }
+            } else null) ?: 0
             val targetPath = items[targetIdx].path
             if (viewMode == "list") {
                 runCatching { listState.scrollToItem(targetIdx) }
@@ -577,6 +584,7 @@ fun OpenListPane(
                             OpenListListRow(
                                 item = item,
                                 credentials = activeAccount,
+                                isLastWatched = item.isVideo && !lastWatchedPath.isNullOrBlank() && item.path == lastWatchedPath,
                                 modifier = Modifier.focusRequester(req),
                                 onClick = {
                                     rememberFocusInDir(currentPath, item.path)
@@ -615,6 +623,7 @@ fun OpenListPane(
                             OpenListGridCard(
                                 item = item,
                                 credentials = activeAccount,
+                                isLastWatched = item.isVideo && !lastWatchedPath.isNullOrBlank() && item.path == lastWatchedPath,
                                 modifier = Modifier.focusRequester(req),
                                 onClick = {
                                     rememberFocusInDir(currentPath, item.path)
@@ -1050,6 +1059,48 @@ object OpenListThumbThrottle {
     var isVideoPlaybackActive: Boolean = false
 }
 
+// 记录每个 OpenList 文件夹内上一次播放的视频文件（持久化到 SharedPreferences，切集/重启后均保留）
+object OpenListLastWatchedStore {
+    private const val PREFS_NAME = "jtv_openlist_last_watched"
+
+    private fun normDir(path: String): String {
+        val trimmed = path.trim().replace(Regex("/+"), "/")
+        if (trimmed.isBlank() || trimmed == "/") return "/"
+        return trimmed.trimEnd('/').ifBlank { "/" }
+    }
+
+    private fun parentDirOf(filePath: String): String {
+        val norm = filePath.trim().replace(Regex("/+"), "/").trimEnd('/')
+        val idx = norm.lastIndexOf('/')
+        return if (idx <= 0) "/" else normDir(norm.substring(0, idx))
+    }
+
+    fun save(context: android.content.Context, accountId: String, serverUrl: String, filePath: String) {
+        if (filePath.isBlank()) return
+        val dir = parentDirOf(filePath)
+        val editor = context.applicationContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE).edit()
+        if (accountId.isNotBlank()) {
+            editor.putString("acc|$accountId|$dir", filePath)
+        }
+        if (serverUrl.isNotBlank()) {
+            editor.putString("srv|${serverUrl.trim().trimEnd('/')}|$dir", filePath)
+        }
+        editor.apply()
+    }
+
+    fun get(context: android.content.Context, accountId: String, serverUrl: String, dirPath: String): String? {
+        val dir = normDir(dirPath)
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+        if (accountId.isNotBlank()) {
+            prefs.getString("acc|$accountId|$dir", null)?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        if (serverUrl.isNotBlank()) {
+            prefs.getString("srv|${serverUrl.trim().trimEnd('/')}|$dir", null)?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return null
+    }
+}
+
 // 内存目录缓存（跨播放器返回保留）：返回上一级或从播放器退回时零延迟恢复列表，防止卸载列表导致焦点先跳到左上角 JTV
 private object OpenListDirCache {
     private val map = java.util.concurrent.ConcurrentHashMap<String, List<OpenListItem>>()
@@ -1333,6 +1384,7 @@ private fun OpenListThumb(
 private fun OpenListListRow(
     item: OpenListItem,
     credentials: OpenListCredentials,
+    isLastWatched: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -1358,20 +1410,39 @@ private fun OpenListListRow(
                 iconSize = 26
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = item.name,
-                    color = TvTextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = if (focused) TextOverflow.Clip else TextOverflow.Ellipsis,
-                    modifier = if (focused) {
-                        Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 350)
-                    } else {
-                        Modifier
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = item.name,
+                        color = TvTextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = if (focused) TextOverflow.Clip else TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false).then(
+                            if (focused) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 350) else Modifier
+                        )
+                    )
+                    if (isLastWatched) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(Color(0xE61E88E5))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            TvSingleLineText(
+                                text = "上次观看",
+                                color = Color.White,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
-                )
+                }
                 val meta = buildString {
                     append(
                         when {
@@ -1409,6 +1480,7 @@ private fun OpenListListRow(
 private fun OpenListGridCard(
     item: OpenListItem,
     credentials: OpenListCredentials,
+    isLastWatched: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -1429,6 +1501,23 @@ private fun OpenListGridCard(
                     modifier = Modifier.fillMaxSize(),
                     iconSize = 38
                 )
+                if (isLastWatched) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xE61E88E5))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        TvSingleLineText(
+                            text = "上次观看",
+                            color = Color.White,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
                 val badge = when {
                     item.isDir -> "文件夹"
                     item.isVideo -> OpenListClient.formatSize(item.size).ifBlank { "视频" }

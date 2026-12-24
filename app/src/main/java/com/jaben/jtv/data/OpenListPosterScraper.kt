@@ -18,6 +18,18 @@ import java.util.concurrent.ConcurrentHashMap
  * - 内存 + SharedPreferences 持久化缓存（未命中缓存 24 小时，避免重复请求非影视目录）
  * - 并发限流（Semaphore(2)），避免浏览大目录时触发接口限流
  */
+data class ScrapedMediaDetail(
+    val title: String = "",
+    val posterUrl: String = "",
+    val year: String = "",
+    val area: String = "",
+    val director: String = "",
+    val actor: String = "",
+    val content: String = "",
+    val typeName: String = "",
+    val rating: String = ""
+)
+
 object OpenListPosterScraper {
     private const val PREFS_NAME = "jtv_poster_scraper_cache"
     private const val MISS_TTL_MS = 6L * 60L * 60L * 1000L
@@ -26,6 +38,7 @@ object OpenListPosterScraper {
     private const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
     private val memoryCache = ConcurrentHashMap<String, String>()
+    private val detailMemoryCache = ConcurrentHashMap<String, ScrapedMediaDetail>()
     private val fetchSem = Semaphore(4)
 
     private val mediaExts = setOf(
@@ -467,5 +480,239 @@ object OpenListPosterScraper {
                 conn.disconnect()
             }
         }.getOrDefault(null to null)
+    }
+
+    /**
+     * 根据文件夹名刮削完整的豆瓣影视详情（海报、年份、地区、类型、评分、导演、主演、简介）。
+     * 用于 OpenList 小窗播放页右侧详情展示。
+     */
+    suspend fun scrapeDetail(context: Context, name: String, path: String = ""): ScrapedMediaDetail? = withContext(Dispatchers.IO) {
+        val candidates = extractSearchCandidates(name, path)
+        if (candidates.isEmpty()) return@withContext null
+        val selfTargetSeq = extractSequelNumber(stripMediaExt(name))
+        val cacheScopeKey = if (selfTargetSeq != null) {
+            "seq${selfTargetSeq}_${candidates.first().lowercase()}"
+        } else {
+            candidates.first().lowercase()
+        }
+        detailMemoryCache[cacheScopeKey]?.let { return@withContext it }
+
+        fetchSem.withPermit {
+            detailMemoryCache[cacheScopeKey]?.let { return@withPermit it }
+            var bestId = ""
+            var bestTitle = ""
+            var bestYear = ""
+            var bestPoster = ""
+            var fallbackSubject: Triple<String, String, Pair<String, String>>? = null // id, title, year to img
+
+            for (q in candidates) {
+                val qSeq = selfTargetSeq ?: extractSequelNumber(q)
+                val (exactObj, firstObj) = queryDoubanSuggestObjectPair(q, qSeq)
+                if (exactObj != null) {
+                    bestId = exactObj.optString("id").trim()
+                    bestTitle = exactObj.optString("title").trim()
+                    bestYear = exactObj.optString("year").trim()
+                    bestPoster = normalizeDoubanPoster(exactObj.optString("img"))
+                    break
+                }
+                if (fallbackSubject == null && firstObj != null) {
+                    fallbackSubject = Triple(
+                        firstObj.optString("id").trim(),
+                        firstObj.optString("title").trim(),
+                        firstObj.optString("year").trim() to normalizeDoubanPoster(firstObj.optString("img"))
+                    )
+                }
+            }
+            if (bestId.isBlank() && fallbackSubject != null) {
+                bestId = fallbackSubject.first
+                bestTitle = fallbackSubject.second
+                bestYear = fallbackSubject.third.first
+                bestPoster = fallbackSubject.third.second
+            }
+            if (bestId.isBlank() && bestPoster.isBlank()) return@withPermit null
+
+            var detail = ScrapedMediaDetail(
+                title = bestTitle,
+                posterUrl = bestPoster,
+                year = bestYear
+            )
+            if (bestId.isNotBlank()) {
+                val enriched = fetchDoubanSubjectHtmlDetail(bestId)
+                if (enriched != null) {
+                    detail = detail.copy(
+                        year = enriched.year.ifBlank { detail.year },
+                        area = enriched.area,
+                        director = enriched.director,
+                        actor = enriched.actor,
+                        content = enriched.content,
+                        typeName = enriched.typeName,
+                        rating = enriched.rating
+                    )
+                }
+            }
+            detailMemoryCache[cacheScopeKey] = detail
+            if (detail.posterUrl.isNotBlank()) {
+                val appCtx = context.applicationContext
+                val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                memoryCache[cacheScopeKey] = detail.posterUrl
+                saveCacheEntry(prefs, "p5_$cacheScopeKey", detail.posterUrl, "m5_$cacheScopeKey")
+            }
+            detail
+        }
+    }
+
+    private fun normalizeDoubanPoster(raw: String): String {
+        var img = raw.trim()
+        if (img.isBlank()) return ""
+        if (img.startsWith("//")) img = "https:$img"
+        if (img.startsWith("http://", ignoreCase = true)) {
+            img = "https://" + img.drop(7)
+        }
+        return img.replace("/s_ratio_poster/", "/m_ratio_poster/")
+    }
+
+    private fun queryDoubanSuggestObjectPair(query: String, targetSeqOverride: Int? = null): Pair<org.json.JSONObject?, org.json.JSONObject?> {
+        return runCatching {
+            val enc = URLEncoder.encode(query, "UTF-8")
+            val apiUrl = "https://movie.douban.com/j/subject_suggest?q=$enc"
+            val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4500
+                readTimeout = 4500
+                setRequestProperty("User-Agent", UA)
+                setRequestProperty("Referer", DOUBAN_REFERER)
+                setRequestProperty("Accept", "application/json, text/plain, */*")
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null to null
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                if (body.isBlank() || !body.trimStart().startsWith("[")) return@runCatching null to null
+                val arr = JSONArray(body)
+                val targetSeq = targetSeqOverride ?: extractSequelNumber(query)
+                val targetCn = targetSeq?.let { intToChineseNum(it) }
+                val targetRomans = targetSeq?.let { romanVariants(it) }.orEmpty()
+
+                var bestExact: org.json.JSONObject? = null
+                var bestExactScore = Int.MIN_VALUE
+                var firstValid: org.json.JSONObject? = null
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val type = obj.optString("type").lowercase()
+                    if (type.isNotBlank() && type != "movie" && type != "tv") continue
+                    val img = obj.optString("img").trim()
+                    if (img.isBlank()) continue
+                    if (img.contains("movie_default", ignoreCase = true) ||
+                        img.contains("tv_default", ignoreCase = true) ||
+                        img.contains("default_small", ignoreCase = true)
+                    ) continue
+                    if (firstValid == null) firstValid = obj
+
+                    val title = obj.optString("title").trim()
+                    val subTitle = obj.optString("sub_title").trim()
+                    val combinedLow = "$title $subTitle".lowercase()
+                    val candSeq = extractSequelNumber(title) ?: extractSequelNumber(subTitle)
+                    var score = (arr.length() - i) * 2
+                    if (targetSeq != null) {
+                        val hasExactCn = targetCn != null && (
+                            title.contains("第${targetCn}部") ||
+                            title.contains("第${targetCn}季") ||
+                            subTitle.contains("第${targetCn}部") ||
+                            subTitle.contains("第${targetCn}季") ||
+                            title.endsWith(targetCn)
+                        )
+                        val hasExactDigit = title.contains("第${targetSeq}部") ||
+                            title.contains("第${targetSeq}季") ||
+                            Regex("(?i)(?:^|[^a-z0-9])season[\\s._-]*${targetSeq}(?=$|[^0-9])").containsMatchIn(combinedLow) ||
+                            candSeq == targetSeq
+                        val hasExactRoman = targetRomans.any { r ->
+                            Regex("(?i)(?:^|[\\s·:-])$r(?:$|[\\s·:-])").containsMatchIn(title.lowercase())
+                        }
+                        if (hasExactDigit || hasExactCn || hasExactRoman) {
+                            score += 100
+                        } else if (targetSeq == 1 && candSeq == null && !Regex("第[二三四五六七八九十2-9][部季]").containsMatchIn(title)) {
+                            score += 60
+                        } else {
+                            continue
+                        }
+                    }
+                    if (score > bestExactScore) {
+                        bestExactScore = score
+                        bestExact = obj
+                    }
+                }
+                bestExact to firstValid
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(null to null)
+    }
+
+    private fun stripHtmlText(raw: String): String {
+        return raw
+            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "
+")
+            .replace(Regex("""<[^>]+>"""), "")
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", """)
+            .replace("&#39;", "'")
+            .replace(Regex("""[ 	]+"""), " ")
+            .replace(Regex("""
+\s*
++"""), "
+")
+            .trim()
+    }
+
+    private fun fetchDoubanSubjectHtmlDetail(subjectId: String): ScrapedMediaDetail? {
+        return runCatching {
+            val url = "https://movie.douban.com/subject/$subjectId/"
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4500
+                readTimeout = 4500
+                setRequestProperty("User-Agent", UA)
+                setRequestProperty("Referer", DOUBAN_REFERER)
+                setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val html = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                if (html.isBlank()) return@runCatching null
+
+                val summaryMatch = Regex("""property="v:summary"[^>]*>([\s\S]*?)</span>""", RegexOption.IGNORE_CASE).find(html)
+                val ogDescMatch = Regex("""<meta\s+property="og:description"\s+content="([^"]+)"""", RegexOption.IGNORE_CASE).find(html)
+                val content = stripHtmlText(summaryMatch?.groupValues?.get(1) ?: ogDescMatch?.groupValues?.get(1).orEmpty())
+
+                val directors = Regex("""rel="v:directedBy"[^>]*>([^<]+)</a>""", RegexOption.IGNORE_CASE)
+                    .findAll(html).map { stripHtmlText(it.groupValues[1]) }.filter { it.isNotBlank() }.distinct().take(3).joinToString(" / ")
+                val actors = Regex("""rel="v:starring"[^>]*>([^<]+)</a>""", RegexOption.IGNORE_CASE)
+                    .findAll(html).map { stripHtmlText(it.groupValues[1]) }.filter { it.isNotBlank() }.distinct().take(5).joinToString(" / ")
+                val genres = Regex("""property="v:genre"[^>]*>([^<]+)</span>""", RegexOption.IGNORE_CASE)
+                    .findAll(html).map { stripHtmlText(it.groupValues[1]) }.filter { it.isNotBlank() }.distinct().take(3).joinToString(" / ")
+                val year = Regex("""class="year"[^>]*>\(?((?:19|20)\d{2})\)?</span>""", RegexOption.IGNORE_CASE)
+                    .find(html)?.groupValues?.get(1).orEmpty()
+                val area = Regex("""制片国家/地区:</span>\s*([^<
+]+)""")
+                    .find(html)?.groupValues?.get(1)?.let { stripHtmlText(it) }.orEmpty()
+                val rating = Regex("""property="v:average"[^>]*>([0-9.]+)</strong>""", RegexOption.IGNORE_CASE)
+                    .find(html)?.groupValues?.get(1).orEmpty()
+
+                if (content.isBlank() && actors.isBlank() && directors.isBlank() && rating.isBlank()) null
+                else ScrapedMediaDetail(
+                    year = year,
+                    area = area,
+                    director = directors,
+                    actor = actors,
+                    content = content,
+                    typeName = genres,
+                    rating = rating
+                )
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
     }
 }

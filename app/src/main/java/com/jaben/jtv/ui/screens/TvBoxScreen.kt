@@ -1220,6 +1220,7 @@ fun TvBoxScreen(
     val organizeBtnFocus = remember { FocusRequester() }
     val topQrCardFocus = remember { FocusRequester() }
     val openListBtnFocus = remember { FocusRequester() }
+    val openListHubFirstFocus = remember { FocusRequester() }
     var isOpenListPage by remember { mutableStateOf(false) }
     var openListCreds by remember { mutableStateOf(com.jaben.jtv.data.OpenListClient.loadCredentials(context)) }
     var openListAutoLoginTrigger by remember { mutableIntStateOf(0) }
@@ -1810,6 +1811,7 @@ fun TvBoxScreen(
         currentEpisodeIndex = safeEp
         initialSeekMs = effectiveSeekMs
 
+        playerPrefs = TvBoxPlayerPreferences.loadForShow(context, detail.item.vodName)
         val token = ++activePlaybackToken
         failoverJob?.cancel()
 
@@ -1817,7 +1819,7 @@ fun TvBoxScreen(
         if (danmakuSettings.offsetSec != seriesOffset) {
             danmakuSettings = danmakuSettings.copy(offsetSec = seriesOffset)
         }
-        val curEpForSub = lines.getOrNull(safeLine)?.episodes?.getOrNull(epIdx)?.name.orEmpty()
+        val curEpForSub = lines.getOrNull(safeLine)?.episodes?.getOrNull(safeEp)?.name.orEmpty()
         val subEpKey = "${detail.item.siteKey}|${detail.item.vodName.trim()}|${curEpForSub.trim()}"
         val subFallbackOffset = subtitleMgr.getSeriesOffsetSec(detail.item.vodName)
         subtitleCues = emptyList()
@@ -1848,6 +1850,9 @@ fun TvBoxScreen(
         tvBoxActivePlayHeaders.set(emptyMap())
         var isResolvingSpiderPlay = false
         if (detail.item.siteKey == "__openlist__") {
+            if (rawUrl.isNotBlank()) {
+                OpenListLastWatchedStore.save(context, openListLastAccountId, openListCreds.serverUrl, rawUrl)
+            }
             isResolvingSpiderPlay = true
             sharedExoPlayer.stop()
             sharedExoPlayer.clearMediaItems()
@@ -2211,6 +2216,86 @@ fun TvBoxScreen(
         triedSubIds.add(activeSubId)
         scope.launch {
             isLoadingDetail = true
+            if (item.siteKey == "__openlist__") {
+                val rawSavedPath = item.vodId.trim().replace(Regex("/+"), "/")
+                val videoExtRegex = Regex("""(?i)\.(?:mp4|mkv|avi|ts|m2ts|mov|flv|wmv|webm|rmvb|iso|mpg|mpeg|m4v)$""")
+                val isLegacyFilePath = videoExtRegex.containsMatchIn(rawSavedPath)
+                val folderPath = (if (isLegacyFilePath) {
+                    val idx = rawSavedPath.lastIndexOf('/')
+                    if (idx <= 0) "/" else rawSavedPath.substring(0, idx)
+                } else rawSavedPath).trimEnd('/').ifBlank { "/" }
+                val folderParts = folderPath.split('/').map { it.trim() }.filter { it.isNotBlank() }
+                val seasonLike = Regex("""^(?:s\d{1,2}|season\s*\d{1,2}|第[一二三四五六七八九十\d]+[季部])$""", RegexOption.IGNORE_CASE)
+                val displayName = folderParts.lastOrNull { !seasonLike.matches(it) }
+                    ?: folderParts.lastOrNull()
+                    ?: item.vodName.ifBlank { "OpenList" }
+                OpenListThumbThrottle.isVideoPlaybackActive = true
+                val dirRes = OpenListClient.listDir(context, openListCreds, folderPath, refresh = false)
+                if (openToken != detailLoadToken) return@launch
+                dirRes.onSuccess { list ->
+                    val videoList = list.filter { it.isVideo }
+                    if (videoList.isEmpty()) {
+                        isLoadingDetail = false
+                        OpenListThumbThrottle.isVideoPlaybackActive = false
+                        Toast.makeText(context, "该网盘文件夹内未找到视频文件", Toast.LENGTH_SHORT).show()
+                        return@onSuccess
+                    }
+                    val targetIdx = (if (isLegacyFilePath) {
+                        videoList.indexOfFirst { it.path == rawSavedPath }.takeIf { it >= 0 }
+                    } else null) ?: resumeEp.coerceIn(0, videoList.lastIndex)
+                    val episodes = videoList.map { v -> VodEpisode(name = v.name, url = v.path) }
+                    val cachedPoster = OpenListPosterScraper.getCachedPoster(context, displayName, folderPath)
+                    val initialPic = item.vodPic.ifBlank { cachedPoster.orEmpty() }
+                    val syntheticDetail = VodDetail(
+                        item = VodItem(
+                            vodId = folderPath,
+                            vodName = displayName,
+                            vodPic = initialPic,
+                            vodRemarks = "OpenList · ${videoList.size}集",
+                            siteKey = "__openlist__",
+                            siteName = "OpenList",
+                            siteApi = openListCreds.serverUrl,
+                            episodeCount = videoList.size
+                        ),
+                        playLines = listOf(VodPlayLine(flag = "OpenList", episodes = episodes))
+                    )
+                    selectedDetail = syntheticDetail
+                    isLoadingDetail = false
+                    isFullscreen = false
+                    playEpisode(syntheticDetail, 0, targetIdx, resumePosMs)
+                    scope.launch {
+                        val scraped = OpenListPosterScraper.scrapeDetail(context, displayName, folderPath)
+                        if (scraped != null && selectedDetail?.item?.vodId == folderPath) {
+                            val cur = selectedDetail!!
+                            val remarks = buildList {
+                                if (scraped.rating.isNotBlank()) add("豆瓣 ${scraped.rating}")
+                                add("OpenList · ${videoList.size}集")
+                            }.joinToString(" · ")
+                            selectedDetail = cur.copy(
+                                item = cur.item.copy(
+                                    vodPic = scraped.posterUrl.ifBlank { cur.item.vodPic },
+                                    vodYear = scraped.year.ifBlank { cur.item.vodYear },
+                                    vodArea = scraped.area.ifBlank { cur.item.vodArea },
+                                    vodActor = scraped.actor.ifBlank { cur.item.vodActor },
+                                    vodDirector = scraped.director.ifBlank { cur.item.vodDirector },
+                                    vodContent = scraped.content.ifBlank { cur.item.vodContent },
+                                    typeName = scraped.typeName.ifBlank { cur.item.typeName },
+                                    vodRemarks = remarks
+                                )
+                            )
+                            if (scraped.posterUrl.isNotBlank()) {
+                                repo.updateWatchHistoryPic("__openlist__", folderPath, scraped.posterUrl)
+                                watchHistory = repo.getWatchHistory()
+                            }
+                        }
+                    }
+                }.onFailure { err ->
+                    isLoadingDetail = false
+                    OpenListThumbThrottle.isVideoPlaybackActive = false
+                    Toast.makeText(context, err.message ?: "无法读取 OpenList 文件夹", Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
             if (item.siteKey == "__douban_hot__") {
                 // 豆瓣热门片单：自动跨站聚合搜索可直连站点
                 val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
@@ -3851,11 +3936,16 @@ fun TvBoxScreen(
                             modifier = Modifier.onPreviewKeyEvent { ev ->
                                 if (ev.type == KeyEventType.KeyDown &&
                                     ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&
-                                    selectedDetail == null && !isSearchPage && !isOpenListPage
+                                    selectedDetail == null && !isSearchPage
                                 ) {
-                                    focusCategoryButton(doubanCategoryId)
-                                    true
-                                } else false
+                                    if (isOpenListPage && openListPageMode == "hub") {
+                                        if (runCatching { openListHubFirstFocus.requestFocus() }.isSuccess) return@onPreviewKeyEvent true
+                                    } else if (!isOpenListPage) {
+                                        focusCategoryButton(doubanCategoryId)
+                                        return@onPreviewKeyEvent true
+                                    }
+                                }
+                                false
                             }
                         )
                     }
@@ -4321,27 +4411,63 @@ fun TvBoxScreen(
                                 onCredentialsChange = { openListCreds = it },
                                 onPlayVideo = { folderPath, folderItems, target ->
                                     OpenListThumbThrottle.isVideoPlaybackActive = true
+                                    OpenListLastWatchedStore.save(context, openListLastAccountId, openListCreds.serverUrl, target.path)
                                     val videoList = folderItems.filter { it.isVideo }.ifEmpty { listOf(target) }
                                     val startIdx = videoList.indexOfFirst { it.path == target.path }.coerceAtLeast(0)
                                     val episodes = videoList.map { v ->
                                         VodEpisode(name = v.name, url = v.path)
                                     }
+                                    val normFolderPath = folderPath.trim().replace(Regex("/+"), "/").trimEnd('/').ifBlank { "/" }
+                                    val folderParts = normFolderPath.split('/').map { it.trim() }.filter { it.isNotBlank() }
+                                    val seasonLike = Regex("""^(?:s\d{1,2}|season\s*\d{1,2}|第[一二三四五六七八九十\d]+[季部])$""", RegexOption.IGNORE_CASE)
+                                    val folderDisplayName = folderParts.lastOrNull { !seasonLike.matches(it) }
+                                        ?: folderParts.lastOrNull()
+                                        ?: target.name.substringBeforeLast('.').ifBlank { target.name }
+                                    val cachedPoster = OpenListPosterScraper.getCachedPoster(context, folderDisplayName, normFolderPath)
                                     val syntheticDetail = VodDetail(
                                         item = VodItem(
-                                            vodId = target.path,
-                                            vodName = target.name.substringBeforeLast('.').ifBlank { target.name },
-                                            vodPic = target.thumb,
-                                            vodRemarks = "OpenList",
+                                            vodId = normFolderPath,
+                                            vodName = folderDisplayName,
+                                            vodPic = cachedPoster.orEmpty().ifBlank { target.thumb },
+                                            vodRemarks = "OpenList · ${videoList.size}集",
                                             siteKey = "__openlist__",
                                             siteName = "OpenList",
-                                            siteApi = openListCreds.serverUrl
+                                            siteApi = openListCreds.serverUrl,
+                                            episodeCount = videoList.size
                                         ),
                                         playLines = listOf(VodPlayLine(flag = "OpenList", episodes = episodes))
                                     )
                                     selectedDetail = syntheticDetail
                                     isFullscreen = false
                                     playEpisode(syntheticDetail, 0, startIdx, 0L)
+                                    scope.launch {
+                                        val scraped = OpenListPosterScraper.scrapeDetail(context, folderDisplayName, normFolderPath)
+                                        if (scraped != null && selectedDetail?.item?.vodId == normFolderPath) {
+                                            val cur = selectedDetail!!
+                                            val remarks = buildList {
+                                                if (scraped.rating.isNotBlank()) add("豆瓣 ${scraped.rating}")
+                                                add("OpenList · ${videoList.size}集")
+                                            }.joinToString(" · ")
+                                            selectedDetail = cur.copy(
+                                                item = cur.item.copy(
+                                                    vodPic = scraped.posterUrl.ifBlank { cur.item.vodPic },
+                                                    vodYear = scraped.year.ifBlank { cur.item.vodYear },
+                                                    vodArea = scraped.area.ifBlank { cur.item.vodArea },
+                                                    vodActor = scraped.actor.ifBlank { cur.item.vodActor },
+                                                    vodDirector = scraped.director.ifBlank { cur.item.vodDirector },
+                                                    vodContent = scraped.content.ifBlank { cur.item.vodContent },
+                                                    typeName = scraped.typeName.ifBlank { cur.item.typeName },
+                                                    vodRemarks = remarks
+                                                )
+                                            )
+                                            if (scraped.posterUrl.isNotBlank()) {
+                                                repo.updateWatchHistoryPic("__openlist__", normFolderPath, scraped.posterUrl)
+                                                watchHistory = repo.getWatchHistory()
+                                            }
+                                        }
+                                    }
                                 },
+                                hubFirstCardFocusRequester = openListHubFirstFocus,
                                 onExit = { isOpenListPage = false },
                                 modifier = Modifier.fillMaxWidth().weight(1f)
                             )
@@ -4773,8 +4899,18 @@ fun TvBoxScreen(
                                                                             }
                                                                         }
                                                                     }
+                                                                    val displayHistTitle = remember(h.siteKey, h.vodId, h.vodName) {
+                                                                        if (h.siteKey == "__openlist__" && h.vodId.contains('/')) {
+                                                                            val raw = h.vodId.trim().replace(Regex("/+"), "/")
+                                                                            val hasVideoExt = Regex("""(?i)\.(?:mp4|mkv|avi|ts|m2ts|mov|flv|wmv|webm|rmvb|iso|mpg|mpeg|m4v)$""").containsMatchIn(raw)
+                                                                            val folder = (if (hasVideoExt) raw.substringBeforeLast('/') else raw).trimEnd('/')
+                                                                            val parts = folder.split('/').map { it.trim() }.filter { it.isNotBlank() }
+                                                                            val seasonLike = Regex("""^(?:s\d{1,2}|season\s*\d{1,2}|第[一二三四五六七八九十\d]+[季部])$""", RegexOption.IGNORE_CASE)
+                                                                            parts.lastOrNull { !seasonLike.matches(it) } ?: parts.lastOrNull() ?: h.vodName
+                                                                        } else h.vodName
+                                                                    }
                                                                     TvSingleLineText(
-                                                                        text = h.vodName,
+                                                                        text = displayHistTitle,
                                                                         color = TvTextPrimary,
                                                                         fontSize = 16.sp,
                                                                         fontWeight = FontWeight.SemiBold,

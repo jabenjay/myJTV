@@ -66,6 +66,6 @@ object TvBoxPlayerPreferences {
             editor.putInt("skip_intro_$suffix", state.skipIntroSec.coerceIn(0, 300))
             editor.putInt("skip_outro_$suffix", state.skipOutroSec.coerceIn(0, 300))
         }
-        editor.apply()
+        editor.commit()
     }
 }
