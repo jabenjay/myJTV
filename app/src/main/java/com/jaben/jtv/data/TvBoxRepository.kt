@@ -3321,10 +3321,14 @@ class TvBoxRepository(context: Context) {
     }
 
     private fun watchHistoryDedupKey(item: TvBoxWatchHistory): String {
-        return if (item.siteKey == "__openlist__" && item.vodId.contains('/')) {
-            "__openlist__|${openListHistoryDedupKey(item.vodId)}"
-        } else {
-            "${item.siteKey}|${item.vodId}"
+        val normTitle = normalizeVodTitleForProgress(item.vodName)
+        return when {
+            item.siteKey == "__openlist__" && item.vodId.contains('/') ->
+                "__openlist__|${openListHistoryDedupKey(item.vodId)}"
+            normTitle.isNotBlank() ->
+                "title|$normTitle"
+            else ->
+                "${item.siteKey}|${item.vodId}"
         }
     }
 

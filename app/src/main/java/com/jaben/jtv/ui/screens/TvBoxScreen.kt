@@ -4902,41 +4902,58 @@ fun TvBoxScreen(
                                                                                 )
                                                                             }
                                                                         }
-                                                                        if (h.positionMs >= 3000L) {
-                                                                            val histTotalSec = (h.positionMs / 1000L).coerceAtLeast(0L)
-                                                                            val histH = histTotalSec / 3600L
-                                                                            val histM = (histTotalSec % 3600L) / 60L
-                                                                            val histS = histTotalSec % 60L
-                                                                            val histPosLabel = if (histH > 0L) {
-                                                                                String.format(java.util.Locale.ROOT, "%d:%02d:%02d", histH, histM, histS)
-                                                                            } else {
-                                                                                String.format(java.util.Locale.ROOT, "%02d:%02d", histM, histS)
-                                                                            }
-                                                                            Surface(
-                                                                                color = Color(0xA6334155),
-                                                                                shape = RoundedCornerShape(topEnd = 8.dp),
-                                                                                modifier = Modifier.align(Alignment.BottomStart)
+                                                                        if (h.positionMs >= 3000L || h.episodeName.isNotBlank()) {
+                                                                            val hasPos = h.positionMs >= 3000L
+                                                                            val hasEp = h.episodeName.isNotBlank()
+                                                                            Row(
+                                                                                modifier = Modifier
+                                                                                    .align(Alignment.BottomCenter)
+                                                                                    .fillMaxWidth(),
+                                                                                verticalAlignment = Alignment.Bottom,
+                                                                                horizontalArrangement = Arrangement.SpaceBetween
                                                                             ) {
-                                                                                TvSingleLineText(
-                                                                                    text = histPosLabel,
-                                                                                    color = Color.White,
-                                                                                    fontSize = 11.5.sp,
-                                                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                                                )
-                                                                            }
-                                                                        }
-                                                                        if (h.episodeName.isNotBlank()) {
-                                                                            Surface(
-                                                                                color = Color(0xA6334155),
-                                                                                shape = RoundedCornerShape(topStart = 8.dp),
-                                                                                modifier = Modifier.align(Alignment.BottomEnd)
-                                                                            ) {
-                                                                                TvSingleLineText(
-                                                                                    text = h.episodeName,
-                                                                                    color = Color.White,
-                                                                                    fontSize = 11.5.sp,
-                                                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                                                )
+                                                                                if (hasPos) {
+                                                                                    val histTotalSec = (h.positionMs / 1000L).coerceAtLeast(0L)
+                                                                                    val histH = histTotalSec / 3600L
+                                                                                    val histM = (histTotalSec % 3600L) / 60L
+                                                                                    val histS = histTotalSec % 60L
+                                                                                    val histPosLabel = if (histH > 0L) {
+                                                                                        String.format(java.util.Locale.ROOT, "%d:%02d:%02d", histH, histM, histS)
+                                                                                    } else {
+                                                                                        String.format(java.util.Locale.ROOT, "%02d:%02d", histM, histS)
+                                                                                    }
+                                                                                    Surface(
+                                                                                        color = Color(0xA6334155),
+                                                                                        shape = RoundedCornerShape(topEnd = 8.dp)
+                                                                                    ) {
+                                                                                        TvSingleLineText(
+                                                                                            text = histPosLabel,
+                                                                                            color = Color.White,
+                                                                                            fontSize = 11.5.sp,
+                                                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                                                        )
+                                                                                    }
+                                                                                } else {
+                                                                                    Spacer(Modifier.weight(1f))
+                                                                                }
+                                                                                if (hasPos && hasEp) {
+                                                                                    Spacer(Modifier.width(8.dp))
+                                                                                }
+                                                                                if (hasEp) {
+                                                                                    Surface(
+                                                                                        color = Color(0xA6334155),
+                                                                                        shape = RoundedCornerShape(topStart = 8.dp),
+                                                                                        modifier = if (hasPos) Modifier.weight(1f, fill = false) else Modifier
+                                                                                    ) {
+                                                                                        TvSingleLineText(
+                                                                                            text = h.episodeName,
+                                                                                            color = Color.White,
+                                                                                            fontSize = 11.5.sp,
+                                                                                            marquee = true,
+                                                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                                                        )
+                                                                                    }
+                                                                                }
                                                                             }
                                                                         }
                                                                     }
