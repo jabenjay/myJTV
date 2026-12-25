@@ -643,6 +643,32 @@ class TvBoxSubtitleManager(private val context: Context) {
         return File(dir, "$hex.json")
     }
 
+    /**
+     * 生成跨站点通用的单集字幕记忆键（不包含 siteKey），
+     * 自动换源或同一部剧在不同站点间切换时仍能准确命中已选字幕与时间偏移。
+     */
+    fun buildCrossSiteEpisodeKey(vodName: String, epName: String, epIndex: Int = -1): String {
+        val cleanTitle = vodName.trim()
+            .replace(Regex("[\\[【(（][^\\]】)）]*[\\]】)）]"), "")
+            .replace(Regex("\\s+"), "")
+            .lowercase(java.util.Locale.ROOT)
+        val cleanEp = epName.trim()
+            .replace(Regex("(?i)\\.(?:mp4|mkv|avi|ts|m2ts|mov|flv|wmv|webm|rmvb|iso|mpg|mpeg|m4v)$"), "")
+            .trim()
+        val sxe = Regex("(?i)(?:^|[^a-z0-9])s\\d{1,2}[\\s._-]*e(\\d{1,4})(?:v\\d+)?(?=$|[^0-9])").find(cleanEp)
+        val explicit = Regex("(?:第\\s*(\\d{1,4})\\s*[集期话]|(?:^|[^a-z])(?:ep|e)[\\s._-]*(\\d{1,4})(?:v\\d+)?(?=$|[^0-9]))", RegexOption.IGNORE_CASE).find(cleanEp)
+        val epNum = sxe?.groupValues?.get(1)?.toIntOrNull()
+            ?: explicit?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }?.toIntOrNull()
+            ?: Regex("\\d{1,4}").findAll(cleanEp).mapNotNull { it.value.toIntOrNull() }.toList().singleOrNull()
+        val epPart = when {
+            epNum != null -> "ep_$epNum"
+            cleanEp.isNotBlank() -> cleanEp.lowercase(java.util.Locale.ROOT)
+            epIndex >= 0 -> "idx_$epIndex"
+            else -> "default"
+        }
+        return "xsite|$cleanTitle|$epPart"
+    }
+
     suspend fun saveRememberedSubtitle(
         epKey: String,
         displayName: String,

@@ -1820,7 +1820,8 @@ fun TvBoxScreen(
             danmakuSettings = danmakuSettings.copy(offsetSec = seriesOffset)
         }
         val curEpForSub = lines.getOrNull(safeLine)?.episodes?.getOrNull(safeEp)?.name.orEmpty()
-        val subEpKey = "${detail.item.siteKey}|${detail.item.vodName.trim()}|${curEpForSub.trim()}"
+        val legacySubEpKey = "${detail.item.siteKey}|${detail.item.vodName.trim()}|${curEpForSub.trim()}"
+        val subEpKey = subtitleMgr.buildCrossSiteEpisodeKey(detail.item.vodName, curEpForSub, safeEp)
         val subFallbackOffset = subtitleMgr.getSeriesOffsetSec(detail.item.vodName)
         subtitleCues = emptyList()
         currentSubtitleName = ""
@@ -1829,7 +1830,8 @@ fun TvBoxScreen(
         }
         scope.launch {
             val remembered = subtitleMgr.loadRememberedSubtitle(subEpKey)
-            if (remembered != null && remembered.cues.isNotEmpty()) {
+                ?: subtitleMgr.loadRememberedSubtitle(legacySubEpKey)
+            if (activePlaybackToken == token && remembered != null && remembered.cues.isNotEmpty()) {
                 subtitleCues = remembered.cues
                 currentSubtitleName = remembered.displayName
                 if (subtitleSettings.offsetSec != remembered.offsetSec) {
@@ -6056,7 +6058,11 @@ fun TvBoxScreen(
                             }
                             subtitleSettings = nextSettings
                             subtitleMgr.saveSettings(nextSettings)
-                            val activeSubEpKey = "${curDetail?.item?.siteKey.orEmpty()}|${curDetail?.item?.vodName.orEmpty().trim()}|${curEpName.trim()}"
+                            val activeSubEpKey = subtitleMgr.buildCrossSiteEpisodeKey(
+                                vodName = curDetail?.item?.vodName.orEmpty(),
+                                epName = curEpName,
+                                epIndex = currentEpisodeIndex
+                            )
                             subtitleMgr.saveRememberedSubtitle(
                                 epKey = activeSubEpKey,
                                 displayName = currentSubtitleName,
@@ -6074,8 +6080,14 @@ fun TvBoxScreen(
             onClearSubtitle = {
                 subtitleCues = emptyList()
                 currentSubtitleName = ""
-                val activeSubEpKey = "${curDetail?.item?.siteKey.orEmpty()}|${curDetail?.item?.vodName.orEmpty().trim()}|${curEpName.trim()}"
+                val legacySubEpKey = "${curDetail?.item?.siteKey.orEmpty()}|${curDetail?.item?.vodName.orEmpty().trim()}|${curEpName.trim()}"
+                val activeSubEpKey = subtitleMgr.buildCrossSiteEpisodeKey(
+                    vodName = curDetail?.item?.vodName.orEmpty(),
+                    epName = curEpName,
+                    epIndex = currentEpisodeIndex
+                )
                 subtitleMgr.clearRememberedSubtitle(activeSubEpKey)
+                subtitleMgr.clearRememberedSubtitle(legacySubEpKey)
                 Toast.makeText(context, "已清除当前字幕", Toast.LENGTH_SHORT).show()
             },
             onOpenSettings = {
@@ -6097,8 +6109,10 @@ fun TvBoxScreen(
                 if (curTitle.isNotBlank() && updated.offsetSec != oldOff) {
                     subtitleMgr.saveSeriesOffsetSec(curTitle, updated.offsetSec)
                     val curEpNameNow = selectedDetail?.playLines?.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()
-                    val epKeyNow = "${selectedDetail?.item?.siteKey.orEmpty()}|${curTitle.trim()}|${curEpNameNow.trim()}"
+                    val legacyKeyNow = "${selectedDetail?.item?.siteKey.orEmpty()}|${curTitle.trim()}|${curEpNameNow.trim()}"
+                    val epKeyNow = subtitleMgr.buildCrossSiteEpisodeKey(curTitle, curEpNameNow, currentEpisodeIndex)
                     subtitleMgr.updateRememberedOffset(epKeyNow, updated.offsetSec)
+                    subtitleMgr.updateRememberedOffset(legacyKeyNow, updated.offsetSec)
                 }
             },
             onDismiss = { showSubtitleSettingsDialog = false },
