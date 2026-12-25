@@ -108,6 +108,7 @@ fun OpenListPane(
     var passInput by remember { mutableStateOf("") }
 
     var isLoading by remember { mutableStateOf(false) }
+    var isRefreshing by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     var currentPath by remember { mutableStateOf(initialPath.ifBlank { "/" }) }
@@ -199,6 +200,10 @@ fun OpenListPane(
 
     fun loadDirectory(creds: OpenListCredentials, path: String, refresh: Boolean = false) {
         val normPath = path.ifBlank { "/" }
+        if (refresh && isRefreshing) return
+        if (refresh) {
+            OpenListDirCache.invalidateSubtree(creds.id, normPath)
+        }
         val cached = if (!refresh) OpenListDirCache.get(creds.id, normPath) else null
         if (cached != null) {
             // 命中内存缓存：先将焦点暂存至隐形锚点，再同步切换目录，避免旧项卸载时焦点闪回左上角 JTV
@@ -214,13 +219,15 @@ fun OpenListPane(
             pendingFocusFirst = true
             return
         }
-        pendingFocusFirst = true
+        if (!refresh) pendingFocusFirst = true
         scope.launch {
             // 已有列表时保持显示，仅在首次空列表加载时显示全屏加载圈，防止卸载列表丢焦点
             if (items.isEmpty()) isLoading = true
+            if (refresh) isRefreshing = true
             errorMsg = null
             val res = OpenListClient.listDir(context, creds, normPath, refresh)
             isLoading = false
+            if (refresh) isRefreshing = false
             res.onSuccess { list ->
                 com.jaben.jtv.data.TvSoundEffectManager.suppressFor(280L)
                 runCatching { transitionFocusAnchor.requestFocus() }
@@ -232,9 +239,17 @@ fun OpenListPane(
                 currentPath = normPath
                 items = list
                 pageMode = "browser"
-                pendingFocusFirst = true
+                if (!refresh) {
+                    pendingFocusFirst = true
+                } else {
+                    Toast.makeText(context, "已刷新（共 ${list.size} 项）", Toast.LENGTH_SHORT).show()
+                }
             }.onFailure { err ->
-                errorMsg = err.message ?: "读取目录失败"
+                val msg = err.message ?: "读取目录失败"
+                errorMsg = msg
+                if (refresh) {
+                    Toast.makeText(context, "刷新失败：$msg", Toast.LENGTH_SHORT).show()
+                }
                 if (pageMode != "browser") {
                     openEditForm(creds)
                     errorMsg = err.message ?: "登录失败，请检查账号密码"
@@ -446,7 +461,7 @@ fun OpenListPane(
                         }
                     )
                     TvActionButton(
-                        text = "刷新",
+                        text = if (isRefreshing) "刷新中..." else "刷新",
                         icon = Icons.Rounded.Refresh,
                         fontSize = 14.5.sp,
                         onClick = { loadDirectory(activeAccount, currentPath, refresh = true) }
@@ -584,13 +599,22 @@ fun OpenListPane(
                             .focusRequester(transitionFocusAnchor)
                             .focusable()
                     )
+                    val rowWatchedMap = remember(items, currentPath, lastWatchedPath) {
+                        var vIdx = 0
+                        buildMap<String, Long> {
+                            items.forEach { it ->
+                                if (it.isVideo) {
+                                    put(it.path, getEpisodePositionMs(currentPath, it.name, vIdx++))
+                                }
+                            }
+                        }
+                    }
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxWidth().weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 28.dp)
                     ) {
-                        val videoIdxByPath = items.filter { it.isVideo }.mapIndexed { idx, v -> v.path to idx }.toMap()
                         lazyColumnItemsIndexed(items = items, key = { _, it -> it.path }) { _, item ->
                             val req = remember(item.path) { FocusRequester() }
                             DisposableEffect(item.path, req) {
@@ -601,9 +625,7 @@ fun OpenListPane(
                                     }
                                 }
                             }
-                            val rowWatchedMs = if (item.isVideo) {
-                                getEpisodePositionMs(currentPath, item.name, videoIdxByPath[item.path] ?: 0)
-                            } else 0L
+                            val rowWatchedMs = rowWatchedMap[item.path] ?: 0L
                             OpenListListRow(
                                 item = item,
                                 credentials = activeAccount,
@@ -633,6 +655,16 @@ fun OpenListPane(
                             .focusRequester(transitionFocusAnchor)
                             .focusable()
                     )
+                    val gridWatchedMap = remember(items, currentPath, lastWatchedPath) {
+                        var vIdx = 0
+                        buildMap<String, Long> {
+                            items.forEach { it ->
+                                if (it.isVideo) {
+                                    put(it.path, getEpisodePositionMs(currentPath, it.name, vIdx++))
+                                }
+                            }
+                        }
+                    }
                     LazyVerticalGrid(
                         state = gridState,
                         columns = GridCells.Fixed(5),
@@ -641,7 +673,6 @@ fun OpenListPane(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 28.dp)
                     ) {
-                        val gridVideoIdxByPath = items.filter { it.isVideo }.mapIndexed { idx, v -> v.path to idx }.toMap()
                         itemsIndexed(items = items, key = { _, it -> it.path }) { _, item ->
                             val req = remember(item.path) { FocusRequester() }
                             DisposableEffect(item.path, req) {
@@ -652,9 +683,7 @@ fun OpenListPane(
                                     }
                                 }
                             }
-                            val cardWatchedMs = if (item.isVideo) {
-                                getEpisodePositionMs(currentPath, item.name, gridVideoIdxByPath[item.path] ?: 0)
-                            } else 0L
+                            val cardWatchedMs = gridWatchedMap[item.path] ?: 0L
                             Box(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                                 OpenListGridCard(
                                     item = item,
@@ -1092,8 +1121,8 @@ private fun OpenListLoginForm(
 private const val OPENLIST_THUMB_MISS_PREFS = "openlist_thumb_miss_cache"
 private const val OPENLIST_THUMB_MISS_TTL_MS = 24L * 60L * 60L * 1000L
 
-// 浏览列表时适度并发 3 路抽帧提速；播放视频期间由 OpenListThumbThrottle 立即暂停，避免抢占解码器与带宽
-private val openListThumbSemaphore = Semaphore(3)
+// 电视端限制为单路后台抽帧，避免多路 MediaMetadataRetriever 抢占解码器与主线程造成选片卡顿
+private val openListThumbSemaphore = Semaphore(1)
 
 // 播放器打开期间立即暂停后台抽帧，避免与 ExoPlayer 争夺硬件解码器与网络带宽
 object OpenListThumbThrottle {
@@ -1151,6 +1180,13 @@ private object OpenListDirCache {
     fun put(accountId: String, path: String, list: List<OpenListItem>) {
         if (map.size > 120) map.clear()
         map[key(accountId, path)] = list
+    }
+    fun invalidateSubtree(accountId: String, path: String) {
+        val norm = path.ifBlank { "/" }.trimEnd('/').ifEmpty { "/" }
+        val prefix = "$accountId|$norm"
+        map.keys.removeAll { k ->
+            k == prefix || (norm == "/" && k.startsWith("$accountId|/")) || k.startsWith("$prefix/")
+        }
     }
 }
 
@@ -1347,6 +1383,9 @@ private fun OpenListThumb(
                 return@LaunchedEffect
             }
         }
+        // 轻微防抖：快速按遥控器滚过未停留的视频卡片时跳过远程直链获取与抽帧
+        kotlinx.coroutines.delay(if (item.isVideo) 220L else 120L)
+        if (OpenListThumbThrottle.isVideoPlaybackActive) return@LaunchedEffect
         OpenListClient.getFile(context, credentials, item.path).onSuccess { detail ->
             resolvedHeaders = detail.headers
             when {
@@ -1391,29 +1430,33 @@ private fun OpenListThumb(
         )
         val model = resolvedModel
         if ((item.isDir || item.isVideo || item.isImage) && model != null) {
-            val reqBuilder = ImageRequest.Builder(context)
-                .data(model)
-                .crossfade(true)
-            if (model is String) {
-                if (OpenListPosterScraper.isDoubanPosterUrl(model)) {
-                    reqBuilder.addHeader("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
-                    reqBuilder.addHeader("Referer", "https://movie.douban.com/")
-                } else {
-                    reqBuilder.addHeader("User-Agent", "JTV-OpenList/1.0")
-                    if (credentials.token.isNotBlank() &&
-                        credentials.serverUrl.isNotBlank() &&
-                        model.startsWith(credentials.serverUrl, ignoreCase = true)
-                    ) {
-                        reqBuilder.addHeader("Authorization", credentials.token)
-                    }
-                    resolvedHeaders.forEach { (k, v) ->
-                        if (v.isNotBlank()) reqBuilder.addHeader(k, v)
+            val isScrapedPoster = item.isDir || (model is String && OpenListPosterScraper.isDoubanPosterUrl(model))
+            val imageRequest = remember(model, resolvedHeaders, credentials.token, credentials.serverUrl) {
+                val reqBuilder = ImageRequest.Builder(context)
+                    .data(model)
+                    .size(320, 200)
+                    .crossfade(false)
+                if (model is String) {
+                    if (OpenListPosterScraper.isDoubanPosterUrl(model)) {
+                        reqBuilder.addHeader("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                        reqBuilder.addHeader("Referer", "https://movie.douban.com/")
+                    } else {
+                        reqBuilder.addHeader("User-Agent", "JTV-OpenList/1.0")
+                        if (credentials.token.isNotBlank() &&
+                            credentials.serverUrl.isNotBlank() &&
+                            model.startsWith(credentials.serverUrl, ignoreCase = true)
+                        ) {
+                            reqBuilder.addHeader("Authorization", credentials.token)
+                        }
+                        resolvedHeaders.forEach { (k, v) ->
+                            if (v.isNotBlank()) reqBuilder.addHeader(k, v)
+                        }
                     }
                 }
+                reqBuilder.build()
             }
-            val isScrapedPoster = item.isDir || (model is String && OpenListPosterScraper.isDoubanPosterUrl(model))
             AsyncImage(
-                model = reqBuilder.build(),
+                model = imageRequest,
                 contentDescription = item.name,
                 contentScale = if (isScrapedPoster) ContentScale.Fit else ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

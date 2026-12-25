@@ -449,15 +449,57 @@ object LanPushServer {
                     }
                 }
                 req.method == "GET" && path == "/api/crash_log" -> {
-                    val dir = appContext?.filesDir
+                    val ctx = appContext
+                    val dir = ctx?.filesDir
                     val crashTxt = runCatching {
                         dir?.let { java.io.File(it, "last_crash.txt").takeIf { f -> f.exists() }?.readText() }.orEmpty()
+                    }.getOrDefault("")
+                    val runtimeTxt = runCatching {
+                        dir?.let { java.io.File(it, "app_runtime_logs.txt").takeIf { f -> f.exists() }?.readText() }.orEmpty()
                     }.getOrDefault("")
                     val traceTxt = runCatching {
                         dir?.let { java.io.File(it, "last_search_trace.txt").takeIf { f -> f.exists() }?.readText() }.orEmpty()
                     }.getOrDefault("")
+                    val exitReasonsTxt = runCatching {
+                        if (ctx != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+                            val list = am?.getHistoricalProcessExitReasons(ctx.packageName, 0, 8).orEmpty()
+                            val sdf = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.getDefault())
+                            list.joinToString("\n") { info ->
+                                val reasonName = when (info.reason) {
+                                    android.app.ApplicationExitInfo.REASON_ANR -> "ANR"
+                                    android.app.ApplicationExitInfo.REASON_CRASH -> "CRASH(Java)"
+                                    android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH_NATIVE"
+                                    android.app.ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "DEPENDENCY_DIED"
+                                    android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "EXCESSIVE_RESOURCE"
+                                    android.app.ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"
+                                    android.app.ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "INIT_FAILURE"
+                                    android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "LOW_MEMORY(OOM)"
+                                    android.app.ApplicationExitInfo.REASON_OTHER -> "OTHER"
+                                    android.app.ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "PERMISSION_CHANGE"
+                                    android.app.ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
+                                    android.app.ApplicationExitInfo.REASON_USER_REQUESTED -> "USER_REQUESTED"
+                                    android.app.ApplicationExitInfo.REASON_USER_STOPPED -> "USER_STOPPED"
+                                    else -> "CODE_${info.reason}"
+                                }
+                                val traceHead = runCatching {
+                                    info.traceInputStream?.bufferedReader()?.use { br ->
+                                        br.readText().take(2500).trim()
+                                    }.orEmpty()
+                                }.getOrDefault("")
+                                buildString {
+                                    append("[${sdf.format(java.util.Date(info.timestamp))}] $reasonName status=${info.status} pss=${info.pss / 1024}MB rss=${info.rss / 1024}MB desc=${info.description.orEmpty()}")
+                                    if (traceHead.isNotEmpty()) {
+                                        append("\n  trace: ${traceHead.replace("\n", "\n  ")}")
+                                    }
+                                }
+                            }
+                        } else ""
+                    }.getOrDefault("")
                     val json = JSONObject().apply {
                         put("crash", crashTxt.take(12000))
+                        put("exitReasons", exitReasonsTxt.take(12000))
+                        put("runtimeLogs", runtimeTxt.takeLast(8000))
                         put("searchTrace", traceTxt.takeLast(8000))
                     }.toString()
                     writeResponse(sock, 200, "application/json; charset=utf-8", json)
@@ -1219,10 +1261,29 @@ async function loadCrashLog() {
     const d = await r.json();
     const parts = [];
     if (d.crash && d.crash.trim()) parts.push('=== LAST CRASH ===\n' + d.crash.trim());
+    if (d.exitReasons && d.exitReasons.trim()) parts.push('=== SYSTEM EXIT REASONS ===\n' + d.exitReasons.trim());
+    if (d.runtimeLogs && d.runtimeLogs.trim()) parts.push('=== RUNTIME LOGS ===\n' + d.runtimeLogs.trim());
     if (d.searchTrace && d.searchTrace.trim()) parts.push('=== LAST SEARCH TRACE ===\n' + d.searchTrace.trim());
     box.textContent = parts.length ? parts.join('\n\n') : '暂无崩溃或搜片追踪日志';
   } catch (e) {
     box.textContent = '读取失败，请确认与电视在同一局域网';
+  }
+}
+
+function fallbackCopyText(txt) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = txt;
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    showToast(ok ? '诊断日志已复制' : '复制失败，请长按文本复制', ok);
+  } catch (e) {
+    showToast('当前浏览器不支持自动复制，请长按文本复制', false);
   }
 }
 
@@ -1231,9 +1292,9 @@ function copyCrashLog() {
   const txt = box ? box.textContent : '';
   if (!txt || txt.indexOf('加载') === 0) return showToast('请先点击刷新诊断日志', false);
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(txt).then(() => showToast('诊断日志已复制')).catch(() => showToast('复制失败，请长按手动选择', false));
+    navigator.clipboard.writeText(txt).then(() => showToast('诊断日志已复制')).catch(() => fallbackCopyText(txt));
   } else {
-    showToast('当前浏览器不支持自动复制，请长按文本复制', false);
+    fallbackCopyText(txt);
   }
 }
 
