@@ -436,7 +436,10 @@ fun TvSubtitleSearchDialog(
 fun TvSubtitleSettingsDialog(
     settings: SubtitleSettings,
     onChange: (SubtitleSettings) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    hasCues: Boolean = false,
+    onPrevCue: (() -> Unit)? = null,
+    onNextCue: (() -> Unit)? = null
 ) {
     var tokenInput by remember(settings.assrtToken) { mutableStateOf(settings.assrtToken) }
     val scroll = rememberScrollState()
@@ -532,6 +535,32 @@ fun TvSubtitleSettingsDialog(
                     }
                 }
 
+                // 上一句 / 下一句字幕跳转
+                if (onPrevCue != null || onNextCue != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TvActionButton(
+                            text = "上一句",
+                            icon = Icons.Rounded.SkipPrevious,
+                            enabled = hasCues && onPrevCue != null,
+                            fontSize = 13.5.sp,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            onClick = { onPrevCue?.invoke() }
+                        )
+                        TvActionButton(
+                            text = "下一句",
+                            icon = Icons.Rounded.SkipNext,
+                            enabled = hasCues && onNextCue != null,
+                            fontSize = 13.5.sp,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            onClick = { onNextCue?.invoke() }
+                        )
+                    }
+                }
+
                 // 时间偏移
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val offTxt = if (settings.offsetSec > 0f) "+${String.format("%.1f", settings.offsetSec)}s（延后）"
@@ -545,7 +574,7 @@ fun TvSubtitleSettingsDialog(
                                 fontSize = 13.sp,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                 onClick = {
-                                    val next = if (delta == 0f) 0f else (settings.offsetSec + delta).coerceIn(-120f, 120f)
+                                    val next = if (delta == 0f) 0f else (settings.offsetSec + delta).let { if (it.isFinite()) it else 0f }
                                     onChange(settings.copy(offsetSec = next))
                                 }
                             )

@@ -495,7 +495,13 @@ object OpenListPosterScraper {
         } else {
             candidates.first().lowercase()
         }
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         detailMemoryCache[cacheScopeKey]?.let { return@withContext it }
+        loadCachedDetail(prefs, cacheScopeKey)?.let {
+            detailMemoryCache[cacheScopeKey] = it
+            return@withContext it
+        }
 
         fetchSem.withPermit {
             detailMemoryCache[cacheScopeKey]?.let { return@withPermit it }
@@ -503,7 +509,7 @@ object OpenListPosterScraper {
             var bestTitle = ""
             var bestYear = ""
             var bestPoster = ""
-            var fallbackSubject: Triple<String, String, Pair<String, String>>? = null // id, title, year to img
+            var fallbackSubject: Triple<String, String, Pair<String, String>>? = null
 
             for (q in candidates) {
                 val qSeq = selfTargetSeq ?: extractSequelNumber(q)
@@ -529,33 +535,53 @@ object OpenListPosterScraper {
                 bestYear = fallbackSubject.third.first
                 bestPoster = fallbackSubject.third.second
             }
-            if (bestId.isBlank() && bestPoster.isBlank()) return@withPermit null
 
             var detail = ScrapedMediaDetail(
-                title = bestTitle,
+                title = bestTitle.ifBlank { candidates.first() },
                 posterUrl = bestPoster,
                 year = bestYear
             )
+
             if (bestId.isNotBlank()) {
-                val enriched = fetchDoubanSubjectHtmlDetail(bestId)
-                if (enriched != null) {
-                    detail = detail.copy(
-                        year = enriched.year.ifBlank { detail.year },
-                        area = enriched.area,
-                        director = enriched.director,
-                        actor = enriched.actor,
-                        content = enriched.content,
-                        typeName = enriched.typeName,
-                        rating = enriched.rating
-                    )
+                // 通道 1：豆瓣 j/subject_abstract（免登录 JSON，稳定返回导演/主演/类型/地区/评分/年份）
+                fetchDoubanSubjectAbstract(bestId)?.let { detail = mergeScrapedDetail(detail, it) }
+                // 通道 2：豆瓣移动端 Rexxar JSON（补齐完整简介与演员表）
+                if (detail.content.isBlank() || detail.actor.isBlank()) {
+                    fetchDoubanRexxarDetail(bestId)?.let { detail = mergeScrapedDetail(detail, it) }
+                }
+                // 通道 3：豆瓣移动端/桌面端网页（解析 ld+json / og:description / summary）
+                if (detail.content.isBlank() || detail.actor.isBlank() || detail.director.isBlank()) {
+                    fetchDoubanMobileHtmlDetail(bestId)?.let { detail = mergeScrapedDetail(detail, it) }
+                }
+                if (detail.content.isBlank() || detail.actor.isBlank() || detail.director.isBlank()) {
+                    fetchDoubanSubjectHtmlDetail(bestId)?.let { detail = mergeScrapedDetail(detail, it) }
                 }
             }
-            if (detail.content.isNotBlank() || detail.actor.isNotBlank() || detail.director.isNotBlank()) {
+
+            // 通道 4：百度百科开放词条卡片 API（免 Cookie/API Key，兜底补齐中文剧情简介、导演、主演）
+            if (detail.content.isBlank() || detail.actor.isBlank() || detail.director.isBlank()) {
+                val baikeQueries = buildList {
+                    if (bestTitle.isNotBlank()) add(bestTitle)
+                    candidates.forEach { if (it !in this) add(it) }
+                }.take(3)
+                for (bq in baikeQueries) {
+                    val bk = fetchBaiduBaikeDetail(bq)
+                    if (bk != null) {
+                        detail = mergeScrapedDetail(detail, bk)
+                        if (detail.content.isNotBlank() && detail.actor.isNotBlank()) break
+                    }
+                }
+            }
+
+            val hasRichDetail = detail.content.isNotBlank() || detail.actor.isNotBlank() || detail.director.isNotBlank()
+            if (!hasRichDetail && detail.posterUrl.isBlank() && bestId.isBlank()) {
+                return@withPermit null
+            }
+            if (hasRichDetail) {
                 detailMemoryCache[cacheScopeKey] = detail
+                saveCachedDetail(prefs, cacheScopeKey, detail)
             }
             if (detail.posterUrl.isNotBlank()) {
-                val appCtx = context.applicationContext
-                val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 memoryCache[cacheScopeKey] = detail.posterUrl
                 saveCacheEntry(prefs, "p5_$cacheScopeKey", detail.posterUrl, "m5_$cacheScopeKey")
             }
@@ -662,6 +688,207 @@ object OpenListPosterScraper {
             .replace(Regex("""[ \t]+"""), " ")
             .replace(Regex("""\n\s*\n+"""), "\n")
             .trim()
+    }
+
+    private fun mergeScrapedDetail(base: ScrapedMediaDetail, extra: ScrapedMediaDetail): ScrapedMediaDetail {
+        return base.copy(
+            title = base.title.ifBlank { extra.title },
+            posterUrl = base.posterUrl.ifBlank { extra.posterUrl },
+            year = base.year.ifBlank { extra.year },
+            area = base.area.ifBlank { extra.area },
+            director = base.director.ifBlank { extra.director },
+            actor = base.actor.ifBlank { extra.actor },
+            content = base.content.ifBlank { extra.content },
+            typeName = base.typeName.ifBlank { extra.typeName },
+            rating = base.rating.ifBlank { extra.rating }
+        )
+    }
+
+    private fun loadCachedDetail(prefs: android.content.SharedPreferences, scopeKey: String): ScrapedMediaDetail? {
+        return runCatching {
+            val raw = prefs.getString("d1_$scopeKey", null) ?: return@runCatching null
+            val obj = org.json.JSONObject(raw)
+            val savedAt = obj.optLong("savedAt", 0L)
+            if (savedAt > 0L && System.currentTimeMillis() - savedAt > 30L * 24L * 60L * 60L * 1000L) {
+                return@runCatching null
+            }
+            val d = ScrapedMediaDetail(
+                title = obj.optString("title"),
+                posterUrl = obj.optString("posterUrl"),
+                year = obj.optString("year"),
+                area = obj.optString("area"),
+                director = obj.optString("director"),
+                actor = obj.optString("actor"),
+                content = obj.optString("content"),
+                typeName = obj.optString("typeName"),
+                rating = obj.optString("rating")
+            )
+            if (d.content.isNotBlank() || d.actor.isNotBlank() || d.director.isNotBlank()) d else null
+        }.getOrNull()
+    }
+
+    private fun saveCachedDetail(prefs: android.content.SharedPreferences, scopeKey: String, detail: ScrapedMediaDetail) {
+        runCatching {
+            val obj = org.json.JSONObject().apply {
+                put("title", detail.title)
+                put("posterUrl", detail.posterUrl)
+                put("year", detail.year)
+                put("area", detail.area)
+                put("director", detail.director)
+                put("actor", detail.actor)
+                put("content", detail.content)
+                put("typeName", detail.typeName)
+                put("rating", detail.rating)
+                put("savedAt", System.currentTimeMillis())
+            }
+            prefs.edit().putString("d1_$scopeKey", obj.toString()).apply()
+        }
+    }
+
+    private fun fetchDoubanSubjectAbstract(subjectId: String): ScrapedMediaDetail? {
+        return runCatching {
+            val apiUrl = "https://movie.douban.com/j/subject_abstract?subject_id=$subjectId"
+            val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4500
+                readTimeout = 4500
+                setRequestProperty("User-Agent", UA)
+                setRequestProperty("Referer", "https://movie.douban.com/subject/$subjectId/")
+                setRequestProperty("Accept", "application/json, text/plain, */*")
+                setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9")
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                if (body.isBlank() || !body.trimStart().startsWith("{")) return@runCatching null
+                val root = org.json.JSONObject(body)
+                val sub = root.optJSONObject("subject") ?: return@runCatching null
+                fun joinStrArr(key: String, limit: Int): String {
+                    val arr = sub.optJSONArray(key) ?: return ""
+                    val out = ArrayList<String>()
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i).trim()
+                        if (s.isNotBlank() && s !in out) {
+                            out.add(s)
+                            if (out.size >= limit) break
+                        }
+                    }
+                    return out.joinToString(" / ")
+                }
+                val directors = joinStrArr("directors", 3)
+                val actors = joinStrArr("actors", 6)
+                val types = joinStrArr("types", 3)
+                val area = sub.optString("region").trim()
+                val year = sub.optString("release_year").trim()
+                val rate = sub.optString("rate").trim()
+                val title = sub.optString("title").trim()
+                if (directors.isBlank() && actors.isBlank() && types.isBlank() && rate.isBlank()) null
+                else ScrapedMediaDetail(
+                    title = title,
+                    year = year,
+                    area = area,
+                    director = directors,
+                    actor = actors,
+                    typeName = types,
+                    rating = rate
+                )
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    private fun fetchDoubanMobileHtmlDetail(subjectId: String): ScrapedMediaDetail? {
+        return runCatching {
+            val url = "https://m.douban.com/movie/subject/$subjectId/"
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4500
+                readTimeout = 4500
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+                setRequestProperty("Referer", "https://m.douban.com/")
+                setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9")
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val html = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                if (html.isBlank()) return@runCatching null
+                parseDoubanLdJson(html)?.let { return@runCatching it }
+                val ogDesc = Regex("<meta\\s+property=\"og:description\"\\s+content=\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+                    .find(html)?.groupValues?.get(1)?.let { stripHtmlText(it) }.orEmpty()
+                val metaDesc = Regex("<meta\\s+name=\"description\"\\s+content=\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+                    .find(html)?.groupValues?.get(1)?.let { stripHtmlText(it) }.orEmpty()
+                val content = ogDesc.ifBlank { metaDesc }
+                if (content.isBlank()) null else ScrapedMediaDetail(content = content)
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    private fun fetchBaiduBaikeDetail(query: String): ScrapedMediaDetail? {
+        return runCatching {
+            val cleanQ = query.trim()
+            if (cleanQ.length < 2) return@runCatching null
+            val enc = URLEncoder.encode(cleanQ, "UTF-8")
+            val apiUrl = "https://baike.baidu.com/api/openapi/BaikeLemmaCardApi?scope=103&format=json&appid=379020&bk_key=$enc&bk_length=400"
+            val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4500
+                readTimeout = 4500
+                setRequestProperty("User-Agent", UA)
+                setRequestProperty("Accept", "application/json, text/plain, */*")
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                if (body.isBlank() || !body.trimStart().startsWith("{")) return@runCatching null
+                val obj = org.json.JSONObject(body)
+                val abs = stripHtmlText(obj.optString("abstract").trim())
+                var director = ""
+                var actor = ""
+                var area = ""
+                var typeName = ""
+                var year = ""
+                val cardArr = obj.optJSONArray("card")
+                if (cardArr != null) {
+                    for (i in 0 until cardArr.length()) {
+                        val c = cardArr.optJSONObject(i) ?: continue
+                        val k = c.optString("name").trim()
+                        val vals = c.optJSONArray("value")
+                        val vText = buildList {
+                            if (vals != null) {
+                                for (j in 0 until vals.length()) {
+                                    val s = stripHtmlText(vals.optString(j).trim())
+                                    if (s.isNotBlank()) add(s)
+                                }
+                            }
+                        }.joinToString(" / ")
+                        if (vText.isBlank()) continue
+                        when {
+                            k.contains("导演") && director.isBlank() -> director = vText
+                            k.contains("主演") && actor.isBlank() -> actor = vText
+                            (k.contains("制片地区") || k.contains("出品地区") || k.contains("国家/地区")) && area.isBlank() -> area = vText
+                            k.contains("类型") && typeName.isBlank() -> typeName = vText
+                            (k.contains("首播时间") || k.contains("上映时间") || k.contains("发行时间")) && year.isBlank() -> {
+                                year = Regex("((?:19|20)\\d{2})").find(vText)?.groupValues?.get(1).orEmpty()
+                            }
+                        }
+                    }
+                }
+                if (abs.isBlank() && actor.isBlank() && director.isBlank()) null
+                else ScrapedMediaDetail(
+                    year = year,
+                    area = area,
+                    director = director,
+                    actor = actor,
+                    content = abs,
+                    typeName = typeName
+                )
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
     }
 
     private fun fetchDoubanRexxarDetail(subjectId: String): ScrapedMediaDetail? {
@@ -778,7 +1005,6 @@ object OpenListPosterScraper {
     }
 
     private fun fetchDoubanSubjectHtmlDetail(subjectId: String): ScrapedMediaDetail? {
-        fetchDoubanRexxarDetail(subjectId)?.let { return it }
         return runCatching {
             val url = "https://movie.douban.com/subject/$subjectId/"
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {

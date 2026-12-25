@@ -59,7 +59,7 @@ data class SubtitleSettings(
     val preferredLang: String = "bilingual", // "zh" | "en" | "bilingual"
     val fontSizeSp: Float = 22f,
     val bottomMarginPct: Float = 8f, // 2f..35f
-    val offsetSec: Float = 0f, // -120f..120f
+    val offsetSec: Float = 0f, // 无上下限
     val bgOpacity: Float = 0.55f, // 0f..0.9f
     val textColorHex: String = "#FFFFFF",
     val outlineEnabled: Boolean = true,
@@ -243,7 +243,7 @@ class TvBoxSubtitleManager(private val context: Context) {
             preferredLang = lang,
             fontSizeSp = prefs.getFloat(KEY_FONT_SIZE, 22f).coerceIn(14f, 42f),
             bottomMarginPct = prefs.getFloat(KEY_BOTTOM_MARGIN, 8f).coerceIn(2f, 35f),
-            offsetSec = prefs.getFloat(KEY_OFFSET_SEC, 0f).coerceIn(-120f, 120f),
+            offsetSec = prefs.getFloat(KEY_OFFSET_SEC, 0f).let { if (it.isFinite()) it else 0f },
             bgOpacity = prefs.getFloat(KEY_BG_OPACITY, 0.55f).coerceIn(0f, 0.9f),
             textColorHex = prefs.getString(KEY_TEXT_COLOR, "#FFFFFF").orEmpty().ifBlank { "#FFFFFF" },
             outlineEnabled = prefs.getBoolean(KEY_OUTLINE, true),
@@ -257,7 +257,7 @@ class TvBoxSubtitleManager(private val context: Context) {
             .putString(KEY_LANG, s.preferredLang)
             .putFloat(KEY_FONT_SIZE, s.fontSizeSp.coerceIn(14f, 42f))
             .putFloat(KEY_BOTTOM_MARGIN, s.bottomMarginPct.coerceIn(2f, 35f))
-            .putFloat(KEY_OFFSET_SEC, s.offsetSec.coerceIn(-120f, 120f))
+            .putFloat(KEY_OFFSET_SEC, s.offsetSec.let { if (it.isFinite()) it else 0f })
             .putFloat(KEY_BG_OPACITY, s.bgOpacity.coerceIn(0f, 0.9f))
             .putString(KEY_TEXT_COLOR, s.textColorHex.ifBlank { "#FFFFFF" })
             .putBoolean(KEY_OUTLINE, s.outlineEnabled)
@@ -268,13 +268,13 @@ class TvBoxSubtitleManager(private val context: Context) {
     fun getSeriesOffsetSec(seriesTitle: String): Float {
         val key = seriesTitle.trim()
         if (key.isEmpty()) return 0f
-        return prefs.getFloat("$KEY_SERIES_OFFSET_PREFIX$key", 0f).coerceIn(-120f, 120f)
+        return prefs.getFloat("$KEY_SERIES_OFFSET_PREFIX$key", 0f).let { if (it.isFinite()) it else 0f }
     }
 
     fun saveSeriesOffsetSec(seriesTitle: String, offsetSec: Float) {
         val key = seriesTitle.trim()
         if (key.isEmpty()) return
-        prefs.edit().putFloat("$KEY_SERIES_OFFSET_PREFIX$key", offsetSec.coerceIn(-120f, 120f)).apply()
+        prefs.edit().putFloat("$KEY_SERIES_OFFSET_PREFIX$key", offsetSec.let { if (it.isFinite()) it else 0f }).apply()
     }
 
     private fun httpGetBytes(urlStr: String, timeoutMs: Int = 10_000): ByteArray {
@@ -688,7 +688,7 @@ class TvBoxSubtitleManager(private val context: Context) {
             if (!file.exists() || file.length() <= 10L) return@withContext null
             val root = JSONObject(file.readText(Charsets.UTF_8))
             val name = root.optString("displayName").trim()
-            val off = root.optDouble("offsetSec", 0.0).toFloat().coerceIn(-120f, 120f)
+            val off = root.optDouble("offsetSec", 0.0).toFloat().let { if (it.isFinite()) it else 0f }
             val arr = root.optJSONArray("cues") ?: return@withContext null
             val cues = ArrayList<SubtitleCue>(arr.length())
             for (i in 0 until arr.length()) {
@@ -708,7 +708,7 @@ class TvBoxSubtitleManager(private val context: Context) {
             val file = subtitleCacheFile(epKey)
             if (!file.exists()) return
             val root = JSONObject(file.readText(Charsets.UTF_8))
-            root.put("offsetSec", offsetSec.coerceIn(-120f, 120f).toDouble())
+            root.put("offsetSec", offsetSec.let { if (it.isFinite()) it else 0f }.toDouble())
             file.writeText(root.toString(), Charsets.UTF_8)
         }
     }

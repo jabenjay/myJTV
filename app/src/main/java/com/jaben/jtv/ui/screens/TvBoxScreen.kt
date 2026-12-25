@@ -4900,6 +4900,29 @@ fun TvBoxScreen(
                                                                                 )
                                                                             }
                                                                         }
+                                                                        if (h.positionMs >= 3000L) {
+                                                                            val histTotalSec = (h.positionMs / 1000L).coerceAtLeast(0L)
+                                                                            val histH = histTotalSec / 3600L
+                                                                            val histM = (histTotalSec % 3600L) / 60L
+                                                                            val histS = histTotalSec % 60L
+                                                                            val histPosLabel = if (histH > 0L) {
+                                                                                String.format(java.util.Locale.ROOT, "%d:%02d:%02d", histH, histM, histS)
+                                                                            } else {
+                                                                                String.format(java.util.Locale.ROOT, "%02d:%02d", histM, histS)
+                                                                            }
+                                                                            Surface(
+                                                                                color = Color(0xA6334155),
+                                                                                shape = RoundedCornerShape(topEnd = 8.dp),
+                                                                                modifier = Modifier.align(Alignment.BottomStart)
+                                                                            ) {
+                                                                                TvSingleLineText(
+                                                                                    text = histPosLabel,
+                                                                                    color = Color.White,
+                                                                                    fontSize = 11.5.sp,
+                                                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                                                )
+                                                                            }
+                                                                        }
                                                                         if (h.episodeName.isNotBlank()) {
                                                                             Surface(
                                                                                 color = Color(0xA6334155),
@@ -6078,7 +6101,32 @@ fun TvBoxScreen(
                     subtitleMgr.updateRememberedOffset(epKeyNow, updated.offsetSec)
                 }
             },
-            onDismiss = { showSubtitleSettingsDialog = false }
+            onDismiss = { showSubtitleSettingsDialog = false },
+            hasCues = subtitleCues.isNotEmpty(),
+            onPrevCue = {
+                if (subtitleCues.isNotEmpty()) {
+                    val offsetMs = (subtitleSettings.offsetSec * 1000f).toLong()
+                    val cuePos = activeExoPlayer.currentPosition - offsetMs
+                    val targetCue = subtitleCues.lastOrNull { it.startMs < cuePos - 450L }
+                        ?: subtitleCues.first()
+                    val targetMs = (targetCue.startMs + offsetMs).coerceAtLeast(0L)
+                    activeExoPlayer.seekTo(targetMs)
+                }
+            },
+            onNextCue = {
+                if (subtitleCues.isNotEmpty()) {
+                    val offsetMs = (subtitleSettings.offsetSec * 1000f).toLong()
+                    val cuePos = activeExoPlayer.currentPosition - offsetMs
+                    val targetCue = subtitleCues.firstOrNull { it.startMs > cuePos + 200L }
+                    if (targetCue != null) {
+                        val dur = activeExoPlayer.duration.coerceAtLeast(0L)
+                        val targetMs = (targetCue.startMs + offsetMs).coerceAtLeast(0L).let {
+                            if (dur > 0L) it.coerceAtMost(dur) else it
+                        }
+                        activeExoPlayer.seekTo(targetMs)
+                    }
+                }
+            }
         )
     }
 

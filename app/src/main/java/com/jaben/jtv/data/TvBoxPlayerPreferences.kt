@@ -38,12 +38,22 @@ object TvBoxPlayerPreferences {
         val suffix = showKeySuffix(vodName)
         val intro = if (vodName.isBlank()) 0 else p.getInt("skip_intro_$suffix", 0).coerceIn(0, 300)
         val outro = if (vodName.isBlank()) 0 else p.getInt("skip_outro_$suffix", 0).coerceIn(0, 300)
+        val aspect = if (vodName.isNotBlank() && p.contains("aspect_mode_$suffix")) {
+            p.getInt("aspect_mode_$suffix", 0).coerceIn(0, 4)
+        } else {
+            0
+        }
+        val speed = if (vodName.isNotBlank() && p.contains("playback_speed_$suffix")) {
+            p.getFloat("playback_speed_$suffix", 1.0f).coerceIn(0.5f, 3.0f)
+        } else {
+            1.0f
+        }
         return TvPlayerPrefsState(
             skipIntroSec = intro,
             skipOutroSec = outro,
             autoPlayNext = p.getBoolean(KEY_AUTO_NEXT, true),
-            aspectModeIndex = p.getInt(KEY_ASPECT_MODE, 0).coerceIn(0, 4),
-            playbackSpeed = p.getFloat(KEY_PLAYBACK_SPEED, 1.0f).coerceIn(0.5f, 3.0f),
+            aspectModeIndex = aspect,
+            playbackSpeed = speed,
             preferSoftwareDecoder = p.getBoolean(KEY_PREFER_SW, false),
             showClockOverlay = p.getBoolean(KEY_SHOW_CLOCK, false),
             showMiniProgressOverlay = p.getBoolean(KEY_SHOW_MINI_PROGRESS, false)
@@ -56,8 +66,6 @@ object TvBoxPlayerPreferences {
         val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_AUTO_NEXT, state.autoPlayNext)
-            .putInt(KEY_ASPECT_MODE, state.aspectModeIndex.coerceIn(0, 4))
-            .putFloat(KEY_PLAYBACK_SPEED, state.playbackSpeed.coerceIn(0.5f, 3.0f))
             .putBoolean(KEY_PREFER_SW, state.preferSoftwareDecoder)
             .putBoolean(KEY_SHOW_CLOCK, state.showClockOverlay)
             .putBoolean(KEY_SHOW_MINI_PROGRESS, state.showMiniProgressOverlay)
@@ -65,6 +73,11 @@ object TvBoxPlayerPreferences {
             val suffix = showKeySuffix(vodName)
             editor.putInt("skip_intro_$suffix", state.skipIntroSec.coerceIn(0, 300))
             editor.putInt("skip_outro_$suffix", state.skipOutroSec.coerceIn(0, 300))
+            editor.putInt("aspect_mode_$suffix", state.aspectModeIndex.coerceIn(0, 4))
+            editor.putFloat("playback_speed_$suffix", state.playbackSpeed.coerceIn(0.5f, 3.0f))
+        } else {
+            editor.putInt(KEY_ASPECT_MODE, state.aspectModeIndex.coerceIn(0, 4))
+            editor.putFloat(KEY_PLAYBACK_SPEED, state.playbackSpeed.coerceIn(0.5f, 3.0f))
         }
         editor.commit()
     }

@@ -588,7 +588,7 @@ fun OpenListPane(
                         state = listState,
                         modifier = Modifier.fillMaxWidth().weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 24.dp)
+                        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 28.dp)
                     ) {
                         val videoIdxByPath = items.filter { it.isVideo }.mapIndexed { idx, v -> v.path to idx }.toMap()
                         lazyColumnItemsIndexed(items = items, key = { _, it -> it.path }) { _, item ->
@@ -609,7 +609,7 @@ fun OpenListPane(
                                 credentials = activeAccount,
                                 isLastWatched = item.isVideo && !lastWatchedPath.isNullOrBlank() && item.path == lastWatchedPath,
                                 watchedPositionMs = rowWatchedMs,
-                                modifier = Modifier.focusRequester(req),
+                                modifier = Modifier.padding(vertical = 2.dp).focusRequester(req),
                                 onClick = {
                                     rememberFocusInDir(currentPath, item.path)
                                     when {
@@ -638,8 +638,8 @@ fun OpenListPane(
                         columns = GridCells.Fixed(5),
                         modifier = Modifier.fillMaxWidth().weight(1f),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 24.dp)
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 28.dp)
                     ) {
                         val gridVideoIdxByPath = items.filter { it.isVideo }.mapIndexed { idx, v -> v.path to idx }.toMap()
                         itemsIndexed(items = items, key = { _, it -> it.path }) { _, item ->
@@ -655,25 +655,27 @@ fun OpenListPane(
                             val cardWatchedMs = if (item.isVideo) {
                                 getEpisodePositionMs(currentPath, item.name, gridVideoIdxByPath[item.path] ?: 0)
                             } else 0L
-                            OpenListGridCard(
-                                item = item,
-                                credentials = activeAccount,
-                                isLastWatched = item.isVideo && !lastWatchedPath.isNullOrBlank() && item.path == lastWatchedPath,
-                                watchedPositionMs = cardWatchedMs,
-                                modifier = Modifier.focusRequester(req),
-                                onClick = {
-                                    rememberFocusInDir(currentPath, item.path)
-                                    when {
-                                        item.isDir -> loadDirectory(activeAccount, item.path, refresh = false)
-                                        item.isVideo -> onPlayVideo(currentPath, items, item)
-                                        item.isImage -> {
-                                            val imgIdx = imageItems.indexOfFirst { it.path == item.path }
-                                            if (imgIdx >= 0) viewingImageIndex = imgIdx
+                            Box(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                OpenListGridCard(
+                                    item = item,
+                                    credentials = activeAccount,
+                                    isLastWatched = item.isVideo && !lastWatchedPath.isNullOrBlank() && item.path == lastWatchedPath,
+                                    watchedPositionMs = cardWatchedMs,
+                                    modifier = Modifier.focusRequester(req),
+                                    onClick = {
+                                        rememberFocusInDir(currentPath, item.path)
+                                        when {
+                                            item.isDir -> loadDirectory(activeAccount, item.path, refresh = false)
+                                            item.isVideo -> onPlayVideo(currentPath, items, item)
+                                            item.isImage -> {
+                                                val imgIdx = imageItems.indexOfFirst { it.path == item.path }
+                                                if (imgIdx >= 0) viewingImageIndex = imgIdx
+                                            }
+                                            else -> onPlayVideo(currentPath, items, item)
                                         }
-                                        else -> onPlayVideo(currentPath, items, item)
                                     }
-                                }
-                            )
+                                )
+                            }
                         }
                     }
                 }
@@ -704,8 +706,8 @@ private fun OpenListHubGrid(
         columns = GridCells.Adaptive(minSize = 188.dp),
         modifier = modifier.padding(top = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(18.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 24.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 28.dp)
     ) {
         itemsIndexed(items = accounts, key = { _, a -> a.id }) { idx, acc ->
             TvFocusCard(
@@ -717,6 +719,7 @@ private fun OpenListHubGrid(
                 focusedBorderWidth = 2.5.dp,
                 focusRequester = if (idx == 0) firstCardFocusRequester else null,
                 modifier = Modifier
+                    .padding(vertical = 6.dp)
                     .fillMaxWidth()
                     .height(176.dp)
             ) { focused ->
@@ -779,6 +782,7 @@ private fun OpenListHubGrid(
                 focusedBorderColor = TvFocusBorderColor,
                 focusedBorderWidth = 2.5.dp,
                 modifier = Modifier
+                    .padding(vertical = 6.dp)
                     .fillMaxWidth()
                     .height(176.dp)
                     .border(
