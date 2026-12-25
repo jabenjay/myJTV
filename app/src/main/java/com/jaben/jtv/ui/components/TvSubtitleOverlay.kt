@@ -67,28 +67,53 @@ fun TvSubtitleOverlay(
         )
     } else null
 
+    val displayText = remember(text) {
+        val rawLines = text.split('\n').map { it.trim() }.filter { it.isNotBlank() }
+        if (rawLines.size <= 1) {
+            text.trim()
+        } else {
+            val hasCjk = Regex("[\\u4e00-\\u9fff]")
+            val hasLatin = Regex("[A-Za-z]{2,}")
+            val isBilingual = rawLines.size == 2 && (
+                (hasCjk.containsMatchIn(rawLines[0]) && !hasCjk.containsMatchIn(rawLines[1]) && hasLatin.containsMatchIn(rawLines[1])) ||
+                (hasCjk.containsMatchIn(rawLines[1]) && !hasCjk.containsMatchIn(rawLines[0]) && hasLatin.containsMatchIn(rawLines[0]))
+            )
+            if (isBilingual) {
+                rawLines.joinToString("\n")
+            } else {
+                val merged = rawLines.joinToString(" ")
+                    .replace(Regex("\\s+"), " ")
+                    .replace(Regex("([\\u4e00-\\u9fff])\\s+([\\u4e00-\\u9fff])"), "$1$2")
+                    .trim()
+                if (merged.length <= 36) merged else rawLines.joinToString("\n")
+            }
+        }
+    }
+
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val bottomPad = maxHeight * (settings.bottomMarginPct.coerceIn(2f, 35f) / 100f)
+        val sidePad = if (isFullscreen) 12.dp else 8.dp
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(start = 24.dp, end = 24.dp, bottom = bottomPad)
+                .padding(start = sidePad, end = sidePad, bottom = bottomPad)
                 .let { m ->
                     if (settings.bgOpacity > 0.02f) {
                         m
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color.Black.copy(alpha = settings.bgOpacity.coerceIn(0f, 0.9f)))
-                            .padding(horizontal = if (isFullscreen) 14.dp else 8.dp, vertical = if (isFullscreen) 6.dp else 3.dp)
+                            .padding(horizontal = if (isFullscreen) 12.dp else 8.dp, vertical = if (isFullscreen) 6.dp else 3.dp)
                     } else m
                 }
         ) {
             Text(
-                text = text,
+                text = displayText,
                 color = textColor,
                 fontSize = effFontSize,
                 lineHeight = lineHeight,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
+                maxLines = 2,
                 style = TextStyle(shadow = shadow)
             )
         }
@@ -743,6 +768,19 @@ fun TvSubtitleCuePickerDialog(
             else cues.indexOfLast { it.startMs <= cuePos }.coerceAtLeast(0)
         }
     }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchFocused by remember { mutableStateOf(false) }
+    val trimmedQuery = searchQuery.trim()
+    val filteredEntries = remember(cues, trimmedQuery) {
+        if (trimmedQuery.isBlank()) {
+            cues.mapIndexed { idx, cue -> idx to cue }
+        } else {
+            val qLow = trimmedQuery.lowercase(java.util.Locale.ROOT)
+            cues.mapIndexedNotNull { idx, cue ->
+                if (cue.text.lowercase(java.util.Locale.ROOT).contains(qLow)) idx to cue else null
+            }
+        }
+    }
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = (initialIdx - 2).coerceAtLeast(0)
     )
@@ -812,13 +850,83 @@ fun TvSubtitleCuePickerDialog(
                     )
                 }
 
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (TvIsDarkTheme) Color(0x991E293B) else Color(0xFFE2E8F0))
+                        .border(
+                            width = if (searchFocused) 2.dp else 1.dp,
+                            color = if (searchFocused) TvFocusBorderColor else panelBorder,
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = if (searchFocused) TvFocusBorderColor else TvTextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "搜索字幕台词内容…",
+                                color = TvTextSecondary.copy(alpha = 0.7f),
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = TvTextPrimary, fontSize = 13.5.sp),
+                            cursorBrush = SolidColor(TvFocusBorderColor),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { searchFocused = it.isFocused }
+                        )
+                    }
+                    if (trimmedQuery.isNotEmpty()) {
+                        TvSingleLineText(
+                            text = "${filteredEntries.size} 条",
+                            color = TvTextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                        TvActionButton(
+                            text = "清空",
+                            fontSize = 11.5.sp,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                            onClick = { searchQuery = "" }
+                        )
+                    }
+                }
+
+                if (filteredEntries.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "未找到包含「$trimmedQuery」的字幕",
+                            color = TvTextSecondary,
+                            fontSize = 14.sp
+                        )
+                    }
+                } else {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     contentPadding = PaddingValues(vertical = 4.dp)
                 ) {
-                    itemsIndexed(items = cues, key = { idx, c -> "${idx}_${c.startMs}" }) { idx, cue ->
+                    itemsIndexed(items = filteredEntries, key = { _, pair -> "${pair.first}_${pair.second.startMs}" }) { _, pair ->
+                        val idx = pair.first
+                        val cue = pair.second
                         val isCurrent = idx == initialIdx
                         TvFocusCard(
                             onClick = { onSelectCue(cue) },
@@ -868,6 +976,7 @@ fun TvSubtitleCuePickerDialog(
                             }
                         }
                     }
+                }
                 }
             }
         }

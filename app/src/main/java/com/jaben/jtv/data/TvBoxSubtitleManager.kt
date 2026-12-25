@@ -569,7 +569,55 @@ class TvBoxSubtitleManager(private val context: Context) {
             val cleaned = cleanSubLine(fields[textIdx])
             if (cleaned.isNotBlank()) cues.add(SubtitleCue(st, et, cleaned))
         }
-        return cues.sortedBy { it.startMs }
+        return mergeSplitBilingualCues(cues)
+    }
+
+    /**
+     * 合并双语字幕中被拆成多条重叠时间轴的中文续句：
+     * 例如 1:04:02「English / 总共有三种球」+ 1:04:04「这叫做快浮」
+     * 合并为同一条「English
+总共有三种球 这叫做快浮」，同时出现、同时消失。
+     */
+    private fun mergeSplitBilingualCues(raw: List<SubtitleCue>): List<SubtitleCue> {
+        if (raw.size <= 1) return raw
+        val hasCjk = Regex("[\\u4e00-\\u9fff]")
+        val hasLatin = Regex("[A-Za-z]{2,}")
+        val sorted = raw.sortedBy { it.startMs }
+        val out = ArrayList<SubtitleCue>(sorted.size)
+        for (cue in sorted) {
+            if (out.isEmpty()) {
+                out.add(cue)
+                continue
+            }
+            val prev = out.last()
+            val overlaps = cue.startMs < prev.endMs && cue.endMs <= prev.endMs + 450L
+            if (!overlaps) {
+                out.add(cue)
+                continue
+            }
+            val prevLines = prev.text.split('\n').map { it.trim() }.filter { it.isNotBlank() }
+            val nextLines = cue.text.split('\n').map { it.trim() }.filter { it.isNotBlank() }
+            val prevHasEn = prevLines.any { !hasCjk.containsMatchIn(it) && hasLatin.containsMatchIn(it) }
+            val prevHasZh = prevLines.any { hasCjk.containsMatchIn(it) }
+            val nextIsZhOnly = nextLines.isNotEmpty() && nextLines.all { hasCjk.containsMatchIn(it) }
+            val prevIsEnOnly = prevLines.isNotEmpty() && prevLines.all { !hasCjk.containsMatchIn(it) && hasLatin.containsMatchIn(it) }
+
+            if (prevHasEn && prevHasZh && nextIsZhOnly) {
+                val enPart = prevLines.filter { !hasCjk.containsMatchIn(it) }.joinToString(" ").trim()
+                val prevZh = prevLines.filter { hasCjk.containsMatchIn(it) }.joinToString(" ").trim()
+                val nextZh = nextLines.joinToString(" ").trim()
+                val mergedZh = if (prevZh.endsWith(nextZh) || prevZh.contains(nextZh)) prevZh else "$prevZh $nextZh".trim()
+                val mergedText = if (enPart.isNotBlank()) "$enPart\n$mergedZh" else mergedZh
+                out[out.lastIndex] = prev.copy(endMs = maxOf(prev.endMs, cue.endMs), text = mergedText)
+            } else if (prevIsEnOnly && nextIsZhOnly) {
+                val enPart = prevLines.joinToString(" ").trim()
+                val zhPart = nextLines.joinToString(" ").trim()
+                out[out.lastIndex] = prev.copy(endMs = maxOf(prev.endMs, cue.endMs), text = "$enPart\n$zhPart")
+            } else {
+                out.add(cue)
+            }
+        }
+        return out
     }
 
     private fun parseSrtOrVtt(text: String): List<SubtitleCue> {
@@ -600,7 +648,7 @@ class TvBoxSubtitleManager(private val context: Context) {
             val cleaned = cleanSubLine(content)
             if (cleaned.isNotBlank()) cues.add(SubtitleCue(pair.first, pair.second, cleaned))
         }
-        return cues.sortedBy { it.startMs }
+        return mergeSplitBilingualCues(cues)
     }
 
     suspend fun loadSubtitleCues(item: SubtitleSearchItem): Result<List<SubtitleCue>> = withContext(Dispatchers.IO) {
@@ -724,7 +772,7 @@ class TvBoxSubtitleManager(private val context: Context) {
                 val t = o.optString("t")
                 if (e > s && t.isNotBlank()) cues.add(SubtitleCue(s, e, t))
             }
-            if (cues.isEmpty()) null else RememberedSubtitle(name, off, cues)
+            if (cues.isEmpty()) null else RememberedSubtitle(name, off, mergeSplitBilingualCues(cues))
         }.getOrNull()
     }
 
