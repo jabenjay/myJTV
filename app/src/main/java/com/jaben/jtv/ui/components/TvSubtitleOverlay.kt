@@ -13,6 +13,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -36,6 +37,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.platform.LocalView
+import com.jaben.jtv.data.SubtitleCue
 import com.jaben.jtv.data.SubtitleSearchItem
 import com.jaben.jtv.data.SubtitleSettings
 import kotlinx.coroutines.launch
@@ -439,7 +441,8 @@ fun TvSubtitleSettingsDialog(
     onDismiss: () -> Unit,
     hasCues: Boolean = false,
     onPrevCue: (() -> Unit)? = null,
-    onNextCue: (() -> Unit)? = null
+    onNextCue: (() -> Unit)? = null,
+    onPickCueProgress: (() -> Unit)? = null
 ) {
     var tokenInput by remember(settings.assrtToken) { mutableStateOf(settings.assrtToken) }
     val scroll = rememberScrollState()
@@ -535,8 +538,8 @@ fun TvSubtitleSettingsDialog(
                     }
                 }
 
-                // 上一句 / 下一句字幕跳转
-                if (onPrevCue != null || onNextCue != null) {
+                // 上一句 / 选择字幕进度 / 下一句
+                if (onPrevCue != null || onNextCue != null || onPickCueProgress != null) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -550,6 +553,17 @@ fun TvSubtitleSettingsDialog(
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             onClick = { onPrevCue?.invoke() }
                         )
+                        if (onPickCueProgress != null) {
+                            TvActionButton(
+                                text = "选择字幕进度",
+                                icon = Icons.Rounded.FormatListBulleted,
+                                enabled = hasCues,
+                                accent = hasCues,
+                                fontSize = 13.5.sp,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                onClick = { onPickCueProgress.invoke() }
+                            )
+                        }
                         TvActionButton(
                             text = "下一句",
                             icon = Icons.Rounded.SkipNext,
@@ -694,6 +708,168 @@ fun TvSubtitleSettingsDialog(
                 }
             }
         }
+        }
+    }
+}
+
+
+private fun formatCueTimestamp(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0L) {
+        String.format(java.util.Locale.ROOT, "%d:%02d:%02d", h, m, s)
+    } else {
+        String.format(java.util.Locale.ROOT, "%02d:%02d", m, s)
+    }
+}
+
+@Composable
+fun TvSubtitleCuePickerDialog(
+    cues: List<SubtitleCue>,
+    currentOffsetSec: Float,
+    currentVideoPosMs: Long,
+    onSelectCue: (SubtitleCue) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val offsetMs = (currentOffsetSec * 1000f).toLong()
+    val cuePos = currentVideoPosMs - offsetMs
+    val initialIdx = remember(cues, cuePos) {
+        if (cues.isEmpty()) 0
+        else {
+            val active = cues.indexOfFirst { cuePos in it.startMs..it.endMs }
+            if (active >= 0) active
+            else cues.indexOfLast { it.startMs <= cuePos }.coerceAtLeast(0)
+        }
+    }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = (initialIdx - 2).coerceAtLeast(0)
+    )
+    val targetFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        com.jaben.jtv.data.TvSoundEffectManager.suppressFor(240L)
+        if (cues.isNotEmpty()) {
+            runCatching { listState.scrollToItem((initialIdx - 2).coerceAtLeast(0)) }
+            withFrameNanos { }
+            runCatching { targetFocus.requestFocus() }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.setDimAmount(0.28f)
+        }
+        val panelBg = if (TvIsDarkTheme) Color(0xE60F172A) else Color(0xF0FFFFFF)
+        val panelBorder = if (TvIsDarkTheme) Color.White.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.18f)
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = panelBg,
+            modifier = Modifier
+                .fillMaxWidth(0.78f)
+                .widthIn(max = 760.dp)
+                .fillMaxHeight(0.80f)
+                .border(1.dp, panelBorder, RoundedCornerShape(18.dp))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "选择字幕进度（共 ${cues.size} 条）",
+                            color = TvTextPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = "选择当前画面应对应的台词，自动调整时间偏移（播放进度不变）",
+                            color = TvTextSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    TvActionButton(
+                        text = "取消",
+                        icon = Icons.Rounded.Close,
+                        fontSize = 13.5.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        onClick = onDismiss
+                    )
+                }
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp)
+                ) {
+                    itemsIndexed(items = cues, key = { idx, c -> "${idx}_${c.startMs}" }) { idx, cue ->
+                        val isCurrent = idx == initialIdx
+                        TvFocusCard(
+                            onClick = { onSelectCue(cue) },
+                            focusScale = 1.01f,
+                            shape = RoundedCornerShape(10.dp),
+                            containerColor = if (isCurrent) TvFocusBorderColor.copy(alpha = 0.22f) else TvSurfaceDark.copy(alpha = 0.85f),
+                            focusedBorderColor = TvFocusBorderColor,
+                            focusedBorderWidth = 2.dp,
+                            focusRequester = if (idx == initialIdx) targetFocus else null,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { _ ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Surface(
+                                    color = if (isCurrent) TvFocusBorderColor else Color(0x88334155),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    TvSingleLineText(
+                                        text = formatCueTimestamp(cue.startMs),
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Text(
+                                    text = cue.text.replace("\n", " / "),
+                                    color = TvTextPrimary,
+                                    fontSize = 14.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (isCurrent) {
+                                    TvSingleLineText(
+                                        text = "当前",
+                                        color = TvFocusBorderColor,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

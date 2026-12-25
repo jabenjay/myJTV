@@ -1287,6 +1287,7 @@ fun TvBoxScreen(
     var currentSubtitleName by remember { mutableStateOf("") }
     var showSubtitleSearchDialog by remember { mutableStateOf(false) }
     var showSubtitleSettingsDialog by remember { mutableStateOf(false) }
+    var showSubtitleCuePickerDialog by remember { mutableStateOf(false) }
     var danmakuSettings by remember { mutableStateOf(danmakuMgr.getSettings()) }
     var danmakuComments by remember { mutableStateOf<List<DanmakuComment>>(emptyList()) }
     var danmakuCacheVersion by remember { mutableIntStateOf(0) }
@@ -6156,6 +6157,11 @@ fun TvBoxScreen(
                     }
                 }
             },
+            onPickCueProgress = {
+                if (subtitleCues.isNotEmpty()) {
+                    showSubtitleCuePickerDialog = true
+                }
+            },
             onNextCue = {
                 if (subtitleCues.isNotEmpty()) {
                     val curPos = activeExoPlayer.currentPosition
@@ -6179,6 +6185,38 @@ fun TvBoxScreen(
                     }
                 }
             }
+        )
+    }
+
+    if (showSubtitleCuePickerDialog && subtitleCues.isNotEmpty()) {
+        com.jaben.jtv.ui.components.TvSubtitleCuePickerDialog(
+            cues = subtitleCues,
+            currentOffsetSec = subtitleSettings.offsetSec,
+            currentVideoPosMs = activeExoPlayer.currentPosition,
+            onSelectCue = { targetCue ->
+                val curPos = activeExoPlayer.currentPosition
+                val newOffsetSec = (curPos - targetCue.startMs) / 1000f
+                val updated = subtitleSettings.copy(offsetSec = newOffsetSec)
+                subtitleSettings = updated
+                subtitleMgr.saveSettings(updated)
+                val curTitle = selectedDetail?.item?.vodName.orEmpty()
+                if (curTitle.isNotBlank()) {
+                    subtitleMgr.saveSeriesOffsetSec(curTitle, newOffsetSec)
+                    val curEpNameNow = selectedDetail?.playLines?.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()
+                    val legacyKeyNow = "${selectedDetail?.item?.siteKey.orEmpty()}|${curTitle.trim()}|${curEpNameNow.trim()}"
+                    val epKeyNow = subtitleMgr.buildCrossSiteEpisodeKey(curTitle, curEpNameNow, currentEpisodeIndex)
+                    subtitleMgr.updateRememberedOffset(epKeyNow, newOffsetSec)
+                    subtitleMgr.updateRememberedOffset(legacyKeyNow, newOffsetSec)
+                }
+                showSubtitleCuePickerDialog = false
+                val sign = if (newOffsetSec > 0f) "+" else ""
+                Toast.makeText(
+                    context,
+                    "已对齐字幕偏移：${sign}${String.format(java.util.Locale.ROOT, "%.1f", newOffsetSec)}s",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onDismiss = { showSubtitleCuePickerDialog = false }
         )
     }
 
