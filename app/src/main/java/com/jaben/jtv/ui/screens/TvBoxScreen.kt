@@ -6136,25 +6136,46 @@ fun TvBoxScreen(
             hasCues = subtitleCues.isNotEmpty(),
             onPrevCue = {
                 if (subtitleCues.isNotEmpty()) {
+                    val curPos = activeExoPlayer.currentPosition
                     val offsetMs = (subtitleSettings.offsetSec * 1000f).toLong()
-                    val cuePos = activeExoPlayer.currentPosition - offsetMs
+                    val cuePos = curPos - offsetMs
                     val targetCue = subtitleCues.lastOrNull { it.startMs < cuePos - 450L }
                         ?: subtitleCues.first()
-                    val targetMs = (targetCue.startMs + offsetMs).coerceAtLeast(0L)
-                    activeExoPlayer.seekTo(targetMs)
+                    val newOffsetSec = (curPos - targetCue.startMs) / 1000f
+                    val updated = subtitleSettings.copy(offsetSec = newOffsetSec)
+                    subtitleSettings = updated
+                    subtitleMgr.saveSettings(updated)
+                    val curTitle = selectedDetail?.item?.vodName.orEmpty()
+                    if (curTitle.isNotBlank()) {
+                        subtitleMgr.saveSeriesOffsetSec(curTitle, newOffsetSec)
+                        val curEpNameNow = selectedDetail?.playLines?.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()
+                        val legacyKeyNow = "${selectedDetail?.item?.siteKey.orEmpty()}|${curTitle.trim()}|${curEpNameNow.trim()}"
+                        val epKeyNow = subtitleMgr.buildCrossSiteEpisodeKey(curTitle, curEpNameNow, currentEpisodeIndex)
+                        subtitleMgr.updateRememberedOffset(epKeyNow, newOffsetSec)
+                        subtitleMgr.updateRememberedOffset(legacyKeyNow, newOffsetSec)
+                    }
                 }
             },
             onNextCue = {
                 if (subtitleCues.isNotEmpty()) {
+                    val curPos = activeExoPlayer.currentPosition
                     val offsetMs = (subtitleSettings.offsetSec * 1000f).toLong()
-                    val cuePos = activeExoPlayer.currentPosition - offsetMs
+                    val cuePos = curPos - offsetMs
                     val targetCue = subtitleCues.firstOrNull { it.startMs > cuePos + 200L }
                     if (targetCue != null) {
-                        val dur = activeExoPlayer.duration.coerceAtLeast(0L)
-                        val targetMs = (targetCue.startMs + offsetMs).coerceAtLeast(0L).let {
-                            if (dur > 0L) it.coerceAtMost(dur) else it
+                        val newOffsetSec = (curPos - targetCue.startMs) / 1000f
+                        val updated = subtitleSettings.copy(offsetSec = newOffsetSec)
+                        subtitleSettings = updated
+                        subtitleMgr.saveSettings(updated)
+                        val curTitle = selectedDetail?.item?.vodName.orEmpty()
+                        if (curTitle.isNotBlank()) {
+                            subtitleMgr.saveSeriesOffsetSec(curTitle, newOffsetSec)
+                            val curEpNameNow = selectedDetail?.playLines?.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()
+                            val legacyKeyNow = "${selectedDetail?.item?.siteKey.orEmpty()}|${curTitle.trim()}|${curEpNameNow.trim()}"
+                            val epKeyNow = subtitleMgr.buildCrossSiteEpisodeKey(curTitle, curEpNameNow, currentEpisodeIndex)
+                            subtitleMgr.updateRememberedOffset(epKeyNow, newOffsetSec)
+                            subtitleMgr.updateRememberedOffset(legacyKeyNow, newOffsetSec)
                         }
-                        activeExoPlayer.seekTo(targetMs)
                     }
                 }
             }
