@@ -80,6 +80,8 @@ class TvBoxSpiderManager(
     }
     private val classLoaders = ConcurrentHashMap<String, DexClassLoader>()
     private val classLoaderOrder = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private val dexNativeJarUrls = ConcurrentHashMap.newKeySet<String>()
+    private val jarExecMutexes = ConcurrentHashMap<String, Mutex>()
     private val failedJarCooldown = ConcurrentHashMap<String, Long>()
 
     fun clearInstances() {
@@ -475,9 +477,22 @@ class TvBoxSpiderManager(
                     if (!jarFile.exists() || jarFile.length() < 1024L) {
                         downloadJarStreaming(url, jarFile, timeoutMs = 12_000, maxBytes = 25 * 1024 * 1024L)
                     }
-                    val hasDex = runCatching {
-                        java.util.zip.ZipFile(jarFile).use { zf -> zf.getEntry("classes.dex") != null }
-                    }.getOrDefault(false)
+                    val (hasDex, hasDexNative) = runCatching {
+                        java.util.zip.ZipFile(jarFile).use { zf ->
+                            val entry = zf.getEntry("classes.dex")
+                            if (entry == null) {
+                                false to false
+                            } else {
+                                val dexBytes = zf.getInputStream(entry).use { it.readBytes() }
+                                val needle = "Lcom/github/catvod/spider/DexNative;".toByteArray(Charsets.US_ASCII)
+                                true to containsByteSequence(dexBytes, needle)
+                            }
+                        }
+                    }.getOrDefault(false to false)
+                    if (hasDexNative) {
+                        dexNativeJarUrls.add(url)
+                        onLog?.invoke("[DEXNATIVE-JAR] 检测到 DexNative 保护壳: $url")
+                    }
                     if (!hasDex) {
                         runCatching {
                             jarFile.setWritable(true)
@@ -523,13 +538,31 @@ class TvBoxSpiderManager(
                         initLatch.countDown()
                     }
                 }
-                runCatching { initLatch.await(3_000L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                val waitMs = if (url in dexNativeJarUrls) 5_000L else 3_000L
+                runCatching { initLatch.await(waitMs, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                if (url in dexNativeJarUrls) {
+                    runCatching {
+                        val initCls = loader.loadClass("com.github.catvod.spider.Init")
+                        val ctxNow = runCatching { initCls.getMethod("context").invoke(null) }.getOrNull()
+                        if (ctxNow == null) {
+                            val retryLatch = java.util.concurrent.CountDownLatch(1)
+                            spiderInitHandler.post {
+                                try {
+                                    runCatching { initCls.getMethod("init", Context::class.java).invoke(null, appContext) }
+                                } finally {
+                                    retryLatch.countDown()
+                                }
+                            }
+                            runCatching { retryLatch.await(3_000L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                        }
+                    }
+                }
                 onLog?.invoke("[JAR-OK] 加载成功: $url (${sizeBytes / 1024}KB)")
                 classLoaders[url] = loader
                 synchronized(classLoaderOrder) {
                     classLoaderOrder.remove(url)
                     classLoaderOrder.add(url)
-                    while (classLoaderOrder.size > 5) {
+                    while (classLoaderOrder.size > 12) {
                         val oldest = classLoaderOrder.removeAt(0)
                         classLoaders.remove(oldest)
                         // 同步清理绑定在该 JAR ClassLoader 上的爬虫实例，避免强引用阻止旧 DexClassLoader 回收导致 OOM
@@ -539,6 +572,24 @@ class TvBoxSpiderManager(
                 loader
             }
         }
+    }
+
+    private fun containsByteSequence(haystack: ByteArray, needle: ByteArray): Boolean {
+        if (needle.isEmpty() || haystack.size < needle.size) return false
+        val first = needle[0]
+        val max = haystack.size - needle.size
+        var i = 0
+        while (i <= max) {
+            if (haystack[i] != first) {
+                i++
+                continue
+            }
+            var j = 1
+            while (j < needle.size && haystack[i + j] == needle[j]) j++
+            if (j == needle.size) return true
+            i++
+        }
+        return false
     }
 
     private fun findZipMagic(bytes: ByteArray): Int {
@@ -758,8 +809,22 @@ class TvBoxSpiderManager(
         val clsName = site.api.trim().removePrefix("csp_").trim()
         if (clsName.isBlank()) return@withContext null
 
-        runCatching {
-            val clazz = runCatching { loader.loadClass("com.github.catvod.spider.$clsName") }.getOrNull()
+        val isDexNative = cleanJar in dexNativeJarUrls
+        val execMutex = if (isDexNative) jarExecMutexes.getOrPut(cleanJar) { Mutex() } else null
+        val createFn: suspend () -> Any? = {
+            if (isDexNative) {
+                // DexNative.getSpider 在原生层若收到 null Context/Obj 会直接触发 SIGABRT，确保 Init.context() 已非空
+                runCatching {
+                    val initCls = loader.loadClass("com.github.catvod.spider.Init")
+                    val curCtx = runCatching { initCls.getMethod("context").invoke(null) }.getOrNull()
+                    if (curCtx == null) {
+                        runCatching { initCls.getMethod("init", Context::class.java).invoke(null, appContext) }
+                    }
+                }
+                onLog?.invoke("[DEXNATIVE-INIT] ${site.name} (${site.api}) -> $cleanJar")
+            }
+            runCatching {
+                val clazz = runCatching { loader.loadClass("com.github.catvod.spider.$clsName") }.getOrNull()
                 ?: runCatching { loader.loadClass(clsName) }.getOrNull()
                 ?: return@runCatching null
             val instance = clazz.getDeclaredConstructor().newInstance()
@@ -777,12 +842,21 @@ class TvBoxSpiderManager(
             if (spiderInstances.size >= 32) {
                 spiderInstances.keys.firstOrNull()?.let { spiderInstances.remove(it) }
             }
-            spiderInstances[cacheKey] = instance
-            instance
-        }.onFailure { err ->
-            val cause = (err as? java.lang.reflect.InvocationTargetException)?.targetException ?: err
-            onLog?.invoke("[SPIDER-INIT-ERR] ${site.name} (${site.api}): ${cause.javaClass.simpleName}: ${cause.message}")
-        }.getOrNull()
+                spiderInstances[cacheKey] = instance
+                instance
+            }.onFailure { err ->
+                val cause = (err as? java.lang.reflect.InvocationTargetException)?.targetException ?: err
+                onLog?.invoke("[SPIDER-INIT-ERR] ${site.name} (${site.api}): ${cause.javaClass.simpleName}: ${cause.message}")
+            }.getOrNull()
+        }
+        if (execMutex != null) {
+            execMutex.withLock {
+                spiderInstances[cacheKey]?.let { return@withLock it }
+                createFn()
+            }
+        } else {
+            createFn()
+        }
     }
 
     suspend fun homeContent(site: TvBoxSite, configSpiderUrl: String): Pair<List<VodCategory>, List<VodItem>>? =
