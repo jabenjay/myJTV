@@ -142,6 +142,7 @@ fun TvSearchPane(
     searchGridState: LazyGridState,
     lastFocusedVodKey: String?,
     onVodFocused: (String) -> Unit,
+    loadingVodKey: String? = null,
     onOpenVodDetail: (VodItem) -> Unit,
     posterContent: @Composable (VodItem, Modifier) -> Unit,
     modifier: Modifier = Modifier
@@ -1014,6 +1015,7 @@ fun TvSearchPane(
                             }
                             TvSearchResultCard(
                                 item = item,
+                                isLoading = loadingVodKey != null && loadingVodKey == itemKey,
                                 focusRequester = itemFocusReq,
                                 onFocused = { onVodFocused(itemKey) },
                                 onClick = { onOpenVodDetail(item) },
@@ -1133,6 +1135,7 @@ fun TvSearchPane(
 @Composable
 private fun TvSearchResultCard(
     item: VodItem,
+    isLoading: Boolean = false,
     focusRequester: FocusRequester,
     onFocused: () -> Unit,
     onClick: () -> Unit,
@@ -1167,6 +1170,21 @@ private fun TvSearchResultCard(
                         .fillMaxSize()
                         .background(cardScrimBrush)
                 )
+                if (isLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0x664B5563)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(34.dp),
+                            strokeWidth = 3.dp,
+                            color = Color.White,
+                            trackColor = Color.White.copy(alpha = 0.25f)
+                        )
+                    }
+                }
                 // 左上角站点名
                 if (item.siteName.isNotBlank()) {
                     Box(

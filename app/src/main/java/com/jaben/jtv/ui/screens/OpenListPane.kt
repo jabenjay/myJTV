@@ -124,8 +124,9 @@ fun OpenListPane(
         )
     }
     var viewMode by remember { mutableStateOf(OpenListClient.loadViewMode(context)) } // "list" | "grid"
-    val lastWatchedPath = remember(activeAccount.id, activeAccount.serverUrl, currentPath, items.size) {
+    val lastWatchedPath = remember(activeAccount.id, activeAccount.serverUrl, currentPath, items, initialFocusedPathMap) {
         OpenListLastWatchedStore.get(context, activeAccount.id, activeAccount.serverUrl, currentPath)
+            ?.trim()?.replace(Regex("/+"), "/")?.trimEnd('/')
     }
 
     var viewingImageIndex by remember { mutableStateOf<Int?>(null) }
@@ -152,8 +153,11 @@ fun OpenListPane(
             val normDir = currentPath.ifBlank { "/" }
             val lastWatchedInDir = OpenListLastWatchedStore.get(context, activeAccount.id, activeAccount.serverUrl, normDir)
             val savedPath = focusedPathByDir[normDir]
-            val targetIdx = (if (!lastWatchedInDir.isNullOrBlank()) {
-                items.indexOfFirst { it.isVideo && it.path == lastWatchedInDir }.takeIf { it >= 0 }
+            val normLastWatched = lastWatchedInDir?.trim()?.replace(Regex("/+"), "/")?.trimEnd('/')
+            val targetIdx = (if (!normLastWatched.isNullOrBlank()) {
+                items.indexOfFirst {
+                    it.isVideo && it.path.trim().replace(Regex("/+"), "/").trimEnd('/') == normLastWatched
+                }.takeIf { it >= 0 }
             } else null) ?: (if (!savedPath.isNullOrBlank()) {
                 items.indexOfFirst { it.path == savedPath }.takeIf { it >= 0 }
             } else null) ?: 0
@@ -629,7 +633,7 @@ fun OpenListPane(
                             OpenListListRow(
                                 item = item,
                                 credentials = activeAccount,
-                                isLastWatched = item.isVideo && !lastWatchedPath.isNullOrBlank() && item.path == lastWatchedPath,
+                                isLastWatched = item.isVideo && !lastWatchedPath.isNullOrBlank() && item.path.trim().replace(Regex("/+"), "/").trimEnd('/') == lastWatchedPath,
                                 watchedPositionMs = rowWatchedMs,
                                 modifier = Modifier.padding(vertical = 2.dp).focusRequester(req),
                                 onClick = {
@@ -688,7 +692,7 @@ fun OpenListPane(
                                 OpenListGridCard(
                                     item = item,
                                     credentials = activeAccount,
-                                    isLastWatched = item.isVideo && !lastWatchedPath.isNullOrBlank() && item.path == lastWatchedPath,
+                                    isLastWatched = item.isVideo && !lastWatchedPath.isNullOrBlank() && item.path.trim().replace(Regex("/+"), "/").trimEnd('/') == lastWatchedPath,
                                     watchedPositionMs = cardWatchedMs,
                                     modifier = Modifier.focusRequester(req),
                                     onClick = {
@@ -1149,26 +1153,33 @@ object OpenListLastWatchedStore {
     fun save(context: android.content.Context, accountId: String, serverUrl: String, filePath: String) {
         if (filePath.isBlank()) return
         val dir = parentDirOf(filePath)
+        val now = System.currentTimeMillis()
         val editor = context.applicationContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE).edit()
         if (accountId.isNotBlank()) {
             editor.putString("acc|$accountId|$dir", filePath)
+            editor.putLong("acc_ts|$accountId|$dir", now)
         }
         if (serverUrl.isNotBlank()) {
-            editor.putString("srv|${serverUrl.trim().trimEnd('/')}|$dir", filePath)
+            val srv = serverUrl.trim().trimEnd('/')
+            editor.putString("srv|$srv|$dir", filePath)
+            editor.putLong("srv_ts|$srv|$dir", now)
         }
-        editor.apply()
+        editor.commit()
     }
 
     fun get(context: android.content.Context, accountId: String, serverUrl: String, dirPath: String): String? {
         val dir = normDir(dirPath)
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
-        if (accountId.isNotBlank()) {
-            prefs.getString("acc|$accountId|$dir", null)?.takeIf { it.isNotBlank() }?.let { return it }
+        val accPath = if (accountId.isNotBlank()) prefs.getString("acc|$accountId|$dir", null)?.takeIf { it.isNotBlank() } else null
+        val accTs = if (accPath != null) prefs.getLong("acc_ts|$accountId|$dir", 0L) else -1L
+        val srv = serverUrl.trim().trimEnd('/')
+        val srvPath = if (srv.isNotBlank()) prefs.getString("srv|$srv|$dir", null)?.takeIf { it.isNotBlank() } else null
+        val srvTs = if (srvPath != null) prefs.getLong("srv_ts|$srv|$dir", 0L) else -1L
+        return when {
+            accPath != null && srvPath != null -> if (srvTs > accTs) srvPath else accPath
+            accPath != null -> accPath
+            else -> srvPath
         }
-        if (serverUrl.isNotBlank()) {
-            prefs.getString("srv|${serverUrl.trim().trimEnd('/')}|$dir", null)?.takeIf { it.isNotBlank() }?.let { return it }
-        }
-        return null
     }
 }
 

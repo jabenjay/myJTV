@@ -1,7 +1,13 @@
+# 更新日志
+
 ## 本次更新
 
-- 针对 `com.github.catvod.spider.DexNative.getSpider(Object, String)` 原生 `SIGABRT` (`obj == null`) 崩溃新增检测与并发保护（`TvBoxSpiderManager.kt`）：
-  - 在加载 JAR 时直接扫描 `classes.dex` 字节检测 `Lcom/github/catvod/spider/DexNative;` 保护壳并记录 `[DEXNATIVE-JAR]` / `[DEXNATIVE-INIT]` 追踪日志（不触发静态初始化）。
-  - 对含 `DexNative` 的 JAR 延长 `Init.init` 等待时间并二次确认 `Init.context()` 非空，避免原生 `CallObjectMethod` 收到 `null` 对象触发 `SIGABRT`。
-  - 对含 `DexNative` 的 JAR 按 URL 加 `Mutex` 串行化爬虫实例化，防止多线程搜片并发初始化竞争。
-  - 将 `classLoaderOrder` 缓存上限从 `5` 提升至 `12`，避免多源搜片过程中回收仍在使用的 JAR `ClassLoader`。
+### 修复与优化
+- **修复首页观看历史集数与进度不准确的问题**
+  - 退出播放详情页（`exitDetailPlayer`）前主动将当前正在播放的集数和最新播放进度同步写入本地历史与断点记录，避免先停止清空播放器导致最后进度丢失。
+  - 修复切换/续播剧集时将历史记录中的断点时间临时归零的问题，并在返回首页时自动刷新历史记录列表。
+  - 为历史记录读写与后台封面补全（`updateWatchHistoryPic`）加上同步锁及时间戳防回退校验，防止后台补全封面覆盖最新一集的观看记录。
+  - 自动下一集回调改用最新状态引用并补充 `STATE_ENDED` 兜底触发与防重复保护，确保连续自动播多集时集数与历史同步准确。
+- **修复自动连播切集后弹幕未顺延到对应集数的问题**
+  - 重构弹幕集数提取逻辑：优先识别 `S01E20` / `第20集` / `20集` / `Episode 20` / `EP20` 等显式集号，先剥离视频后缀（如 `.mp4`）、年份（如 `2025`）、编码与画质参数（如 `H.265`、`x265`、`10bit`、`5.1`、`HDR10`）及季号，避免文件命名中的干扰数字导致集号误判。
+  - 弹幕自动匹配与手动绑定顺延改为优先按弹幕接口返回的权威 `episodeNumber` 匹配，并对历史遗留异常偏移量（`epDelta`）自动回退到基于上次选定集锚点步进，避免切到下一集后误加载前几集的弹幕。

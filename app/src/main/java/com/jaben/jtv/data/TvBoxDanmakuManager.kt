@@ -492,7 +492,7 @@ class TvBoxDanmakuManager(context: Context) {
             val firstKey = root.keys().asSequence().firstOrNull() ?: break
             root.remove(firstKey)
         }
-        prefs.edit().putString(KEY_SERIES_ANIME_BINDINGS, root.toString()).apply()
+        prefs.edit().putString(KEY_SERIES_ANIME_BINDINGS, root.toString()).commit()
     }
 
     suspend fun autoFetchDanmaku(
@@ -531,11 +531,18 @@ class TvBoxDanmakuManager(context: Context) {
                             if (lastIdx >= 0) eps.getOrNull(lastIdx + step) else null
                         }
                     } else null
-                    val rawMatched = regularEps.firstOrNull { extractEpisodeNumber(it.episodeTitle) == targetEpNum }
-                        ?: regularEps.firstOrNull { it.episodeNumber == targetEpNum }
-                        ?: idxCandidate
+                    val suspectDelta = kotlin.math.abs(binding.epDelta) >= 20
+                    val numMatched = if (!suspectDelta) {
+                        regularEps.firstOrNull { it.episodeNumber == targetEpNum }
+                            ?: regularEps.firstOrNull { extractEpisodeNumber(it.episodeTitle) == targetEpNum }
+                    } else null
+                    val rawMatched = numMatched
                         ?: anchoredCandidate
-                        ?: if (targetEpNum in 1..regularEps.size) regularEps.getOrNull(targetEpNum - 1) else null
+                        ?: idxCandidate
+                        ?: regularEps.firstOrNull { it.episodeNumber == vodEpNum }
+                        ?: regularEps.firstOrNull { extractEpisodeNumber(it.episodeTitle) == vodEpNum }
+                        ?: if (!suspectDelta && targetEpNum in 1..regularEps.size) regularEps.getOrNull(targetEpNum - 1) else null
+                        ?: if (vodEpNum in 1..regularEps.size) regularEps.getOrNull(vodEpNum - 1) else null
                     val targetEp = if (
                         rawMatched != null &&
                         binding.lastPickedEpisodeId.isNotBlank() &&
@@ -668,8 +675,8 @@ class TvBoxDanmakuManager(context: Context) {
                         val low = epItem.episodeTitle.lowercase(Locale.ROOT)
                         listOf("预告", "花絮", "特辑", "先导", "彩蛋", "pv", "sp").none { low.contains(it) }
                     }.ifEmpty { eps }
-                    val exactEp = regularEps.firstOrNull { extractEpisodeNumber(it.episodeTitle) == epNum }
-                        ?: regularEps.firstOrNull { it.episodeNumber == epNum }
+                    val exactEp = regularEps.firstOrNull { it.episodeNumber == epNum }
+                        ?: regularEps.firstOrNull { extractEpisodeNumber(it.episodeTitle) == epNum }
                     val idxEp = if (exactEp == null && epNum in 1..regularEps.size) regularEps.getOrNull(epNum - 1) else null
                     val targetEp = exactEp ?: idxEp ?: return@async null
                     if (targetEp.episodeId.isBlank() || targetEp.episodeId == "0") return@async null
@@ -859,22 +866,39 @@ class TvBoxDanmakuManager(context: Context) {
     }
 
     private fun extractEpisodeNumber(name: String): Int? {
-        val cleaned = name.trim()
-            .replace(Regex("(?i)(?:4k|2k|1080p|720p|2160p|480p|60fps|h264|h265|hevc)"), " ")
+        val withoutExt = name.trim()
+            .replace(Regex("(?i)\\.(?:mp4|mkv|avi|ts|m2ts|mov|flv|wmv|webm|rmvb|iso|mpg|mpeg|m4v)$"), "")
+            .trim()
+        if (withoutExt.isEmpty()) return null
+        // 优先匹配明确的 S01E20 / S01.E20 / S01_E20v2 格式，避免被片名或年份干扰
+        Regex("(?i)(?:^|[^a-z0-9])s\\d{1,2}[\\s._-]*e(\\d{1,4})(?:v\\d+)?(?=$|[^0-9])").find(withoutExt)?.let { m ->
+            m.groupValues[1].toIntOrNull()?.takeIf { it > 0 }?.let { return it }
+        }
+        val cleaned = withoutExt
+            .replace(Regex("(?i)(?:2160p|1080p|720p|480p|360p|8k|4k|2k|h\\.?265|h\\.?264|x265|x264|hevc|avc|av1|vp9|hdr10\\+?|hdr|dolby|dovi|dv|120fps|60fps|30fps|24fps|10bit|8bit|aac|ddp|dd\\+|dd|ac3|eac3|flac|dts|atmos|truehd|opus|mp3|pcm|web-?dl|webrip|bluray|bdrip|remux|hdrip|dvdrip|hdtv)"), " ")
+            .replace(Regex("(?i)\\b[257]\\.[01]\\b"), " ")
             .replace(Regex("\\b\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}\\b"), " ")
             .replace(Regex("\\b\\d{8}\\b"), " ")
+            .replace(Regex("(?<!\\d)(?:19|20)\\d{2}(?!\\d)"), " ")
             .replace(Regex("第\\s*[一二两三四五六七八九十0-9]+\\s*[季部辑]"), " ")
-            .replace(Regex("(?i)\\bS\\d{1,2}(?=E|\\s|$)"), " ")
+            .replace(Regex("(?i)season\\s*\\d{1,2}"), " ")
+            .replace(Regex("(?i)(?:^|[^a-z0-9])s\\d{1,2}(?=e|[^a-z0-9]|$)"), " ")
         Regex("第\\s*(\\d{1,4})\\s*[集话話回期]").find(cleaned)?.let { m ->
-            m.groupValues[1].toIntOrNull()?.let { return it }
+            m.groupValues[1].toIntOrNull()?.takeIf { it > 0 }?.let { return it }
         }
-        Regex("(?i)E[Pp]?\\s*(\\d{1,4})").find(cleaned)?.let { m ->
-            m.groupValues[1].toIntOrNull()?.let { return it }
+        Regex("(?<!\\d)(\\d{1,4})\\s*[集话話回期]").find(cleaned)?.let { m ->
+            m.groupValues[1].toIntOrNull()?.takeIf { it > 0 }?.let { return it }
+        }
+        Regex("(?i)(?:^|[^a-z])(?:episode|ep|e)[\\s._-]*(\\d{1,4})(?:v\\d+)?(?=$|[^0-9])").find(cleaned)?.let { m ->
+            m.groupValues[1].toIntOrNull()?.takeIf { it > 0 }?.let { return it }
         }
         Regex("第\\s*([一二两三四五六七八九十]+)\\s*[集话話回期]").find(cleaned)?.let { m ->
-            parseCnOrArabicInt(m.groupValues[1])?.let { return it }
+            parseCnOrArabicInt(m.groupValues[1])?.takeIf { it > 0 }?.let { return it }
         }
-        val m = Regex("(\\d{1,4})").find(cleaned) ?: return null
-        return m.groupValues[1].toIntOrNull()
+        val nums = Regex("(?<!\\d)(\\d{1,4})(?!\\d)").findAll(cleaned)
+            .mapNotNull { it.groupValues[1].toIntOrNull() }
+            .filter { it > 0 }
+            .toList()
+        return nums.lastOrNull()
     }
 }

@@ -3332,10 +3332,12 @@ class TvBoxRepository(context: Context) {
         }
     }
 
-    fun getWatchHistory(): List<TvBoxWatchHistory> {
+    private val historyLock = Any()
+
+    fun getWatchHistory(): List<TvBoxWatchHistory> = synchronized(historyLock) {
         val raw = prefs.getString(KEY_HISTORY, null).orEmpty()
-        if (raw.isBlank()) return emptyList()
-        return runCatching {
+        if (raw.isBlank()) return@synchronized emptyList()
+        runCatching {
             val arr = JSONArray(raw)
             val list = buildList {
                 for (i in 0 until arr.length()) {
@@ -3362,8 +3364,14 @@ class TvBoxRepository(context: Context) {
     }
 
     fun saveWatchHistory(record: TvBoxWatchHistory) {
+        synchronized(historyLock) {
         val newKey = watchHistoryDedupKey(record)
-        val existing = getWatchHistory().filterNot { watchHistoryDedupKey(it) == newKey }
+        val currentList = getWatchHistory()
+        val prevSame = currentList.firstOrNull { watchHistoryDedupKey(it) == newKey }
+        if (prevSame != null && prevSame.updatedAtMs > record.updatedAtMs) {
+            return@synchronized
+        }
+        val existing = currentList.filterNot { watchHistoryDedupKey(it) == newKey }
         val updated = (listOf(record) + existing).take(60)
         val arr = JSONArray()
         updated.forEach { r ->
@@ -3399,11 +3407,12 @@ class TvBoxRepository(context: Context) {
                 editor.putString("tvbox_series_last_progress_map", lastObj.toString())
             }
         }
-        editor.commit()
+            editor.commit()
+        }
     }
 
-    fun updateWatchHistoryPic(siteKey: String, vodId: String, vodPic: String): List<TvBoxWatchHistory> {
-        if (vodPic.isBlank()) return getWatchHistory()
+    fun updateWatchHistoryPic(siteKey: String, vodId: String, vodPic: String): List<TvBoxWatchHistory> = synchronized(historyLock) {
+        if (vodPic.isBlank()) return@synchronized getWatchHistory()
         val current = getWatchHistory()
         var changed = false
         val updated = current.map { r ->
@@ -3414,7 +3423,7 @@ class TvBoxRepository(context: Context) {
                 r
             }
         }
-        if (!changed) return current
+        if (!changed) return@synchronized current
         val arr = JSONArray()
         updated.forEach { r ->
             arr.put(JSONObject().apply {
@@ -3430,11 +3439,11 @@ class TvBoxRepository(context: Context) {
                 put("updatedAtMs", r.updatedAtMs)
             })
         }
-        prefs.edit().putString(KEY_HISTORY, arr.toString()).apply()
-        return updated
+        prefs.edit().putString(KEY_HISTORY, arr.toString()).commit()
+        updated
     }
 
-    fun removeWatchHistoryItem(siteKey: String, vodId: String): List<TvBoxWatchHistory> {
+    fun removeWatchHistoryItem(siteKey: String, vodId: String): List<TvBoxWatchHistory> = synchronized(historyLock) {
         val updated = getWatchHistory().filterNot { it.siteKey == siteKey && it.vodId == vodId }
         val arr = JSONArray()
         updated.forEach { r ->
@@ -3451,11 +3460,13 @@ class TvBoxRepository(context: Context) {
                 put("updatedAtMs", r.updatedAtMs)
             })
         }
-        prefs.edit().putString(KEY_HISTORY, arr.toString()).apply()
-        return updated
+        prefs.edit().putString(KEY_HISTORY, arr.toString()).commit()
+        updated
     }
 
     fun clearWatchHistory() {
-        prefs.edit().remove(KEY_HISTORY).apply()
+        synchronized(historyLock) {
+            prefs.edit().remove(KEY_HISTORY).commit()
+        }
     }
 }

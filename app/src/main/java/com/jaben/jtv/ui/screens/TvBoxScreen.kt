@@ -1180,6 +1180,10 @@ fun TvBoxScreen(
         OpenListThumbThrottle.isVideoPlaybackActive = selectedDetail != null
     }
     var isLoadingDetail by remember { mutableStateOf(false) }
+    var loadingDetailItemKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(isLoadingDetail) {
+        if (!isLoadingDetail) loadingDetailItemKey = null
+    }
     var detailLoadToken by remember { mutableLongStateOf(0L) }
     var browserFallbackItem by remember { mutableStateOf<VodItem?>(null) }
 
@@ -1226,7 +1230,7 @@ fun TvBoxScreen(
     var openListAutoLoginTrigger by remember { mutableIntStateOf(0) }
     var openListPageMode by remember { mutableStateOf("hub") }
     var openListCurrentPath by remember { mutableStateOf("/") }
-    var openListLastAccountId by remember { mutableStateOf("") }
+    var openListLastAccountId by remember { mutableStateOf(openListCreds.id) }
     var openListFocusedPathMap by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     val doubanCategories = remember {
         listOf(
@@ -1327,6 +1331,11 @@ fun TvBoxScreen(
         }
     }
     var watchHistory by remember { mutableStateOf(repo.getWatchHistory()) }
+    LaunchedEffect(selectedDetail) {
+        if (selectedDetail == null) {
+            watchHistory = repo.getWatchHistory()
+        }
+    }
     // 自动刮削缺少封面的历史记录（尤其是 OpenList 网盘影片）并持久化保存
     val missingPicKeys = remember(watchHistory) {
         watchHistory.filter { it.vodPic.isBlank() }.map { "${it.siteKey}|${it.vodId}|${it.vodName}" }.joinToString(",")
@@ -1853,8 +1862,26 @@ fun TvBoxScreen(
         tvBoxActivePlayHeaders.set(emptyMap())
         var isResolvingSpiderPlay = false
         if (detail.item.siteKey == "__openlist__") {
+            val allOlAccounts = com.jaben.jtv.data.OpenListClient.loadAccounts(context)
+            val normDetailApi = detail.item.siteApi.trim().trimEnd('/')
+            val activeOlCreds = allOlAccounts.firstOrNull {
+                normDetailApi.isNotBlank() && it.serverUrl.trim().trimEnd('/').equals(normDetailApi, ignoreCase = true)
+            } ?: allOlAccounts.firstOrNull {
+                openListLastAccountId.isNotBlank() && it.id == openListLastAccountId
+            } ?: allOlAccounts.firstOrNull {
+                openListCreds.id.isNotBlank() && it.id == openListCreds.id
+            } ?: openListCreds
+            if (activeOlCreds.serverUrl.isNotBlank()) {
+                openListCreds = activeOlCreds
+                if (activeOlCreds.id.isNotBlank()) openListLastAccountId = activeOlCreds.id
+            }
             if (rawUrl.isNotBlank()) {
-                OpenListLastWatchedStore.save(context, openListLastAccountId, openListCreds.serverUrl, rawUrl)
+                val effAccId = activeOlCreds.id.ifBlank { openListLastAccountId }
+                OpenListLastWatchedStore.save(context, effAccId, activeOlCreds.serverUrl, rawUrl)
+                val normFile = rawUrl.trim().replace(Regex("/+"), "/").trimEnd('/')
+                val slashIdx = normFile.lastIndexOf('/')
+                val parentDir = if (slashIdx <= 0) "/" else normFile.substring(0, slashIdx)
+                openListFocusedPathMap = openListFocusedPathMap + (parentDir to rawUrl)
             }
             isResolvingSpiderPlay = true
             sharedExoPlayer.stop()
@@ -1863,7 +1890,7 @@ fun TvBoxScreen(
             sniffingWebUrl = null
             scope.launch {
                 val olRes = try {
-                    com.jaben.jtv.data.OpenListClient.getFile(context, openListCreds, rawUrl)
+                    com.jaben.jtv.data.OpenListClient.getFile(context, activeOlCreds, rawUrl)
                 } finally {
                     isResolvingSpiderPlay = false
                 }
@@ -1932,7 +1959,7 @@ fun TvBoxScreen(
             sniffingWebUrl = snifferTarget
         }
 
-        if (detail.item.siteKey == "__local__") {
+        if (detail.item.siteKey == "__local__" || detail.item.siteKey == "__openlist__") {
             failoverJob = null
         } else failoverJob = scope.launch {
             try {
@@ -2064,7 +2091,7 @@ fun TvBoxScreen(
             }
         }
 
-        // 记录历史
+        // 记录历史（保留有效断点进度，避免续播瞬间将位置归零）
         repo.saveWatchHistory(
             TvBoxWatchHistory(
                 siteKey = detail.item.siteKey,
@@ -2075,7 +2102,7 @@ fun TvBoxScreen(
                 episodeName = ep.name,
                 lineIndex = safeLine,
                 episodeIndex = safeEp,
-                positionMs = seekMs,
+                positionMs = effectiveSeekMs,
                 updatedAtMs = System.currentTimeMillis()
             )
         )
@@ -2218,6 +2245,7 @@ fun TvBoxScreen(
         triedSubIds.clear()
         triedSubIds.add(activeSubId)
         scope.launch {
+            loadingDetailItemKey = "${item.siteKey}_${item.vodId}"
             isLoadingDetail = true
             if (item.siteKey == "__openlist__") {
                 val rawSavedPath = item.vodId.trim().replace(Regex("/+"), "/")
@@ -2233,8 +2261,40 @@ fun TvBoxScreen(
                     ?: folderParts.lastOrNull()
                     ?: item.vodName.ifBlank { "OpenList" }
                 OpenListThumbThrottle.isVideoPlaybackActive = true
-                val dirRes = com.jaben.jtv.data.OpenListClient.listDir(context, openListCreds, folderPath, refresh = false)
+                val savedOlAccounts = com.jaben.jtv.data.OpenListClient.loadAccounts(context)
+                val targetApiNorm = item.siteApi.trim().trimEnd('/')
+                val candidateAccounts = buildList {
+                    if (targetApiNorm.isNotBlank()) {
+                        savedOlAccounts.firstOrNull {
+                            it.serverUrl.trim().trimEnd('/').equals(targetApiNorm, ignoreCase = true)
+                        }?.let { add(it) }
+                    }
+                    savedOlAccounts.firstOrNull { openListLastAccountId.isNotBlank() && it.id == openListLastAccountId }
+                        ?.takeIf { c -> none { it.id == c.id } }?.let { add(it) }
+                    if (openListCreds.serverUrl.isNotBlank() && none { it.id == openListCreds.id }) {
+                        add(savedOlAccounts.firstOrNull { it.id == openListCreds.id } ?: openListCreds)
+                    }
+                    savedOlAccounts.forEach { acc ->
+                        if (acc.serverUrl.isNotBlank() && none { it.id == acc.id }) add(acc)
+                    }
+                }.ifEmpty { listOf(openListCreds) }
+                var matchedOlCreds = candidateAccounts.first()
+                var dirRes: Result<List<com.jaben.jtv.data.OpenListItem>> = Result.failure(IllegalStateException("无法读取 OpenList 文件夹"))
+                for (candAcc in candidateAccounts) {
+                    val attempt = com.jaben.jtv.data.OpenListClient.listDir(context, candAcc, folderPath, refresh = false)
+                    if (attempt.isSuccess && attempt.getOrNull().orEmpty().any { it.isVideo }) {
+                        matchedOlCreds = com.jaben.jtv.data.OpenListClient.loadAccounts(context)
+                            .firstOrNull { it.id == candAcc.id } ?: candAcc
+                        dirRes = attempt
+                        break
+                    }
+                    if (dirRes.isFailure) dirRes = attempt
+                }
                 if (openToken != detailLoadToken) return@launch
+                if (dirRes.isSuccess) {
+                    openListCreds = matchedOlCreds
+                    if (matchedOlCreds.id.isNotBlank()) openListLastAccountId = matchedOlCreds.id
+                }
                 dirRes.onSuccess { list ->
                     val videoList = list.filter { it.isVideo }
                     if (videoList.isEmpty()) {
@@ -3085,6 +3145,37 @@ fun TvBoxScreen(
     }
 
     fun exitDetailPlayer() {
+        // 退出播放器前先落盘当前集数与精确进度，防止先 stop/clearMediaItems 导致 onDispose 丢失最后进度
+        val exitingDetail = selectedDetail
+        if (exitingDetail != null) {
+            val exitingEp = exitingDetail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
+            if (exitingEp != null) {
+                val exitingPos = runCatching { activeExoPlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+                val exitingDur = runCatching { activeExoPlayer.duration.coerceAtLeast(0L) }.getOrDefault(0L)
+                val exitingState = runCatching { activeExoPlayer.playbackState }.getOrDefault(Player.STATE_IDLE)
+                val hasValidExoPos = exitingState == Player.STATE_READY || exitingState == Player.STATE_BUFFERING
+                val finalPos = if (hasValidExoPos && exitingPos > 3_000L) exitingPos else initialSeekMs.coerceAtLeast(0L)
+                val isNearEnd = exitingDur > 60_000L && finalPos >= exitingDur - 20_000L
+                if (!isNearEnd && finalPos > 3_000L) {
+                    repo.saveEpisodeProgress(exitingDetail.item.vodName, exitingEp.name, currentEpisodeIndex, finalPos, exitingDur)
+                }
+                repo.saveWatchHistory(
+                    TvBoxWatchHistory(
+                        siteKey = exitingDetail.item.siteKey,
+                        siteName = exitingDetail.item.siteName,
+                        vodId = exitingDetail.item.vodId,
+                        vodName = exitingDetail.item.vodName,
+                        vodPic = exitingDetail.item.vodPic,
+                        episodeName = exitingEp.name,
+                        lineIndex = currentLineIndex,
+                        episodeIndex = currentEpisodeIndex,
+                        positionMs = if (isNearEnd) 0L else finalPos,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                )
+                watchHistory = repo.getWatchHistory()
+            }
+        }
         returningFromDetail = true
         failoverJob?.cancel()
         failoverJob = null
@@ -4391,6 +4482,7 @@ fun TvBoxScreen(
                                     isFullscreen = true
                                 } else {
                                     playEpisode(detail, currentLineIndex, eIdx, 0L)
+                                    Toast.makeText(context, "再次点击OK键以全屏播放", Toast.LENGTH_SHORT).show()
                                 }
                             },
                             modifier = Modifier
@@ -4520,6 +4612,7 @@ fun TvBoxScreen(
                                 searchGridState = searchGridState,
                                 lastFocusedVodKey = lastFocusedSearchVodKeyRef[0],
                                 onVodFocused = { lastFocusedSearchVodKeyRef[0] = it },
+                                loadingVodKey = if (isLoadingDetail) loadingDetailItemKey else null,
                                 onOpenVodDetail = { openVodItem(it) },
                                 posterContent = { vItem, mod ->
                                     TvBoxPosterImage(
@@ -6016,8 +6109,8 @@ fun TvBoxScreen(
     if (showSubtitleSearchDialog) {
         val curDetail = selectedDetail
         val curEpName = curDetail?.playLines?.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()
-        val initSubQuery = if (curDetail?.item?.siteKey == "__openlist__" && curEpName.isNotBlank()) {
-            curEpName
+        val initSubQuery = if (curDetail?.item?.siteKey == "__openlist__") {
+            curDetail.item.vodName.ifBlank { curEpName }
         } else {
             val base = curDetail?.item?.vodName.orEmpty()
             if (curEpName.isNotBlank() && !base.contains(curEpName, ignoreCase = true)) "$base $curEpName" else base
@@ -6412,6 +6505,8 @@ private fun TvBoxPlayerSection(
     val latestOnPosUpdateImmediate by rememberUpdatedState(onPositionUpdate)
     val latestEpisodeKey by rememberUpdatedState(episodeKey)
     val latestOnNativeActivated by rememberUpdatedState(onNativePlayerActivated)
+    val latestOnNextEpisode by rememberUpdatedState(onNextEpisode)
+    val latestAutoPlayNext by rememberUpdatedState(playerPrefs.autoPlayNext)
     val speeds = remember { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
     fun doPlay() {
         if (useNativeMediaPlayer) {
@@ -6565,6 +6660,7 @@ private fun TvBoxPlayerSection(
     val latestOnSniffFallback by rememberUpdatedState(onSniffFallback)
     val latestOnProbingChange by rememberUpdatedState(onProbingStreamChange)
     var forcedMimeType by remember(streamUrl) { mutableStateOf<String?>(null) }
+    var lastAutoNextEpisodeKey by remember { mutableStateOf("") }
     var probedFailedUrl by remember(streamUrl) { mutableStateOf<String?>(null) }
     var lastPreparedMime by remember(streamUrl) { mutableStateOf<String?>(null) }
     DisposableEffect(exoPlayer) {
@@ -6575,6 +6671,16 @@ private fun TvBoxPlayerSection(
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING && !exoPlayer.isPlaying
+                if (playbackState == Player.STATE_ENDED && latestAutoPlayNext && !useNativeMediaPlayer && durationMs > 30_000L && currentPosMs > 15_000L) {
+                    val curEpKey = latestEpisodeKey
+                    if (curEpKey.isNotBlank() && lastAutoNextEpisodeKey != curEpKey) {
+                        lastAutoNextEpisodeKey = curEpKey
+                        latestOnPosUpdateImmediate(curEpKey, 0L, durationMs)
+                        centerToastText = "即将自动播放下一集"
+                        centerToastTick++
+                        latestOnNextEpisode()
+                    }
+                }
             }
             override fun onPlayerError(error: PlaybackException) {
                 val isDecoderFailure = error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
@@ -7021,12 +7127,13 @@ private fun TvBoxPlayerSection(
                 val outroThreshold = if (playerPrefs.skipOutroSec > 0) playerPrefs.skipOutroSec * 1000L else 1_200L
                 if (currentPosMs > 15_000L && remaining in 0L..outroThreshold) {
                     outroTriggeredForUrl = true
-                    if (boundEpKey == latestEpisodeKey) {
+                    if (boundEpKey == latestEpisodeKey && lastAutoNextEpisodeKey != boundEpKey) {
+                        lastAutoNextEpisodeKey = boundEpKey
                         latestOnPositionUpdate(boundEpKey, 0L, durationMs)
+                        centerToastText = "即将自动播放下一集"
+                        centerToastTick++
+                        latestOnNextEpisode()
                     }
-                    centerToastText = "即将自动播放下一集"
-                    centerToastTick++
-                    onNextEpisode()
                     break
                 }
             }
