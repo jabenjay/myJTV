@@ -1877,7 +1877,10 @@ fun TvBoxScreen(
             }
             if (rawUrl.isNotBlank()) {
                 val effAccId = activeOlCreds.id.ifBlank { openListLastAccountId }
-                OpenListLastWatchedStore.save(context, effAccId, activeOlCreds.serverUrl, rawUrl)
+                val saveSrv = activeOlCreds.serverUrl
+                scope.launch(Dispatchers.IO) {
+                    OpenListLastWatchedStore.save(context, effAccId, saveSrv, rawUrl)
+                }
                 val normFile = rawUrl.trim().replace(Regex("/+"), "/").trimEnd('/')
                 val slashIdx = normFile.lastIndexOf('/')
                 val parentDir = if (slashIdx <= 0) "/" else normFile.substring(0, slashIdx)
@@ -2091,22 +2094,22 @@ fun TvBoxScreen(
             }
         }
 
-        // 记录历史（保留有效断点进度，避免续播瞬间将位置归零）
-        repo.saveWatchHistory(
-            TvBoxWatchHistory(
-                siteKey = detail.item.siteKey,
-                siteName = detail.item.siteName,
-                vodId = detail.item.vodId,
-                vodName = detail.item.vodName,
-                vodPic = detail.item.vodPic,
-                episodeName = ep.name,
-                lineIndex = safeLine,
-                episodeIndex = safeEp,
-                positionMs = effectiveSeekMs,
-                updatedAtMs = System.currentTimeMillis()
-            )
+        // 记录历史（放到 IO 线程同步 commit 落盘，避免阻塞视频渲染主线程）
+        val initHistoryRecord = TvBoxWatchHistory(
+            siteKey = detail.item.siteKey,
+            siteName = detail.item.siteName,
+            vodId = detail.item.vodId,
+            vodName = detail.item.vodName,
+            vodPic = detail.item.vodPic,
+            episodeName = ep.name,
+            lineIndex = safeLine,
+            episodeIndex = safeEp,
+            positionMs = effectiveSeekMs,
+            updatedAtMs = System.currentTimeMillis()
         )
-        watchHistory = repo.getWatchHistory()
+        scope.launch(Dispatchers.IO) {
+            repo.saveWatchHistory(initHistoryRecord)
+        }
 
         danmakuComments = emptyList()
         danmakuLabel = ""
@@ -3693,34 +3696,45 @@ fun TvBoxScreen(
                     onPositionUpdate = { cbEpKey, pos, durMs ->
                         val activeEpKey = "${d.item.siteKey}|${d.item.vodId}|$currentLineIndex|$currentEpisodeIndex"
                         if (cbEpKey == activeEpKey) {
-                            val ep = d.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
+                            val lineIdxSnap = currentLineIndex
+                            val epIdxSnap = currentEpisodeIndex
+                            val ep = d.playLines.getOrNull(lineIdxSnap)?.episodes?.getOrNull(epIdxSnap)
                             val isNearEnd = durMs > 60_000L && pos >= durMs - 20_000L
                             if (pos <= 0L || isNearEnd) {
                                 initialSeekMs = 0L
                                 justClearedEpKey = activeEpKey
                                 if (ep != null) {
-                                    repo.clearEpisodeProgress(d.item.vodName, ep.name, currentEpisodeIndex)
+                                    val vodNameSnap = d.item.vodName
+                                    val epNameSnap = ep.name
+                                    scope.launch(Dispatchers.IO) {
+                                        repo.clearEpisodeProgress(vodNameSnap, epNameSnap, epIdxSnap)
+                                    }
                                 }
                             } else {
                                 if (justClearedEpKey == activeEpKey) justClearedEpKey = ""
                                 initialSeekMs = pos
                                 if (ep != null && pos > 3000L) {
-                                    repo.saveEpisodeProgress(d.item.vodName, ep.name, currentEpisodeIndex, pos, durMs)
-                                    repo.saveWatchHistory(
-                                        TvBoxWatchHistory(
-                                            siteKey = d.item.siteKey,
-                                            siteName = d.item.siteName,
-                                            vodId = d.item.vodId,
-                                            vodName = d.item.vodName,
-                                            vodPic = d.item.vodPic,
-                                            episodeName = ep.name,
-                                            lineIndex = currentLineIndex,
-                                            episodeIndex = currentEpisodeIndex,
-                                            positionMs = pos,
-                                            updatedAtMs = System.currentTimeMillis()
+                                    val itemSnap = d.item
+                                    val epNameSnap = ep.name
+                                    val nowMs = System.currentTimeMillis()
+                                    // 周期性断点与历史落盘放到 IO 线程执行，避免主线程 fsync 与全屏重组导致播放周期性卡顿
+                                    scope.launch(Dispatchers.IO) {
+                                        repo.saveEpisodeProgress(itemSnap.vodName, epNameSnap, epIdxSnap, pos, durMs)
+                                        repo.saveWatchHistory(
+                                            TvBoxWatchHistory(
+                                                siteKey = itemSnap.siteKey,
+                                                siteName = itemSnap.siteName,
+                                                vodId = itemSnap.vodId,
+                                                vodName = itemSnap.vodName,
+                                                vodPic = itemSnap.vodPic,
+                                                episodeName = epNameSnap,
+                                                lineIndex = lineIdxSnap,
+                                                episodeIndex = epIdxSnap,
+                                                positionMs = pos,
+                                                updatedAtMs = nowMs
+                                            )
                                         )
-                                    )
-                                    watchHistory = repo.getWatchHistory()
+                                    }
                                 }
                             }
                         }
@@ -5043,7 +5057,7 @@ fun TvBoxScreen(
                                                                                             text = h.episodeName,
                                                                                             color = Color.White,
                                                                                             fontSize = 11.5.sp,
-                                                                                            marquee = true,
+                                                                                            marquee = isFocused,
                                                                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                                                         )
                                                                                     }
