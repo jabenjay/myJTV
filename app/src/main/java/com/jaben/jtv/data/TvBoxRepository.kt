@@ -3164,12 +3164,54 @@ class TvBoxRepository(context: Context) {
         val updatedAtMs: Long
     )
 
+    private fun parseSimpleSeasonOrPartNum(raw: String): Int? {
+        val s = raw.trim()
+        s.toIntOrNull()?.takeIf { it > 0 }?.let { return it }
+        val map = mapOf(
+            '零' to 0, '一' to 1, '二' to 2, '两' to 2, '三' to 3, '四' to 4,
+            '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9
+        )
+        if (s == "十") return 10
+        if (s.contains('十')) {
+            val parts = s.split('十', limit = 2)
+            val tens = if (parts[0].isEmpty()) 1 else (map[parts[0].first()] ?: return null)
+            val ones = if (parts[1].isEmpty()) 0 else (map[parts[1].first()] ?: return null)
+            return tens * 10 + ones
+        }
+        return if (s.length == 1) map[s[0]] else null
+    }
+
     fun normalizeVodTitleForProgress(raw: String): String {
         var t = raw.trim()
-        // 去掉片名前后各类清晰度/语种/年份括号标签，如 【4K】、(国语)、[HD]
-        t = t.replace(Regex("""[（(\[【][^）)\]】]{1,24}[）)\]】]"""), " ")
-        // 去掉末尾常见清晰度/版本后缀
-        t = t.replace(Regex("""(?i)[\s._-]*(?:4k|2160p|1080p|720p|hd|bd|tc|ts|国语|粤语|中字|双语|未删减|完整版|全集|完结)$"""), "")
+        if (t.isEmpty()) return ""
+        // 去掉非分季/分部括号标签（如 【4K】、(2024)、[国语]），保留 (第二季)/(第二部) 等分部标识
+        val seasonOrPartBracket = Regex("""(?i)^(?:第\s*[一二两三四五六七八九十\d]+\s*[季部辑]|season\s*\d{1,2}|s\d{1,2})$""")
+        t = Regex("""[（(\[【]([^）)\]】]{1,24})[）)\]】]""").replace(t) { m ->
+            val inner = m.groupValues[1].trim()
+            if (seasonOrPartBracket.matches(inner)) " $inner " else " "
+        }
+        // 循环剥离末尾清晰度/编码/语种/年份后缀（避免“剧名.2024.4K.H265”无法去重），但保留片名本身就是年份的情况
+        val trailingTech = Regex("""(?i)[\s._-]+(?:8k|4k|2k|2160p|1080p|720p|480p|hd|bd|tc|ts|web-?dl|webrip|bluray|bdrip|remux|h\.?265|h\.?264|x265|x264|hevc|av1|hdr10\+?|hdr|10bit|8bit|60fps|120fps|臻彩|杜比|高码|国语|粤语|中字|双语|未删减|完整版|全集|完结)$""")
+        val trailingYear = Regex("""[\s._-]+(?:19|20)\d{2}$""")
+        repeat(6) {
+            val next = t.replace(trailingTech, "").trim()
+            val next2 = if (next.length > 4) next.replace(trailingYear, "").trim() else next
+            if (next2 == t) return@repeat
+            t = next2
+        }
+        // 统一分季与分部表达（如“第二季”/“第2季”/“Season 2”/“S02”统一为“第2季”，“第二部”/“第2部”统一为“第2部”），确保不同季/部不会被错误合并
+        t = Regex("""第\s*([一二两三四五六七八九十\d]+)\s*([季部])""").replace(t) { m ->
+            val n = parseSimpleSeasonOrPartNum(m.groupValues[1])
+            if (n != null) "第${n}${m.groupValues[2]}" else m.value
+        }
+        t = Regex("""(?i)(?:^|[\s._-])season\s*0*(\d{1,2})(?=$|[\s._-])""").replace(t) { m ->
+            val n = m.groupValues[1].toIntOrNull()
+            if (n != null && n > 0) " 第${n}季" else m.value
+        }
+        t = Regex("""(?i)(?:^|[\s._-])s0*(\d{1,2})(?=$|[\s._-])""").replace(t) { m ->
+            val n = m.groupValues[1].toIntOrNull()
+            if (n != null && n > 0) " 第${n}季" else m.value
+        }
         // 去掉空格与标点符号，保证不同站点同片名（如《庆余年：第二季》与《庆余年 第二季》）一致
         t = t.replace(Regex("""[\s·:：\-—_~!！?？,，.。"`、/\\|]+"""), "")
         return t.lowercase(Locale.ROOT)
@@ -3321,12 +3363,27 @@ class TvBoxRepository(context: Context) {
     }
 
     private fun watchHistoryDedupKey(item: TvBoxWatchHistory): String {
-        val normTitle = normalizeVodTitleForProgress(item.vodName)
+        var effectiveTitle = item.vodName.trim()
+        // OpenList 若位于“剧名/S02”或“剧名/第二季”子目录，补充子目录里的分季/分部信息，确保同片跨站去重且不同季/部独立保留
+        if (item.siteKey == "__openlist__" && item.vodId.contains('/')) {
+            val folder = openListHistoryDedupKey(item.vodId)
+            val parts = folder.split('/').map { it.trim() }.filter { it.isNotBlank() }
+            val seasonLike = Regex("""^(?:s\d{1,2}|season\s*\d{1,2}|第\s*[一二两三四五六七八九十\d]+\s*[季部])$""", RegexOption.IGNORE_CASE)
+            val lastPart = parts.lastOrNull().orEmpty()
+            val hasSeasonAlready = Regex("""(?i)(?:第\s*[一二两三四五六七八九十\d]+\s*[季部]|season\s*\d{1,2}|(?:^|[\s._-])s\d{1,2}(?=$|[\s._-]))""").containsMatchIn(effectiveTitle)
+            if (effectiveTitle.isBlank()) {
+                val baseDir = parts.lastOrNull { !seasonLike.matches(it) } ?: lastPart
+                effectiveTitle = if (seasonLike.matches(lastPart) && lastPart != baseDir) "$baseDir $lastPart" else baseDir
+            } else if (seasonLike.matches(lastPart) && !hasSeasonAlready) {
+                effectiveTitle = "$effectiveTitle $lastPart"
+            }
+        }
+        val normTitle = normalizeVodTitleForProgress(effectiveTitle)
         return when {
-            item.siteKey == "__openlist__" && item.vodId.contains('/') ->
-                "__openlist__|${openListHistoryDedupKey(item.vodId)}"
             normTitle.isNotBlank() ->
                 "title|$normTitle"
+            item.siteKey == "__openlist__" && item.vodId.contains('/') ->
+                "__openlist__|${openListHistoryDedupKey(item.vodId)}"
             else ->
                 "${item.siteKey}|${item.vodId}"
         }

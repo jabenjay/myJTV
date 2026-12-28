@@ -165,7 +165,23 @@ class TvBoxDanmakuManager(context: Context) {
         }.getOrDefault(DanmakuSettings())
     }
 
-    private fun normalizeSeriesOffsetKey(vodTitle: String): String =
+    private fun normalizeSeriesOffsetKey(vodTitle: String): String {
+        var t = vodTitle.trim()
+            .replace(Regex("[（(\\[【].*?[）)\\]】]"), " ")
+        val trailingTech = Regex("(?i)[\\s._-]+(?:8k|4k|2k|2160p|1080p|720p|480p|hd|bd|tc|ts|web-?dl|webrip|bluray|bdrip|remux|h\\.?265|h\\.?264|x265|x264|hevc|av1|hdr10\\+?|hdr|10bit|8bit|60fps|120fps|臻彩|杜比|高码|国语|粤语|中字|双语|未删减|完整版|全集|完结)$")
+        val trailingYear = Regex("[\\s._-]+(?:19|20)\\d{2}$")
+        repeat(5) {
+            val n1 = t.replace(trailingTech, "").trim()
+            val n2 = if (n1.length > 4) n1.replace(trailingYear, "").trim() else n1
+            if (n2 == t) return@repeat
+            t = n2
+        }
+        return t.lowercase(Locale.ROOT)
+            .replace(Regex("[\\s\\p{P}·：:]+"), "")
+            .trim()
+    }
+
+    private fun legacySeriesOffsetKey(vodTitle: String): String =
         vodTitle.replace(Regex("[（(\\[【].*?[）)\\]】]"), "")
             .lowercase(Locale.ROOT)
             .replace(Regex("[\\s\\p{P}·：:]+"), "")
@@ -429,16 +445,21 @@ class TvBoxDanmakuManager(context: Context) {
         val indexDelta: Int = 0,
         val hasIndexDelta: Boolean = false,
         val lastVodEpisodeIndex: Int = -1,
-        val lastPickedEpisodeId: String = ""
+        val lastPickedEpisodeId: String = "",
+        val animeTypeDesc: String = "",
+        val animeEpisodeCount: Int = 0
     )
 
     fun getSeriesDanmakuBinding(vodTitle: String): SeriesDanmakuBinding? {
         val key = normalizeSeriesOffsetKey(vodTitle)
-        if (key.isEmpty()) return null
+        val legacyKey = legacySeriesOffsetKey(vodTitle)
+        if (key.isEmpty() && legacyKey.isEmpty()) return null
         val raw = prefs.getString(KEY_SERIES_ANIME_BINDINGS, null) ?: return null
         return runCatching {
             val root = JSONObject(raw)
-            val o = root.optJSONObject(key) ?: return null
+            val o = (if (key.isNotEmpty()) root.optJSONObject(key) else null)
+                ?: (if (legacyKey.isNotEmpty() && legacyKey != key) root.optJSONObject(legacyKey) else null)
+                ?: return null
             val animeId = o.optString("animeId").trim()
             val animeTitle = o.optString("animeTitle").trim()
             if (animeId.isEmpty() || animeTitle.isEmpty()) return null
@@ -450,7 +471,9 @@ class TvBoxDanmakuManager(context: Context) {
                 indexDelta = o.optInt("indexDelta", 0),
                 hasIndexDelta = o.has("indexDelta"),
                 lastVodEpisodeIndex = o.optInt("lastVodEpisodeIndex", -1),
-                lastPickedEpisodeId = o.optString("lastPickedEpisodeId", "").trim()
+                lastPickedEpisodeId = o.optString("lastPickedEpisodeId", "").trim(),
+                animeTypeDesc = o.optString("animeTypeDesc", "").trim(),
+                animeEpisodeCount = o.optInt("animeEpisodeCount", 0)
             )
         }.getOrNull()
     }
@@ -463,7 +486,9 @@ class TvBoxDanmakuManager(context: Context) {
         vodEpisodeName: String,
         vodEpisodeIndex: Int,
         pickedDanmakuEpIndex: Int = -1,
-        pickedEpisodeId: String = ""
+        pickedEpisodeId: String = "",
+        animeTypeDesc: String = "",
+        animeEpisodeCount: Int = 0
     ) {
         val key = normalizeSeriesOffsetKey(vodTitle)
         if (key.isEmpty() || animeId.isBlank() || animeTitle.isBlank()) return
@@ -487,12 +512,111 @@ class TvBoxDanmakuManager(context: Context) {
             if (pickedEpisodeId.isNotBlank()) {
                 put("lastPickedEpisodeId", pickedEpisodeId.trim())
             }
+            if (animeTypeDesc.isNotBlank()) {
+                put("animeTypeDesc", animeTypeDesc.trim())
+            }
+            if (animeEpisodeCount > 0) {
+                put("animeEpisodeCount", animeEpisodeCount)
+            }
         })
         while (root.length() > 200) {
             val firstKey = root.keys().asSequence().firstOrNull() ?: break
             root.remove(firstKey)
         }
         prefs.edit().putString(KEY_SERIES_ANIME_BINDINGS, root.toString()).commit()
+    }
+
+    private fun updateBindingResolvedIds(
+        vodTitle: String,
+        newAnimeId: String,
+        newPickedEpisodeId: String = "",
+        newVodEpisodeIndex: Int = -1
+    ) {
+        val key = normalizeSeriesOffsetKey(vodTitle)
+        val legacyKey = legacySeriesOffsetKey(vodTitle)
+        if (key.isEmpty() || (newAnimeId.isBlank() && newPickedEpisodeId.isBlank())) return
+        runCatching {
+            val root = JSONObject(prefs.getString(KEY_SERIES_ANIME_BINDINGS, null) ?: return@runCatching)
+            val targetKey = when {
+                root.has(key) -> key
+                legacyKey.isNotEmpty() && root.has(legacyKey) -> legacyKey
+                else -> return@runCatching
+            }
+            val o = root.optJSONObject(targetKey) ?: return@runCatching
+            if (newAnimeId.isNotBlank()) o.put("animeId", newAnimeId.trim())
+            if (newPickedEpisodeId.isNotBlank()) {
+                o.put("lastPickedEpisodeId", newPickedEpisodeId.trim())
+            }
+            if (newVodEpisodeIndex >= 0) {
+                o.put("lastVodEpisodeIndex", newVodEpisodeIndex)
+            }
+            root.put(key, o)
+            prefs.edit().putString(KEY_SERIES_ANIME_BINDINGS, root.toString()).commit()
+        }
+    }
+
+    private fun bindingTitlesMatch(returnedTitle: String, boundTitle: String): Boolean {
+        val a = returnedTitle.trim().lowercase(Locale.ROOT).replace(Regex("[\\s\\p{P}·：:]+"), "")
+        val b = boundTitle.trim().lowercase(Locale.ROOT).replace(Regex("[\\s\\p{P}·：:]+"), "")
+        if (a.isEmpty() || b.isEmpty()) return true
+        return a == b || a.contains(b) || b.contains(a)
+    }
+
+    private suspend fun resolveEpisodesForBinding(
+        vodTitle: String,
+        binding: SeriesDanmakuBinding,
+        boundSrc: String?
+    ): Pair<List<DanmakuEpisodeResult>, Boolean> {
+        // 1. 先按保存的 animeId 查询，并校验返回的剧名是否仍与绑定剧名一致（防止弹幕服务端重启/缓存刷新后 animeId 失效或张冠李戴）
+        val direct = runCatching { getBangumiWithTitle(binding.animeId, boundSrc) }.getOrNull()
+        if (direct != null && direct.second.isNotEmpty() && bindingTitlesMatch(direct.first, binding.animeTitle)) {
+            return direct.second to false
+        }
+        // 2. animeId 已失效或指向了别的剧 -> 按绑定时记住的精确 animeTitle 重新搜索并定位同一条弹幕剧集
+        val strippedBound = binding.animeTitle.replace(Regex("[（(\\[【].*?[）)\\]】]"), "").trim()
+        val queries = listOf(binding.animeTitle.trim(), strippedBound, vodTitle.trim())
+            .filter { it.isNotBlank() }
+            .distinct()
+        val foundAnimes = mutableListOf<DanmakuAnimeResult>()
+        for (q in queries) {
+            val list = runCatching { searchAnime(q, boundSrc) }.getOrDefault(emptyList())
+            if (list.isNotEmpty()) {
+                foundAnimes.addAll(list)
+                if (list.any { it.title.trim().equals(binding.animeTitle.trim(), ignoreCase = true) }) break
+            }
+        }
+        if (foundAnimes.isEmpty()) return emptyList<DanmakuEpisodeResult>() to true
+        val normBound = binding.animeTitle.trim().lowercase(Locale.ROOT).replace(Regex("[\\s\\p{P}·：:]+"), "")
+        val normBoundNoBracket = strippedBound.lowercase(Locale.ROOT).replace(Regex("[\\s\\p{P}·：:]+"), "")
+        val bestAnime = foundAnimes.distinctBy { it.animeId }.maxByOrNull { cand ->
+            var score = 0
+            val ct = cand.title.trim()
+            val normCand = ct.lowercase(Locale.ROOT).replace(Regex("[\\s\\p{P}·：:]+"), "")
+            val normCandNoBracket = ct.replace(Regex("[（(\\[【].*?[）)\\]】]"), "").lowercase(Locale.ROOT).replace(Regex("[\\s\\p{P}·：:]+"), "")
+            score += when {
+                ct.equals(binding.animeTitle.trim(), ignoreCase = true) -> 10_000
+                normCand == normBound -> 8_500
+                normCandNoBracket.isNotEmpty() && normCandNoBracket == normBoundNoBracket -> 5_000
+                normCand.contains(normBound) || normBound.contains(normCand) -> 3_000
+                else -> -5_000
+            }
+            if (binding.animeTypeDesc.isNotBlank() && cand.typeDesc.trim().equals(binding.animeTypeDesc, ignoreCase = true)) {
+                score += 1_500
+            }
+            if (binding.animeEpisodeCount > 0 && cand.episodeCount > 0) {
+                val diff = kotlin.math.abs(cand.episodeCount - binding.animeEpisodeCount)
+                score += (1_000 - diff * 40).coerceAtLeast(-500)
+            }
+            score
+        } ?: return emptyList<DanmakuEpisodeResult>() to true
+        if (!bindingTitlesMatch(bestAnime.title, binding.animeTitle)) {
+            return emptyList<DanmakuEpisodeResult>() to true
+        }
+        val freshEps = runCatching { getEpisodes(bestAnime.animeId, boundSrc) }.getOrDefault(emptyList())
+        if (freshEps.isNotEmpty()) {
+            updateBindingResolvedIds(vodTitle, bestAnime.animeId)
+        }
+        return freshEps to true
     }
 
     suspend fun autoFetchDanmaku(
@@ -507,17 +631,26 @@ class TvBoxDanmakuManager(context: Context) {
             val boundRes = runCatching {
                 val vodEpNum = extractEpisodeNumber(episodeName) ?: (episodeIndex + 1)
                 val targetEpNum = (vodEpNum + binding.epDelta).coerceAtLeast(1)
-                val eps = getEpisodes(binding.animeId, boundSrc)
+                val (eps, wasRefreshed) = resolveEpisodesForBinding(vodTitle, binding, boundSrc)
                 if (eps.isNotEmpty()) {
                     val extraRegex = Regex("(预告|花絮|特辑|先导|彩蛋|番外|\\bpv\\b|\\bsp\\b)", RegexOption.IGNORE_CASE)
                     val wantExtra = extraRegex.containsMatchIn(episodeName)
                     val regularEps = if (wantExtra) eps else eps.filter { epItem ->
                         !extraRegex.containsMatchIn(epItem.episodeTitle)
                     }.ifEmpty { eps }
+                    val exactSameEpCandidate = if (
+                        !wasRefreshed &&
+                        binding.lastPickedEpisodeId.isNotBlank() &&
+                        binding.lastVodEpisodeIndex >= 0 &&
+                        episodeIndex == binding.lastVodEpisodeIndex
+                    ) {
+                        eps.firstOrNull { it.episodeId == binding.lastPickedEpisodeId }
+                    } else null
                     val idxCandidate = if (binding.hasIndexDelta && episodeIndex >= 0) {
                         eps.getOrNull(episodeIndex + binding.indexDelta)
                     } else null
                     val anchoredCandidate = if (
+                        !wasRefreshed &&
                         binding.lastPickedEpisodeId.isNotBlank() &&
                         binding.lastVodEpisodeIndex >= 0 &&
                         episodeIndex >= 0 &&
@@ -536,7 +669,8 @@ class TvBoxDanmakuManager(context: Context) {
                         regularEps.firstOrNull { it.episodeNumber == targetEpNum }
                             ?: regularEps.firstOrNull { extractEpisodeNumber(it.episodeTitle) == targetEpNum }
                     } else null
-                    val rawMatched = numMatched
+                    val rawMatched = exactSameEpCandidate
+                        ?: numMatched
                         ?: anchoredCandidate
                         ?: idxCandidate
                         ?: regularEps.firstOrNull { it.episodeNumber == vodEpNum }
@@ -545,6 +679,7 @@ class TvBoxDanmakuManager(context: Context) {
                         ?: if (vodEpNum in 1..regularEps.size) regularEps.getOrNull(vodEpNum - 1) else null
                     val targetEp = if (
                         rawMatched != null &&
+                        !wasRefreshed &&
                         binding.lastPickedEpisodeId.isNotBlank() &&
                         binding.lastVodEpisodeIndex >= 0 &&
                         episodeIndex != binding.lastVodEpisodeIndex &&
@@ -557,6 +692,9 @@ class TvBoxDanmakuManager(context: Context) {
                     if (targetEp != null && targetEp.episodeId.isNotBlank() && targetEp.episodeId != "0") {
                         val comments = fetchCommentsByEpisodeId(targetEp.episodeId, boundSrc)
                         if (comments.isNotEmpty()) {
+                            if (wasRefreshed) {
+                                updateBindingResolvedIds(vodTitle, "", targetEp.episodeId, episodeIndex)
+                            }
                             "${binding.animeTitle} · ${targetEp.episodeTitle}" to comments
                         } else null
                     } else null
@@ -714,10 +852,10 @@ class TvBoxDanmakuManager(context: Context) {
         best?.let { (cand, comments) -> cand.label to comments } ?: ("" to emptyList())
     }
 
-    suspend fun searchAnime(keyword: String): List<DanmakuAnimeResult> {
+    suspend fun searchAnime(keyword: String, sourceIdOverride: String? = null): List<DanmakuAnimeResult> {
         val q = keyword.trim()
         if (q.isEmpty()) return emptyList()
-        val (baseUrl, isHidden) = resolveActiveBaseUrl()
+        val (baseUrl, isHidden) = resolveBaseUrlForSource(sourceIdOverride)
         val encoded = URLEncoder.encode(q, "UTF-8")
         val raw = httpGet(buildEndpoint(baseUrl, "/api/v2/search/anime?keyword=$encoded"), isHidden)
         val obj = JSONObject(raw)
@@ -741,13 +879,17 @@ class TvBoxDanmakuManager(context: Context) {
         }
     }
 
-    suspend fun getEpisodes(animeId: String, sourceIdOverride: String? = null): List<DanmakuEpisodeResult> {
+    private suspend fun getBangumiWithTitle(
+        animeId: String,
+        sourceIdOverride: String? = null
+    ): Pair<String, List<DanmakuEpisodeResult>> {
         val (baseUrl, isHidden) = resolveBaseUrlForSource(sourceIdOverride)
         val raw = httpGet(buildEndpoint(baseUrl, "/api/v2/bangumi/${URLEncoder.encode(animeId, "UTF-8")}"), isHidden)
         val obj = JSONObject(raw)
         val bangumi = obj.optJSONObject("bangumi") ?: obj
-        val arr = bangumi.optJSONArray("episodes") ?: return emptyList()
-        return buildList {
+        val title = bangumi.optString("animeTitle").trim()
+        val arr = bangumi.optJSONArray("episodes") ?: return title to emptyList()
+        val eps = buildList {
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
                 val epId = item.opt("episodeId")?.toString().orEmpty()
@@ -762,6 +904,11 @@ class TvBoxDanmakuManager(context: Context) {
                 }
             }
         }
+        return title to eps
+    }
+
+    suspend fun getEpisodes(animeId: String, sourceIdOverride: String? = null): List<DanmakuEpisodeResult> {
+        return getBangumiWithTitle(animeId, sourceIdOverride).second
     }
 
     suspend fun fetchCommentsByEpisodeId(episodeId: String, sourceIdOverride: String? = null): List<DanmakuComment> {
